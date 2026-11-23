@@ -9,7 +9,7 @@ COPY src ./src
 RUN mvn -B -DskipTests package
 
 # Stage 2: Run Spring Boot
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:24-jre
 
 WORKDIR /app
 
