@@ -215,6 +215,8 @@ Khi xác minh thành công, challenge được xóa và `users.email_verified` �
 
 `routes` thể hiện hành trình; `trips` thể hiện **một chuyến khởi hành cụ thể** trên hành trình đó.
 
+**Quy ước thời gian:** các cột `TIMESTAMP` không múi giờ (`trips.departure_time`, `trips.arrival_time`, `bookings.booked_at`, các cột `created_at` của danh mục) lưu **giờ địa phương Việt Nam** (`booking.time-zone`, mặc định `Asia/Ho_Chi_Minh`) và được ánh xạ sang `LocalDateTime` mà không đổi giá trị, bất kể múi giờ của JVM. Các cột `TIMESTAMPTZ` (`users`, `email_verifications`) lưu thời điểm tuyệt đối và ánh xạ sang `Instant`. Không cấu hình `hibernate.jdbc.time_zone`: giá trị này làm Hibernate dịch giờ của `LocalDateTime` khi JVM chạy ở múi giờ khác.
+
 **`bookings`**
 
 | Trường | Kiểu | Ý nghĩa |

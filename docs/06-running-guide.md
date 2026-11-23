@@ -51,6 +51,8 @@ docker compose version
 
    **Chú ý:** `.env.example` hiện ghi DB ở `5433/busbooking`, khác Compose (`5435/busbooking_dev_fresh`); dùng đúng URL của môi trường thực tế. Spring Boot chạy **trực tiếp bằng Maven không tự đọc `.env`**; Compose chỉ chuyển các biến đã khai báo trong `environment` vào backend, không tự chuyển mọi biến trong `.env`.
 
+> **Dữ liệu tạo trước bản sửa múi giờ:** trước đây cấu hình `hibernate.jdbc.time_zone=UTC` làm backend chạy ở múi giờ `Asia/Ho_Chi_Minh` (như Compose) lưu giờ chuyến/booking lệch −7 giờ so với giờ Việt Nam. Database dev tạo bằng API trước bản sửa nên được tạo lại: `docker compose down -v` rồi khởi động lại.
+
 ## 6.4. Cách 1: Chạy bằng Docker Compose (khuyến nghị)
 
 **Bước 1.** Kiểm tra Compose hợp lệ và xem tên service thực tế: `compose.yaml` có `postgres`, `backend`, `mailpit`; PostgreSQL publish `5435:5432`, backend `8086:8085`, Mailpit UI `8026:8025`; SMTP 1025 chỉ dùng trong Docker network.
