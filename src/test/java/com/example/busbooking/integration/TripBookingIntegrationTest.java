@@ -111,16 +111,17 @@ class TripBookingIntegrationTest {
                         .param("destinationId", destinationId.toString())
                         .param("departureDate", "2026-10-25"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(2))
-                .andExpect(jsonPath("$[0].departureTime").value("2026-10-25T08:00:00"))
-                .andExpect(jsonPath("$[1].departureTime").value("2026-10-25T23:59:00"))
-                .andExpect(jsonPath("$[0].route.origin").value(org.hamcrest.Matchers.startsWith("Origin " + fixture)))
-                .andExpect(jsonPath("$[0].route.destination").value(org.hamcrest.Matchers.startsWith("Destination " + fixture)))
-                .andExpect(jsonPath("$[0].vehicle.vehicleType").value("SLEEPER"))
-                .andExpect(jsonPath("$[0].vehicle.operatorName").value(org.hamcrest.Matchers.startsWith("Operator " + fixture)))
+                .andExpect(jsonPath("$.content.length()").value(2))
+                .andExpect(jsonPath("$.content[0].departureTime").value("2026-10-25T08:00:00"))
+                .andExpect(jsonPath("$.content[1].departureTime").value("2026-10-25T23:59:00"))
+                .andExpect(jsonPath("$.content[0].route.origin").value(org.hamcrest.Matchers.startsWith("Origin " + fixture)))
+                .andExpect(jsonPath("$.content[0].route.destination").value(org.hamcrest.Matchers.startsWith("Destination " + fixture)))
+                .andExpect(jsonPath("$.content[0].vehicle.vehicleType").value("SLEEPER"))
+                .andExpect(jsonPath("$.content[0].vehicle.operatorName").value(org.hamcrest.Matchers.startsWith("Operator " + fixture)))
                 .andReturn();
 
-        TripResponse[] trips = json.readValue(result.getResponse().getContentAsString(), TripResponse[].class);
+        TripResponse[] trips = json.treeToValue(json.readTree(result.getResponse().getContentAsString()).get("content"),
+                TripResponse[].class);
         assertThat(trips[0].routeId()).isEqualTo(routeId);
         assertThat(trips[0].vehicleId()).isEqualTo(vehicleId);
     }
@@ -135,7 +136,7 @@ class TripBookingIntegrationTest {
                 .andExpect(status().isBadRequest());
         mvc.perform(get("/api/trips").param("originId", "999999999"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(0));
+                .andExpect(jsonPath("$.content.length()").value(0));
         mvc.perform(get("/api/trips/" + (tripId + 999999)))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error").value("NOT_FOUND"));
@@ -169,7 +170,7 @@ class TripBookingIntegrationTest {
         mvc.perform(get("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + jwt.issue(adminId).value()))
                 .andExpect(status().isOk());
         mvc.perform(get("/api/users/me/bookings").header("Authorization", "Bearer " + token))
-                .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(booking.id()));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content[0].id").value(booking.id()));
         mvc.perform(delete("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
         assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId)).isEqualTo(4);
@@ -267,7 +268,7 @@ class TripBookingIntegrationTest {
                         .param("originId", originId.toString())
                         .param("departureDate", "2026-10-19"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(0));
+                .andExpect(jsonPath("$.content.length()").value(0));
     }
 
     @Test
@@ -309,7 +310,8 @@ class TripBookingIntegrationTest {
     }
 
     private java.util.List<Long> tripIds(MvcResult result) throws Exception {
-        TripResponse[] trips = json.readValue(result.getResponse().getContentAsString(), TripResponse[].class);
+        TripResponse[] trips = json.treeToValue(json.readTree(result.getResponse().getContentAsString()).get("content"),
+                TripResponse[].class);
         return java.util.Arrays.stream(trips).map(TripResponse::id).toList();
     }
 

@@ -1,5 +1,8 @@
 package com.example.busbooking.api.controller;
 
+import com.example.busbooking.api.dto.common.PageResponse;
+import com.example.busbooking.business.paging.PageQuery;
+import io.swagger.v3.oas.annotations.Operation;
 import com.example.busbooking.api.dto.booking.*;
 import com.example.busbooking.api.mapper.BookingDtoMapper;
 import com.example.busbooking.business.service.BookingService;
@@ -45,9 +48,13 @@ public class BookingController {
     }
 
     @GetMapping("/users/me/bookings")
-    public List<BookingHistoryResponse> history(Authentication authentication) {
-        return bookingService.history(userId(authentication)).stream()
-                .map(mapper::toHistoryResponse).toList();
+    @Operation(summary = "Your bookings, newest first",
+            description = "Pages are zero-based; size 1-100 (default 20).")
+    public PageResponse<BookingHistoryResponse> history(@RequestParam(required = false) Integer page,
+                                                        @RequestParam(required = false) Integer size,
+                                                        Authentication authentication) {
+        return PageResponse.of(bookingService.history(userId(authentication), PageQuery.of(page, size)),
+                mapper::toHistoryResponse);
     }
 
     private Long userId(Authentication authentication) {

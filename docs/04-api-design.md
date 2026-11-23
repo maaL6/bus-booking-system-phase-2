@@ -16,6 +16,30 @@
 
 Các mã HTTP thường gặp: `200` (đọc/cập nhật/hủy mềm thành công), `201` (tạo), `202` (tiếp nhận yêu cầu), `204` (thành công không body), `400` (đầu vào không hợp lệ), `401` (chưa xác thực), `403` (không đủ quyền), `404` (không tìm thấy), `409` (xung đột nghiệp vụ), `429` (vượt giới hạn tần suất), `503` (dịch vụ email không khả dụng). Mã và body cụ thể phải theo controller/handler; OpenAPI hiện ghi sai `200` thay vì `201` cho POST Booking và POST Admin Location/Operator/Route/Vehicle.
 
+### Phân trang
+
+Bốn API danh sách có thể trả nhiều bản ghi được phân trang: `GET /api/trips`, `GET /api/users/me/bookings`, `GET /api/admin/trips`, `GET /api/admin/bookings`. Các danh sách danh mục admin (địa điểm, nhà xe, tuyến, xe) vẫn trả mảng vì số lượng nhỏ.
+
+| Tham số | Mặc định | Ràng buộc |
+|---|---|---|
+| `page` | `0` | Đánh số từ 0, `>= 0` |
+| `size` | `20` | `1`–`100` |
+
+Thứ tự cố định, không có tham số sort: chuyến theo `departureTime` tăng dần rồi `id`; booking mới nhất trước theo `bookedAt` giảm dần rồi `id` giảm dần. Khóa phụ `id` giúp trang không bị trùng/sót khi nhiều bản ghi cùng thời điểm.
+
+```json
+{
+  "content": [ ... ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 200325,
+  "totalPages": 10017,
+  "hasNext": true
+}
+```
+
+`page`/`size` sai giá trị trả `400 VALIDATION_ERROR` với `details.page` hoặc `details.size`; sai kiểu (ví dụ `page=abc`) trả `400 INVALID_REQUEST`. Trang vượt quá cuối trả `content` rỗng cùng `totalElements` thực tế.
+
 ## 4.2. Danh sách các API đã triển khai
 
 | # | Method | Endpoint | Nhóm | Quyền truy cập |
@@ -105,7 +129,7 @@ Content-Type: application/json
 |---|---|---|
 | `GET /api/users/me` | Xem profile | `200 UserResponse` của JWT hiện tại; không nhận userId từ client |
 | `PUT /api/users/me` | Sửa profile | Bắt buộc `fullName`, `phone` theo validation xác thực; trả `200 UserResponse`; không cho tự sửa email, role, password hoặc trạng thái |
-| `GET /api/users/me/bookings` | Lịch sử Booking cá nhân | Chỉ USER được đọc danh sách Booking của mình; ADMIN/SUPER_ADMIN bị từ chối |
+| `GET /api/users/me/bookings` | Lịch sử Booking cá nhân, phân trang (`page`, `size`), mới nhất trước | Chỉ USER được đọc danh sách Booking của mình; ADMIN/SUPER_ADMIN bị từ chối |
 
 ```json
 {
@@ -119,7 +143,7 @@ Content-Type: application/json
 | API | Bộ lọc / tham số | Ý nghĩa |
 |---|---|---|
 | `GET /api/locations` | `q` (tùy chọn) | Danh sách Location để lấy ID và tìm chuyến |
-| `GET /api/trips` | `originId`, `destinationId`, `departureDate` | Tìm kiếm chuyến còn mở bán: chỉ `SCHEDULED` và khởi hành sau `now + booking.cutoff-minutes` (giờ `booking.time-zone`); ngày có dạng `YYYY-MM-DD`; sắp xếp theo giờ khởi hành |
+| `GET /api/trips` | `originId`, `destinationId`, `departureDate`, `page`, `size` | Tìm kiếm chuyến còn mở bán, phân trang: chỉ `SCHEDULED` và khởi hành sau `now + booking.cutoff-minutes` (giờ `booking.time-zone`); ngày có dạng `YYYY-MM-DD`; sắp xếp theo giờ khởi hành |
 | `GET /api/trips/{tripId}` | `tripId` | Chi tiết một chuyến xe ở mọi trạng thái, kể cả chuyến đã khởi hành (phục vụ lịch sử booking) |
 
 Ví dụ:
@@ -175,11 +199,11 @@ Chỉ chấp nhận `USER` hoặc `ADMIN`. Nâng từ USER lên ADMIN yêu cầu
 
 | API | Tham số / dữ liệu | Quy tắc chính |
 |---|---|---|
-| `GET /api/admin/trips` | `routeId`, `status`, `departureDate` (tùy chọn) | Xem chuyến ở các trạng thái cho quản trị |
+| `GET /api/admin/trips` | `routeId`, `status`, `departureDate`, `page`, `size` (tùy chọn) | Xem chuyến ở các trạng thái cho quản trị, phân trang |
 | `POST /api/admin/trips` | `routeId`, `vehicleId`, `departureTime`, `arrivalTime`, `price` | Tạo `SCHEDULED`, số ghế ban đầu theo capacity xe |
 | `PUT /api/admin/trips/{tripId}` | Các trường Trip tương ứng | Chỉ cập nhật chuyến `SCHEDULED`; áp dụng kiểm tra đổi xe/sức chứa |
 | `DELETE /api/admin/trips/{tripId}` | `tripId` | Hủy mềm Trip; không xóa DB record |
-| `GET /api/admin/bookings` | `userId`, `tripId`, `status` (tùy chọn) | Xem danh sách Booking toàn hệ thống |
+| `GET /api/admin/bookings` | `userId`, `tripId`, `status`, `page`, `size` (tùy chọn) | Xem danh sách Booking toàn hệ thống, phân trang, mới nhất trước |
 
 Ví dụ tạo/cập nhật Trip:
 

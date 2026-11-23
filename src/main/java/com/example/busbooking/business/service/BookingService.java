@@ -1,5 +1,7 @@
 package com.example.busbooking.business.service;
 
+import com.example.busbooking.business.paging.PageQuery;
+import com.example.busbooking.business.paging.PageResult;
 import com.example.busbooking.business.port.repository.BookingRepository;
 import com.example.busbooking.business.port.repository.TripRepository;
 import com.example.busbooking.domain.enums.BookingStatus;
@@ -10,7 +12,6 @@ import com.example.busbooking.domain.model.Trip;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
-import java.util.List;
 import java.util.UUID;
 
 @Service
@@ -62,13 +63,13 @@ public class BookingService {
     }
 
     @Transactional(readOnly = true)
-    public List<Booking> history(Long userId) {
-        return bookingRepository.findByUserId(userId);
+    public PageResult<Booking> history(Long userId, PageQuery page) {
+        return bookingRepository.findByUserId(userId, page);
     }
 
     @Transactional(readOnly = true)
-    public List<Booking> listForAdmin(Long userId, Long tripId, BookingStatus status) {
-        return bookingRepository.findForAdmin(userId, tripId, status);
+    public PageResult<Booking> listForAdmin(Long userId, Long tripId, BookingStatus status, PageQuery page) {
+        return bookingRepository.findForAdmin(userId, tripId, status, page);
     }
 
     @Transactional

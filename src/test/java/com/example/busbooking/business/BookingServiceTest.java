@@ -1,5 +1,7 @@
 package com.example.busbooking.business;
 
+import com.example.busbooking.business.paging.PageResult;
+import com.example.busbooking.business.paging.PageQuery;
 import com.example.busbooking.business.port.repository.BookingRepository;
 import com.example.busbooking.business.port.repository.TripRepository;
 import com.example.busbooking.business.service.BookingService;
@@ -237,11 +239,12 @@ class BookingServiceTest {
 
     @Test
     void history_shouldReturnUserBookings() {
-        List<Booking> bookings = List.of(mock(Booking.class), mock(Booking.class));
-        when(bookingRepository.findByUserId(USER_ID)).thenReturn(bookings);
+        PageQuery page = new PageQuery(0, 20);
+        PageResult<Booking> bookings = new PageResult<>(List.of(mock(Booking.class), mock(Booking.class)), page, 2);
+        when(bookingRepository.findByUserId(USER_ID, page)).thenReturn(bookings);
 
-        assertSame(bookings, bookingService.history(USER_ID));
-        verify(bookingRepository).findByUserId(USER_ID);
+        assertSame(bookings, bookingService.history(USER_ID, page));
+        verify(bookingRepository).findByUserId(USER_ID, page);
     }
 
     @Test

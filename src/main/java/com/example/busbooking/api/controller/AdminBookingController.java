@@ -1,5 +1,7 @@
 package com.example.busbooking.api.controller;
 
+import com.example.busbooking.api.dto.common.PageResponse;
+import com.example.busbooking.business.paging.PageQuery;
 import com.example.busbooking.api.dto.booking.BookingResponse;
 import com.example.busbooking.api.mapper.BookingDtoMapper;
 import com.example.busbooking.business.service.BookingService;
@@ -22,10 +24,14 @@ public class AdminBookingController {
     }
 
     @GetMapping
-    @Operation(summary = "List bookings across all users with optional filters")
-    public List<BookingResponse> list(@RequestParam(required = false) Long userId,
-                                     @RequestParam(required = false) Long tripId,
-                                     @RequestParam(required = false) BookingStatus status) {
-        return service.listForAdmin(userId, tripId, status).stream().map(mapper::toResponse).toList();
+    @Operation(summary = "List bookings across all users with optional filters",
+            description = "Newest first. Pages are zero-based; size 1-100 (default 20).")
+    public PageResponse<BookingResponse> list(@RequestParam(required = false) Long userId,
+                                              @RequestParam(required = false) Long tripId,
+                                              @RequestParam(required = false) BookingStatus status,
+                                              @RequestParam(required = false) Integer page,
+                                              @RequestParam(required = false) Integer size) {
+        return PageResponse.of(service.listForAdmin(userId, tripId, status, PageQuery.of(page, size)),
+                mapper::toResponse);
     }
 }
