@@ -72,7 +72,7 @@ Các mã **FR** mô tả khả năng nghiệp vụ, **không tương ứng một
 
 **FR-08 - Tra cứu địa điểm công khai.** Khách truy cập có thể lấy danh sách địa điểm và sử dụng điều kiện tìm kiếm được hỗ trợ để xác định điểm đi/điểm đến.
 
-**FR-09 - Tìm kiếm chuyến xe.** Khách truy cập có thể lọc chuyến theo điểm đi, điểm đến và ngày khởi hành thông qua API tìm kiếm công khai.
+**FR-09 - Tìm kiếm chuyến xe.** Khách truy cập có thể lọc chuyến theo điểm đi, điểm đến và ngày khởi hành thông qua API tìm kiếm công khai. Kết quả chỉ gồm chuyến `SCHEDULED` còn mở bán (khởi hành sau thời điểm hiện tại cộng cutoff, xem BR-09); chuyến đã chạy, đã hủy vẫn xem được qua API chi tiết.
 
 **FR-10 - Xem chi tiết chuyến.** Hệ thống cung cấp thông tin chuyến, tuyến đường, nhà xe/phương tiện (theo dữ liệu phản hồi API), giờ khởi hành/đến, giá vé, số ghế còn trống và trạng thái.
 
@@ -112,7 +112,7 @@ Các mã **FR** mô tả khả năng nghiệp vụ, **không tương ứng một
 | **BR-06** | Nhà xe, phương tiện, tuyến đường và chuyến phải tham chiếu dữ liệu hợp lệ; việc đổi trạng thái hoặc định danh có thể bị từ chối khi dữ liệu đang được sử dụng. |
 | **BR-07** | Tuyến đường không được có điểm đi trùng điểm đến; cặp `(điểm đi, điểm đến)` có hướng phải tuân thủ ràng buộc duy nhất của hệ thống. |
 | **BR-08** | Sức chứa phương tiện phải lớn hơn 0; chuyến xe có tuyến đường, phương tiện, thời gian và giá vé hợp lệ. |
-| **BR-09** | Booking chỉ được tạo cho Trip tồn tại, trạng thái `SCHEDULED`, quantity > 0 và đủ ghế; hiện chưa kiểm tra thời điểm khởi hành, nên Trip quá giờ nhưng còn `SCHEDULED` vẫn có thể được đặt. |
+| **BR-09** | Booking chỉ được tạo cho Trip tồn tại, trạng thái `SCHEDULED`, còn mở bán, quantity > 0 và đủ ghế. Trip còn mở bán khi giờ khởi hành **sau** `thời điểm hiện tại + cutoff` (`booking.cutoff-minutes`, mặc định 0). Thời điểm hiện tại tính theo múi giờ nghiệp vụ `booking.time-zone` (mặc định `Asia/Ho_Chi_Minh`), không theo múi giờ JVM. Vì trạng thái Trip không tự chuyển khi xe chạy, quy tắc này kiểm tra theo thời gian chứ không chỉ theo trạng thái. |
 | **BR-10** | Tạo booking và cập nhật số ghế phải nhất quán trong cùng giao dịch, kể cả khi có yêu cầu đồng thời. |
 | **BR-11** | Booking lưu `unitPrice` và `totalAmount` tại thời điểm đặt, không tự động đổi theo giá Trip sau đó. |
 | **BR-12** | Hủy booking phải có quyền truy cập, booking chưa `CANCELLED` và hoàn ghế không vượt capacity; cập nhật trạng thái/ghế nguyên tử. Hủy lặp trả `400 BUSINESS_ERROR`, không hoàn ghế thêm; chưa có cutoff theo thời gian/trạng thái Trip. |

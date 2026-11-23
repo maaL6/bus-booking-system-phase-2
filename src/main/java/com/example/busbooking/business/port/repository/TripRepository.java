@@ -3,6 +3,7 @@ package com.example.busbooking.business.port.repository;
 import com.example.busbooking.domain.model.Trip;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -11,10 +12,15 @@ public interface TripRepository {
 
     Trip save(Trip trip);
 
-    List<Trip> search(
+    /**
+     * SCHEDULED trips departing strictly after {@code departsAfter}, optionally filtered by
+     * origin, destination and departure date.
+     */
+    List<Trip> searchBookable(
             Long originId,
             Long destinationId,
-            LocalDate departureDate
+            LocalDate departureDate,
+            LocalDateTime departsAfter
     );
 
     Optional<Trip> findById(Long tripId);

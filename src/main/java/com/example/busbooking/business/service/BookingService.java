@@ -10,7 +10,6 @@ import com.example.busbooking.domain.model.Trip;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
@@ -18,10 +17,13 @@ import java.util.UUID;
 public class BookingService {
     private final BookingRepository bookingRepository;
     private final TripRepository tripRepository;
+    private final BookingWindow bookingWindow;
 
-    public BookingService(BookingRepository bookingRepository, TripRepository tripRepository) {
+    public BookingService(BookingRepository bookingRepository, TripRepository tripRepository,
+                          BookingWindow bookingWindow) {
         this.bookingRepository = bookingRepository;
         this.tripRepository = tripRepository;
+        this.bookingWindow = bookingWindow;
     }
 
     @Transactional
@@ -33,6 +35,11 @@ public class BookingService {
         if (trip.getStatus() != TripStatus.SCHEDULED) {
             throw new BusinessException("Trip is not available for booking");
         }
+        // Trip status is not advanced automatically when a trip departs, so check the time too.
+        var now = bookingWindow.now();
+        if (!bookingWindow.isOpen(trip.getDepartureTime(), now)) {
+            throw new BusinessException("Trip is no longer open for booking");
+        }
         if (trip.getAvailableSeats() < quantity) {
             throw new InsufficientSeatsException("Not enough available seats");
         }
@@ -42,7 +49,7 @@ public class BookingService {
         BigDecimal total = trip.getPrice().multiply(BigDecimal.valueOf(quantity));
         Booking booking = new Booking(null, "BK-" + UUID.randomUUID().toString().replace("-", "").substring(0, 20), userId, tripId,
                 passengerName, passengerPhone, quantity, trip.getPrice(), total,
-                BookingStatus.CONFIRMED, LocalDateTime.now());
+                BookingStatus.CONFIRMED, now);
         return bookingRepository.save(booking);
     }
 

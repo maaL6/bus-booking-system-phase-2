@@ -8,7 +8,9 @@ import com.example.busbooking.domain.model.Trip;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 @Component
@@ -51,17 +53,20 @@ public class TripRepositoryAdapter implements TripRepository {
     }
 
     @Override
-    public List<Trip> search(
+    public List<Trip> searchBookable(
             Long originId,
             Long destinationId,
-            LocalDate departureDate) {
+            LocalDate departureDate,
+            LocalDateTime departsAfter) {
+        Objects.requireNonNull(departsAfter, "departsAfter");
 
         List<TripEntity> entities =
-                springDataTripRepository.search(
+                springDataTripRepository.searchBookable(
                         originId,
                         destinationId,
                         departureDate == null ? null : departureDate.atStartOfDay(),
-                        departureDate == null ? null : departureDate.plusDays(1).atStartOfDay()
+                        departureDate == null ? null : departureDate.plusDays(1).atStartOfDay(),
+                        departsAfter
                 );
 
         return entities.stream()

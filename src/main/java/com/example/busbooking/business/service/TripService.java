@@ -24,13 +24,16 @@ public class TripService {
     private final RouteRepository routeRepository;
     private final VehicleRepository vehicleRepository;
     private final BookingRepository bookingRepository;
+    private final BookingWindow bookingWindow;
 
     public TripService(TripRepository tripRepository, RouteRepository routeRepository,
-                       VehicleRepository vehicleRepository, BookingRepository bookingRepository) {
+                       VehicleRepository vehicleRepository, BookingRepository bookingRepository,
+                       BookingWindow bookingWindow) {
         this.tripRepository = tripRepository;
         this.routeRepository = routeRepository;
         this.vehicleRepository = vehicleRepository;
         this.bookingRepository = bookingRepository;
+        this.bookingWindow = bookingWindow;
     }
 
     @Transactional(readOnly = true)
@@ -111,15 +114,18 @@ public class TripService {
         return vehicle;
     }
 
+    /** Public search: only SCHEDULED trips that are still open for booking. */
+    @Transactional(readOnly = true)
     public List<Trip> searchTrips(
             Long originId,
             Long destinationId,
             LocalDate departureDate) {
 
-        return tripRepository.search(
+        return tripRepository.searchBookable(
                 originId,
                 destinationId,
-                departureDate
+                departureDate,
+                bookingWindow.earliestBookableDeparture(bookingWindow.now())
         );
     }
 
