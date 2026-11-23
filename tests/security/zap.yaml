@@ -1,0 +1,33 @@
+env:
+  contexts:
+    - name: bus-booking-fixture
+      urls:
+        - http://fixture.invalid
+  parameters:
+    failOnError: true
+    failOnWarning: true
+    progressToStdout: true
+jobs:
+  - type: passiveScan-config
+    parameters:
+      scanOnlyInScope: true
+  - type: import
+    parameters:
+      type: har
+      fileName: /zap/wrk/traffic.har
+      sendRequests: false
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 10
+  - type: export
+    parameters:
+      context: bus-booking-fixture
+      type: har
+      source: history
+      fileName: /zap/wrk/processed.har
+  - type: report
+    parameters:
+      template: traditional-json
+      reportDir: /zap/wrk
+      reportFile: alerts.json
+      reportTitle: Bus Booking passive scan

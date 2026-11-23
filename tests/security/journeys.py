@@ -1,0 +1,478 @@
+"""Named defensive HTTP journeys for the disposable Bus Booking fixture."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from threading import Barrier, BrokenBarrierError, Lock
+import base64
+import json
+import re
+import time
+
+from traffic import exchange, template, with_query
+
+AUTH = "/api/auth"
+BOOKINGS = "/api/bookings"
+PROFILE = "/api/users/me"
+TRIPS = "/api/trips"
+ADMIN = "/api/admin"
+ADMIN_TRIPS = ADMIN + "/trips"
+ADMIN_BOOKINGS = ADMIN + "/bookings"
+TTL = 120
+PHONE = "0901234567"
+SAFE_ERRORS = {
+    400: {"INVALID_REQUEST", "VALIDATION_ERROR", "INVALID_VERIFICATION_CODE", "BUSINESS_ERROR"},
+    401: {"UNAUTHORIZED"}, 403: {"FORBIDDEN"}, 404: {"NOT_FOUND"},
+    409: {"INSUFFICIENT_SEATS", "TRIP_CONFLICT"}, 429: {"RATE_LIMITED"},
+    500: {"INTERNAL_ERROR"},
+}
+
+
+class FixtureError(Exception):
+    """A journey dependency did not produce the required fixture."""
+
+
+def fields(data, **expected):
+    return isinstance(data, dict) and all(data.get(key) == value for key, value in expected.items())
+
+
+def contains(data, identifier):
+    return isinstance(data, list) and any(fields(row, id=identifier) for row in data)
+
+
+def page_contains(data, identifier):
+    return isinstance(data, dict) and contains(data.get("content"), identifier)
+
+
+def excludes_secrets(data, allow_token=False):
+    blocked = {"password", "passwordhash", "otp", "code", "stacktrace", "exception", "trace"}
+    if not allow_token:
+        blocked.add("token")
+    if isinstance(data, list):
+        return all(excludes_secrets(value, allow_token) for value in data)
+    if isinstance(data, dict):
+        return all(key.lower() not in blocked and excludes_secrets(value, allow_token)
+                   for key, value in data.items())
+    return True
+
+
+class Journeys:
+    def __init__(self, port, mail_port, scope, passwords, sql, progress=print, ownership=None):
+        self.emit = progress
+        self.last_progress = None
+        self.ownership = ownership or {}
+        self.started = time.monotonic()
+        self.port = port
+        self.mail_port = mail_port
+        self.scope = scope
+        self.passwords = passwords
+        self.sql = sql
+        self.tokens = {}
+        self.login_times = []
+        self.entries = []
+        self.results = []
+        self.markers = set(passwords.values())
+        self.lock = Lock()
+
+    def progress(self, line):
+        self.last_progress = line
+        self.emit(line)
+
+    def check(self, case, passed, **details):
+        with self.lock:
+            status = "PASS" if passed else "FAIL"
+            self.results.append({"id": case, "status": status, "source": "http",
+                                 "sequence": len(self.results) + 1,
+                                 "elapsed_seconds": round(time.monotonic() - self.started, 3), **details})
+            self.progress(f"{case}: {status}")
+
+    def call(self, case, method, path, status, *, persona="public", body=None, verify=None,
+             sensitive=False, token=None, actor=None):
+        self.progress(f"{case}: running")
+        token = token if token is not None else self.tokens.get(persona)
+        response, captured = exchange(self.port, method, path, body, token)
+        with self.lock:
+            self.entries.append(captured)
+        operation = template(method, captured["request"]["url"], self.scope)
+        directives = {item.strip().lower() for item in response.headers.get("cache-control", "").split(",")}
+        header_ok = not sensitive or "no-store" in directives
+        data = response.data()
+        safe = (int(response.status) == 204 and response.body == "") or (
+            data is not None and excludes_secrets(data, allow_token=path == AUTH + "/login" and status == 200))
+        if isinstance(data, dict) and response.status >= 400:
+            safe = safe and not any(marker in response.body for marker in self.passwords.values())
+        error_ok = status not in SAFE_ERRORS or (
+            isinstance(data, dict) and data.get("status") == status and data.get("error") in SAFE_ERRORS[status]
+            and isinstance(data.get("message"), str) and response.headers.get("content-type", "").startswith("application/json"))
+        body_ok = verify is None or bool(verify(data, response))
+        self.check(case, response.status == status and header_ok and safe and error_ok and body_ok,
+                   operation=operation, persona=persona, actor=actor or persona,
+                   ownership=self.ownership.get(case),
+                   expected_http=status, actual_http=response.status,
+                   assertion={"no_store": header_ok if sensitive else None,
+                              "safe_response": safe and error_ok, "case_invariant": body_ok})
+        return data, response
+
+    def otp(self, email, earlier_id=None):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            inbox, _ = exchange(self.mail_port, "GET", "/api/v1/messages")
+            if inbox.status != 200:
+                raise FixtureError("Mailpit HTTP")
+            for message in inbox.data()["messages"]:
+                if message["ID"] != earlier_id and any(recipient["Address"] == email for recipient in message["To"]):
+                    match = re.search(r"(?<![0-9])[0-9]{6}(?![0-9])", message["Snippet"])
+                    if match:
+                        return match.group(), message["ID"]
+            time.sleep(0.2)
+        raise FixtureError("Mailpit recipient or OTP missing")
+
+    def register(self, name):
+        email = f"{name}@security.example.com"
+        self.markers.update({email, f"Fixture {name}"})
+        user, response = self.call("register-" + name, "POST", AUTH + "/register", 201,
+            body={"fullName": f"Fixture {name}", "email": email, "password": self.passwords["user"], "phone": PHONE},
+            sensitive=True, verify=lambda data, _: fields(data, email=email, role="USER", emailVerified=False))
+        if response.status != 201 or not isinstance(user, dict) or not isinstance(user.get("id"), int):
+            raise FixtureError("registration fixture")
+        return email, user["id"]
+
+    def login(self, email, password, persona, expected=200, case=None):
+        expected_role = {"owner": "USER", "other": "USER", "admin": "ADMIN", "root": "SUPER_ADMIN"}[persona]
+        self.login_times.append(time.monotonic())
+        data, response = self.call(case or f"login-{persona}", "POST", AUTH + "/login", expected,
+            body={"email": email, "password": password}, sensitive=True, actor=persona,
+            verify=lambda data, _: expected != 200 or (
+                fields(data, tokenType="Bearer", expiresIn=TTL) and isinstance(data.get("token"), str)
+                and fields(data.get("user"), email=email, role=expected_role, emailVerified=True)))
+        if expected == 200:
+            if response.status != 200 or not isinstance(data, dict) or not isinstance(data.get("token"), str):
+                raise FixtureError("login fixture")
+            self.tokens[persona] = data["token"]
+            self.markers.add(data["token"])
+        return response
+
+    def verify_otp(self, case, email, code, status=204):
+        self.markers.add(code)
+        return self.call(case, "POST", AUTH + "/verify-email", status,
+                         body={"email": email, "code": code}, sensitive=True)
+
+    def admin_call(self, case, method, path, status, body=None, verify=None, sensitive=False):
+        for persona, expected in [("public", 401), ("owner", 403)]:
+            self.call(f"{case}-{persona}", method, path, expected, persona=persona, body=body)
+        return self.call(case, method, path, status, persona="admin", body=body, verify=verify, sensitive=sensitive)[0]
+
+    @staticmethod
+    def identifier(resource):
+        if not isinstance(resource, dict) or not isinstance(resource.get("id"), int):
+            raise FixtureError("resource ID missing")
+        return resource["id"]
+
+    def auth(self, long):
+        root_email = "root@security.example.com"
+        self.markers.update({root_email, "Fixture Root"})
+        root_code, _ = self.otp(root_email)
+        self.verify_otp("verify-root", root_email, root_code)
+        self.login(root_email, self.passwords["root"], "root")
+
+        self.owner = self.register("owner")
+        email, owner_id = self.owner
+        self.login(email, self.passwords["user"], "owner", 401, "login-pending")
+        code, _ = self.otp(email)
+        self.verify_otp("verify-owner", email, code)
+        self.verify_otp("otp-single-use", email, code, 400)
+        self.login(email, self.passwords["user"], "owner")
+
+        other_email, self.other_id = self.register("other")
+        code, _ = self.otp(other_email)
+        self.verify_otp("verify-other", other_email, code)
+        self.login(other_email, self.passwords["user"], "other")
+
+        self.admin_email, self.admin_id = self.register("admin")
+        code, _ = self.otp(self.admin_email)
+        self.verify_otp("verify-admin", self.admin_email, code)
+        self.role_path = f"{ADMIN}/users/{self.admin_id}/role"
+        self.call("role-public", "PUT", self.role_path, 401, body={"role": "ADMIN"})
+        self.call("role-user", "PUT", self.role_path, 403, persona="owner", body={"role": "ADMIN"})
+        self.check("role-unchanged", self.sql(
+            "SELECT r.name FROM users u JOIN roles r ON r.id = u.role_id "
+            f"WHERE u.id = {self.admin_id}") == "USER", source="postgresql")
+        self.call("role-promote", "PUT", self.role_path, 200, persona="root", body={"role": "ADMIN"},
+                  verify=lambda data, _: fields(data, id=self.admin_id, role="ADMIN"))
+        self.login(self.admin_email, self.passwords["user"], "admin")
+        self.call("role-admin", "PUT", self.role_path, 403, persona="admin", body={"role": "USER"})
+        self.call("role-rejected-state", "GET", AUTH + "/me", 200, persona="admin",
+                  verify=lambda data, _: fields(data, id=self.admin_id, role="ADMIN"))
+        self.call("role-enum", "PUT", self.role_path, 400, persona="root", body={"role": 1})
+        self.call("role-enum-state", "GET", AUTH + "/me", 200, persona="admin",
+                  verify=lambda data, _: fields(data, id=self.admin_id, role="ADMIN"))
+
+        self.call("auth-anonymous", "GET", AUTH + "/me", 401)
+        self.call("auth-invalid-token", "GET", AUTH + "/me", 401, persona="invalid", token="invalid")
+        self.call("auth-identity", "GET", AUTH + "/me", 200, persona="owner", sensitive=True,
+                  verify=lambda data, response: fields(data, id=owner_id, email=email, role="USER", emailVerified=True)
+                  and "set-cookie" not in response.headers)
+        for persona, role, address, user_id in [
+            ("other", "USER", other_email, self.other_id),
+            ("admin", "ADMIN", self.admin_email, self.admin_id),
+            ("root", "SUPER_ADMIN", root_email, None),
+        ]:
+            self.call(f"session-{persona}", "GET", AUTH + "/me", 200, persona=persona, sensitive=True,
+                      verify=lambda data, _: fields(data, email=address, role=role, emailVerified=True)
+                      and isinstance(data.get("id"), int) and (user_id is None or data["id"] == user_id))
+        # Auth credentials are carried in JSON and Bearer headers by the positive controls.
+        self.call("auth-resend-generic", "POST", AUTH + "/resend-verification", 202,
+                  body={"email": "absent@security.example.com"}, sensitive=True,
+                  verify=lambda data, _: isinstance(data, dict) and set(data) == {"message"})
+
+        before = self.mail_total()
+        bad_email = "invalid\r\nSECURITY_SUITE_CRLF_LINE@security.example.com"
+        self.call("smtp-register-crlf", "POST", AUTH + "/register", 400,
+                  body={"fullName": "Fixture CRLF", "email": bad_email, "password": self.passwords["user"], "phone": PHONE})
+        self.call("smtp-resend-crlf", "POST", AUTH + "/resend-verification", 400, body={"email": bad_email})
+        self.check("smtp-no-delivery", self.mail_total() == before, source="mailpit")
+
+        hashes = self.sql("SELECT password FROM users WHERE email IN ('owner@security.example.com',"
+                          "'other@security.example.com') ORDER BY email").splitlines()
+        bcrypt = [re.fullmatch(r"\$2[aby]\$(\d\d)\$([./A-Za-z0-9]{22})[./A-Za-z0-9]{31}", value)
+                  for value in hashes]
+        self.check("bcrypt-random-salt", len(bcrypt) == 2 and all(bcrypt)
+                   and bcrypt[0][2] != bcrypt[1][2], source="postgresql")
+        self.check("bcrypt-cost", len(bcrypt) == 2 and all(bcrypt) and all(int(match[1]) >= 10 for match in bcrypt), source="postgresql")
+
+        if long:
+            self.pending, _ = self.register("pending")
+            self.pending_code, self.pending_mail = self.otp(self.pending)
+            self.otp_deadline = time.monotonic() + 601
+            self.call("otp-cooldown", "POST", AUTH + "/resend-verification", 429, body={"email": self.pending},
+                      verify=lambda _, response: response.headers.get("retry-after", "").isdigit())
+
+    def mail_total(self):
+        response, _ = exchange(self.mail_port, "GET", "/api/v1/messages")
+        if response.status != 200:
+            raise FixtureError("Mailpit count")
+        return response.data()["total"]
+
+    def profile(self):
+        email, owner_id = self.owner
+        update = {"fullName": "Updated Fixture", "phone": "0912345678"}
+        self.markers.add(update["fullName"])
+        self.call("profile-anonymous", "GET", PROFILE, 401)
+        self.call("profile-write-anonymous", "PUT", PROFILE, 401, body=update)
+        self.call("profile-read", "GET", PROFILE, 200, persona="owner", sensitive=True,
+                  verify=lambda data, _: fields(data, id=owner_id, email=email, fullName="Fixture owner"))
+        self.call("profile-extra-field", "PUT", PROFILE, 400, persona="owner", body={**update, "role": "ADMIN"})
+        self.call("profile-denied-state", "GET", PROFILE, 200, persona="owner",
+                  verify=lambda data, _: fields(data, id=owner_id, fullName="Fixture owner", role="USER"))
+        self.call("profile-write", "PUT", PROFILE, 200, persona="owner", body=update, sensitive=True,
+                  verify=lambda data, _: fields(data, id=owner_id, email=email, role="USER", **update))
+        self.call("profile-write-state", "GET", AUTH + "/me", 200, persona="owner", sensitive=True,
+                  verify=lambda data, _: fields(data, id=owner_id, **update))
+        self.call("unlisted-method-denied", "DELETE", PROFILE, 403, persona="owner")
+
+    def catalog(self):
+        loc = f"{ADMIN}/locations"
+        # An ordinary name with punctuation checks literal search and persistence.
+        location = {"name": "O'Connor Terminal", "province": "Fixture Province", "address": "First Street"}
+        a = self.identifier(self.admin_call("location-create", "POST", loc, 201, location,
+                            lambda data, _: fields(data, **location)))
+        b = self.identifier(self.call("location-create-second", "POST", loc, 201, persona="admin",
+                            body={**location, "name": "Other Terminal"})[0])
+        location["address"] = "Updated Street"
+        self.admin_call("location-update", "PUT", f"{loc}/{a}", 200, location,
+                        lambda data, _: fields(data, id=a, **location))
+        self.admin_call("location-list", "GET", with_query(loc, q=location["name"]), 200,
+                        verify=lambda data, _: contains(data, a) and not contains(data, b))
+        self.call("locations-public", "GET", with_query("/api/locations", q=location["name"]), 200,
+                  verify=lambda data, _: contains(data, a) and not contains(data, b))
+
+        op = f"{ADMIN}/operators"
+        operator = {"name": "Security Bus", "address": "Fixture Depot", "email": "operator@security.example.com", "phone": PHONE}
+        oid = self.identifier(self.admin_call("operator-create", "POST", op, 201, operator,
+                              lambda data, _: fields(data, name=operator["name"], status="ACTIVE")))
+        self.admin_call("operator-update", "PUT", f"{op}/{oid}", 200,
+                        {**operator, "address": "New Depot", "status": "ACTIVE"},
+                        lambda data, _: fields(data, id=oid, address="New Depot"))
+        self.admin_call("operator-list", "GET", op, 200, verify=lambda data, _: contains(data, oid))
+
+        route = {"originId": a, "destinationId": b, "estimatedDurationMinutes": 90}
+        ro = f"{ADMIN}/routes"
+        rid = self.identifier(self.admin_call("route-create", "POST", ro, 201, route,
+                              lambda data, _: fields(data, status="ACTIVE")))
+        self.admin_call("route-update", "PUT", f"{ro}/{rid}", 200,
+                        {**route, "estimatedDurationMinutes": 100, "status": "ACTIVE"},
+                        lambda data, _: fields(data, id=rid, estimatedDurationMinutes=100))
+        self.admin_call("route-list", "GET", ro, 200, verify=lambda data, _: contains(data, rid))
+
+        ve = f"{ADMIN}/vehicles"
+        vehicle = {"operatorId": oid, "licensePlate": "29B12345", "vehicleType": "Coach", "seatCapacity": 2}
+        vid = self.identifier(self.admin_call("vehicle-create", "POST", ve, 201, vehicle,
+                              lambda data, _: fields(data, seatCapacity=2, status="ACTIVE")))
+        self.admin_call("vehicle-update", "PUT", f"{ve}/{vid}", 200, {**vehicle, "status": "ACTIVE", "seatCapacity": 3},
+                        lambda data, _: fields(data, id=vid, seatCapacity=3))
+        self.admin_call("vehicle-list", "GET", ve, 200, verify=lambda data, _: contains(data, vid))
+        depart = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0) + timedelta(days=2)
+        self.trip_body = {"routeId": rid, "vehicleId": vid, "departureTime": depart.isoformat(),
+                          "arrivalTime": (depart + timedelta(hours=2)).isoformat(), "price": 125}
+        self.trip_id = self.identifier(self.admin_call("trip-create", "POST", ADMIN_TRIPS, 201, self.trip_body,
+                                       lambda data, _: fields(data, status="SCHEDULED", availableSeats=3)))
+        self.trip = f"{TRIPS}/{self.trip_id}"
+        self.admin_call("trip-update", "PUT", f"{ADMIN_TRIPS}/{self.trip_id}", 200, self.trip_body,
+                        lambda data, _: fields(data, id=self.trip_id, price=125))
+        self.admin_call("trip-list", "GET", ADMIN_TRIPS, 200, verify=lambda data, _: page_contains(data, self.trip_id))
+        self.call("trips-public", "GET", TRIPS, 200, verify=lambda data, _: page_contains(data, self.trip_id))
+        self.call("trip-public-detail", "GET", self.trip, 200, verify=lambda data, _: fields(data, id=self.trip_id))
+        self.call("trip-not-found", "GET", "/api/trips/999999", 404)
+
+    def booking(self):
+        booking_body = {"tripId": self.trip_id, "passengerName": "Fixture Passenger", "passengerPhone": PHONE, "quantity": 2}
+        self.markers.add(booking_body["passengerName"])
+        self.call("booking-anonymous", "POST", BOOKINGS, 401, body=booking_body)
+        for name in ["admin", "root"]:
+            self.call(f"booking-create-{name}", "POST", BOOKINGS, 403, persona=name, body=booking_body)
+            self.call(f"booking-history-{name}", "GET", PROFILE + "/bookings", 403, persona=name)
+        self.call("booking-insufficient-seats", "POST", BOOKINGS, 409, persona="owner", body={**booking_body, "quantity": 4})
+        data, _ = self.call("booking-create", "POST", BOOKINGS, 201, persona="owner", sensitive=True, body=booking_body,
+                            verify=lambda data, _: fields(data, tripId=self.trip_id, quantity=2,
+                                                          status="CONFIRMED", unitPrice=125, totalAmount=250))
+        bid = self.identifier(data)
+        booking = f"{BOOKINGS}/{bid}"
+        self.call("booking-read-anonymous", "GET", booking, 401)
+        self.call("booking-cancel-anonymous", "DELETE", booking, 401)
+        self.call("booking-read-other", "GET", booking, 403, persona="other")
+        self.call("booking-cancel-other", "DELETE", booking, 403, persona="other")
+        for name in ["owner", "admin", "root"]:
+            self.call(f"booking-read-{name}", "GET", booking, 200, persona=name, sensitive=True,
+                      verify=lambda data, _: fields(data, id=bid, status="CONFIRMED"))
+        self.call("booking-history-anonymous", "GET", PROFILE + "/bookings", 401)
+        self.call("booking-history-owner", "GET", PROFILE + "/bookings", 200, persona="owner", sensitive=True,
+                  verify=lambda data, _: page_contains(data, bid))
+        other_data, _ = self.call("booking-create-other-owned", "POST", BOOKINGS, 201, persona="other",
+                                  body={**booking_body, "quantity": 1}, sensitive=True,
+                                  verify=lambda data, _: fields(data, tripId=self.trip_id, status="CONFIRMED", quantity=1))
+        other_id = self.identifier(other_data)
+        other_booking = f"{BOOKINGS}/{other_id}"
+        self.call("booking-history-other", "GET", PROFILE + "/bookings", 200, persona="other", sensitive=True,
+                  verify=lambda data, _: page_contains(data, other_id) and not page_contains(data, bid))
+        self.call("booking-history-owner-isolated", "GET", PROFILE + "/bookings", 200, persona="owner", sensitive=True,
+                  verify=lambda data, _: page_contains(data, bid) and not page_contains(data, other_id))
+        self.call("booking-cancel-other-owned", "DELETE", other_booking, 200, persona="other", sensitive=True,
+                  verify=lambda data, _: fields(data, id=other_id, status="CANCELLED"))
+        self.admin_call("admin-booking-list", "GET", ADMIN_BOOKINGS, 200,
+                        verify=lambda data, _: page_contains(data, bid), sensitive=True)
+        self.call("trip-cancel-conflict", "DELETE", f"{ADMIN_TRIPS}/{self.trip_id}", 409, persona="admin")
+        self.call("booking-cancel-owner", "DELETE", booking, 200, persona="owner", sensitive=True,
+                  verify=lambda data, _: fields(data, id=bid, status="CANCELLED"))
+        self.call("booking-restored", "GET", self.trip, 200, verify=lambda data, _: fields(data, availableSeats=3))
+        self.call("booking-cancel-repeat", "DELETE", booking, 400, persona="owner")
+        for name in ["admin", "root"]:
+            data, _ = self.call(f"booking-create-for-{name}", "POST", BOOKINGS, 201, persona="owner", body=booking_body, sensitive=True)
+            new_id = self.identifier(data)
+            self.call(f"booking-cancel-{name}", "DELETE", f"{BOOKINGS}/{new_id}", 200, persona=name, sensitive=True,
+                      verify=lambda data, _: fields(data, id=new_id, status="CANCELLED"))
+        self.call("booking-final-seats", "GET", self.trip, 200, verify=lambda data, _: fields(data, availableSeats=3))
+
+    def finish(self):
+        self.admin_call("trip-cancel", "DELETE", f"{ADMIN_TRIPS}/{self.trip_id}", 200,
+                        verify=lambda data, _: fields(data, id=self.trip_id, status="CANCELLED"))
+        self.call("booking-cancelled-trip", "POST", BOOKINGS, 400, persona="owner",
+                  body={"tripId": self.trip_id, "passengerName": "Fixture Passenger", "passengerPhone": PHONE, "quantity": 1})
+        self.call("role-demote", "PUT", self.role_path, 200, persona="root", body={"role": "USER"},
+                  verify=lambda data, _: fields(data, id=self.admin_id, role="USER"))
+        self.call("role-revoked-old-token", "GET", ADMIN_TRIPS, 403, persona="admin")
+        self.call("role-old-token-current-user", "GET", AUTH + "/me", 200, persona="admin", sensitive=True,
+                  verify=lambda data, _: fields(data, id=self.admin_id, role="USER"))
+
+    def long_concurrency(self, selected_cycle=None):
+        cycles = range(12) if selected_cycle is None else [selected_cycle]
+        for cycle in cycles:
+            body = {**self.trip_body, "departureTime":
+                    (datetime.fromisoformat(self.trip_body["departureTime"]) + timedelta(days=cycle+1)).isoformat(),
+                    "arrivalTime": (datetime.fromisoformat(self.trip_body["arrivalTime"]) + timedelta(days=cycle+1)).isoformat()}
+            data, _ = self.call(f"race-trip-{cycle}", "POST", ADMIN_TRIPS, 201, persona="admin", body=body)
+            trip_id = self.identifier(data)
+            start = Barrier(2, timeout=10)
+
+            def reserve(persona):
+                self.progress(f"race-{cycle}-{persona}: running")
+                try:
+                    start.wait()
+                except BrokenBarrierError as error:
+                    raise FixtureError("race barrier did not synchronize") from error
+                launched = time.monotonic() - self.started
+                response, captured = exchange(
+                    self.port, "POST", BOOKINGS,
+                    {"tripId": trip_id, "passengerName": "Fixture Race", "passengerPhone": PHONE, "quantity": 3},
+                    self.tokens[persona])
+                return time.monotonic() - self.started, launched, persona, response, captured
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                attempts = sorted(executor.map(reserve, ("owner", "other")))
+            for finished, launched, persona, response, captured in attempts:
+                self.entries.append(captured)
+                data = response.data()
+                created = response.status == 201 and fields(data, tripId=trip_id, status="CONFIRMED", quantity=3)
+                conflict = response.status == 409 and fields(data, error="INSUFFICIENT_SEATS", status=409)
+                self.check(f"race-{cycle}-{persona}", created or conflict,
+                           operation=f"POST {BOOKINGS}", persona=persona, expected_http=[201, 409],
+                           actual_http=response.status, request_started_seconds=round(launched, 6),
+                           response_received_seconds=round(finished, 6))
+            self.progress(f"race-invariant-{cycle}: running")
+            http_statuses = sorted(attempt[3].status for attempt in attempts)
+            seats, bookings, confirmed = map(int, self.sql(
+                "SELECT available_seats, (SELECT count(*) FROM bookings WHERE trip_id = trips.id), "
+                "(SELECT count(*) FROM bookings WHERE trip_id = trips.id AND status = 'CONFIRMED') "
+                f"FROM trips WHERE id = {trip_id}").split("|"))
+            self.check(f"race-invariant-{cycle}",
+                       http_statuses == [201, 409] and (seats, bookings, confirmed) == (0, 1, 1),
+                       source="http+postgresql", actual_http_pair=http_statuses,
+                       available_seats=seats, bookings=bookings, confirmed_bookings=confirmed)
+
+    def rate(self):
+        # Login is the only one of the four endpoint-specific buckets consumed here.
+        if time.monotonic() - self.login_times[0] > 45:
+            self.until(self.login_times[-1] + 61)
+            already_used = 0
+        else:
+            already_used = len(self.login_times)
+        for attempt in range(10 - already_used):
+            self.call(f"login-quota-attempt-{attempt}", "POST", AUTH + "/login", 401,
+                      body={"email": self.owner[0], "password": self.passwords["wrong"]}, sensitive=True)
+        _, response = self.call("login-limit", "POST", AUTH + "/login", 429,
+                                body={"email": self.owner[0], "password": self.passwords["wrong"]},
+                                verify=lambda _, result: result.headers.get("retry-after", "").isdigit()
+                                and 0 < int(result.headers["retry-after"]) <= 60)
+        retry = response.headers.get("retry-after", "")
+        passed = response.status == 429 and retry.isdigit() and 0 < int(retry) <= 60
+        return time.monotonic() + (int(retry) + 1 if passed else 61)
+
+    def until(self, deadline, case=None):
+        if case:
+            self.progress(f"{case}: waiting for the real-time boundary")
+        while time.monotonic() < deadline:
+            time.sleep(min(1, max(0, deadline - time.monotonic())))
+
+    def long_temporal(self, rate_deadline, group=None):
+        if group in (None, "rate_recovery"):
+            self.until(rate_deadline, "login-after-window")
+            self.login(self.owner[0], self.passwords["user"], "owner", case="login-after-window")
+        if group == "rate_recovery":
+            return
+        if group in (None, "jwt"):
+            token = self.tokens["owner"]
+            encoded = token.split(".")[1]
+            claim = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+            self.check("jwt-issued-lifetime", claim["exp"] - claim["iat"] == TTL)
+            self.call("jwt-live-before-expiry", "GET", AUTH + "/me", 200, persona="owner", sensitive=True,
+                      verify=lambda data, _: fields(data, id=self.owner[1]))
+            self.until(time.monotonic() + max(0, claim["exp"] - time.time()) + 2, "jwt-live-after-expiry")
+            self.call("jwt-live-after-expiry", "GET", AUTH + "/me", 401, persona="expired", token=token)
+            self.login(self.owner[0], self.passwords["user"], "owner", case="login-fresh-after-expiry")
+            self.call("jwt-fresh-control", "GET", AUTH + "/me", 200, persona="owner",
+                      verify=lambda data, _: fields(data, id=self.owner[1]))
+        if group in (None, "otp"):
+            self.until(self.otp_deadline, "otp-live-after-expiry")
+            self.verify_otp("otp-live-after-expiry", self.pending, self.pending_code, 400)
+            self.call("otp-resend-after-cooldown", "POST", AUTH + "/resend-verification", 202,
+                      body={"email": self.pending}, sensitive=True)
+            new_code, new_mail = self.otp(self.pending, self.pending_mail)
+            self.check("otp-resend-previous-mail", new_mail != self.pending_mail, source="mailpit")
+            self.verify_otp("otp-fresh-control", self.pending, new_code)

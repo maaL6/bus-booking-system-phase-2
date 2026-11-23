@@ -1,0 +1,82 @@
+{
+  "run_id": "bus-security-96b7eccc9c55",
+  "sha": "cc0ac2451227971367de9c7f9153f908c0c8d315",
+  "mode": "full",
+  "openapi_sha256": "fbea8ee16547777a7e190ae2386401404cdda7df50f450216cb2aaf2d9119ffa",
+  "scope_sha256": "879d01926eee9e8dcc34cdbdc9fbbd03f7f144193c2969c5a6cb76a9a782b7e9",
+  "manifest_sha256": "89c86db257a0883cf29b620f2be07be7165a094e1384b44673591cb1681768ef",
+  "zap_plan_sha256": "c1b7d5c6502e801d1d924c428abcecc0cf62d06119e7da2d81848c21ba326a32",
+  "platform": "linux/arm64",
+  "images": {
+    "zap": {
+      "id": "sha256:030d3df57735dacbb83464854758e674dd9ad01d79d12a129a8e58b1fd384238",
+      "reference": "zaproxy/zap-stable:2.17.0"
+    }
+  },
+  "zap": {
+    "status": "PASS",
+    "version": "2.17.0",
+    "addons_bundled": [
+      "automation-beta-0.58.0.zap",
+      "automation-beta-0.61.0.zap",
+      "exim-beta-0.16.0.zap",
+      "exim-beta-0.22.0.zap",
+      "pscan-alpha-0.6.0.zap",
+      "pscanrules-release-70.zap",
+      "pscanrules-release-77.zap",
+      "reports-release-0.43.0.zap",
+      "reports-release-0.46.0.zap"
+    ],
+    "alerts": [
+      {
+        "rule_id": "10111",
+        "operation": "POST /api/auth/login",
+        "instances": 1,
+        "risk": 0,
+        "confidence": 3
+      },
+      {
+        "rule_id": "10112",
+        "operation": "POST /api/auth/login",
+        "instances": 1,
+        "risk": 0,
+        "confidence": 2
+      }
+    ]
+  },
+  "baseline_review": {
+    "approved": true,
+    "blocking_rules": [],
+    "reviewed_by": "Người dùng phê duyệt trong chat Codex 01a20983-4d5f-7692-ba77-44c76f96a500",
+    "reviewed_at": "2026-11-23T18:07:31.073612+00:00",
+    "reason": "Hai alert là tín hiệu thông tin dự kiến của luồng đăng nhập và quản lý phiên. Chấp thuận làm mốc so sánh thụ động cho chế độ full.",
+    "source_report": "target/security-quality-gate/v1-full/results.json",
+    "source_report_sha256": "fbd66732a3e6220f2c5408e4b2daf2911411dc302e1669c2a01ca91a7006318f",
+    "findings": [
+      {
+        "rule_id": "10111",
+        "operation": "POST /api/auth/login",
+        "risk": "Informational",
+        "confidence_code": 3,
+        "baseline_instances": 1,
+        "decision": "expected_informational",
+        "basis": "ZAP nhận diện request đăng nhập JSON. AuthController nhận LoginRequest với email và password trong body.",
+        "source": "https://www.zaproxy.org/docs/alerts/10111/",
+        "owner": "bus-booking-security",
+        "recheck": "Chạy full với baseline này và đối chiếu khóa alert, số instance và mức độ."
+      },
+      {
+        "rule_id": "10112",
+        "operation": "POST /api/auth/login",
+        "risk": "Informational",
+        "confidence_code": 2,
+        "baseline_instances": 1,
+        "decision": "expected_informational",
+        "basis": "ZAP nhận diện phản hồi quản lý phiên. AuthController trả LoginResponse chứa access JWT với Cache-Control: no-store.",
+        "source": "https://www.zaproxy.org/docs/alerts/10112/",
+        "owner": "bus-booking-security",
+        "recheck": "Chạy full với baseline này và đối chiếu khóa alert, số instance và mức độ."
+      }
+    ]
+  }
+}

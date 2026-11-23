@@ -1,0 +1,1706 @@
+{
+  "areas": {
+    "access": "Guard default deny, actor matrix and ownership with independent state controls",
+    "config": "Profiles, credentials, and security defaults",
+    "supply_chain": "Maven dependency management and replaceable image references",
+    "crypto": "BCrypt persisted format, per-user salt and work factor",
+    "input": "SQL binding inventory, literal search, CRLF rejection and Mailpit recipient",
+    "design": "Credential transport, cache policy and server-side invariants",
+    "authentication": "OTP, JWT lifetime, bootstrap and rate limit",
+    "integrity": "Container entrypoint, JSON/JWT types and allowed fields",
+    "logging": "Log sites, runtime markers and security event observations",
+    "exceptions": "Return values, dispatch, cleanup and sanitized errors"
+  },
+  "criteria": {
+    "SEC-A01-01": {
+      "title": "Missing Authorization",
+      "cwe": "CWE-862",
+      "area": "access",
+      "sources": [
+        "src/main/java/com/example/busbooking/security/SecurityConfig.java",
+        "src/main/java/com/example/busbooking/api/controller/*Controller.java"
+      ],
+      "http": [
+        "auth-anonymous",
+        "booking-anonymous",
+        "role-public",
+        "role-user",
+        "role-admin",
+        "role-promote",
+        "role-rejected-state",
+        "role-demote",
+        "role-revoked-old-token",
+        "role-old-token-current-user",
+        "session-other",
+        "session-admin",
+        "session-root"
+      ],
+      "maven": [
+        "AuthHttpIntegrationTest#actualChainEnforcesRolesAndPublicRulesByMethod",
+        "CoreCatalogWorkflowIntegrationTest#allFourAdminModulesEnforceAuthenticationAndRole"
+      ],
+      "static": [],
+      "long": [],
+      "identity": "Khách, USER, ADMIN, SUPER_ADMIN và tài khoản vừa bị hạ quyền",
+      "assertion": "Guard trả 401/403 theo tuyến và vai trò, đổi role chỉ bằng SUPER_ADMIN, JWT cũ mang quyền hiệu lực mới.",
+      "control": "Phiên thật của từng vai trò qua /me và thao tác hợp lệ của SUPER_ADMIN.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A01-02": {
+      "title": "Authorization Bypass Through User-Controlled Key",
+      "cwe": "CWE-639",
+      "area": "access",
+      "sources": [
+        "src/main/java/com/example/busbooking/business/service/BookingService.java",
+        "src/main/java/com/example/busbooking/api/controller/BookingController.java"
+      ],
+      "http": [
+        "booking-read-other",
+        "booking-cancel-other",
+        "booking-read-owner",
+        "booking-read-admin",
+        "booking-read-root",
+        "booking-history-owner",
+        "booking-history-other",
+        "booking-cancel-owner",
+        "booking-cancel-admin",
+        "booking-cancel-root",
+        "booking-restored",
+        "booking-create-other-owned",
+        "booking-history-owner-isolated",
+        "booking-cancel-other-owned"
+      ],
+      "maven": [
+        "TripBookingIntegrationTest#bookingLifecyclePersistsValuesProtectsOwnershipAndRestoresSeats",
+        "AdminManagementIntegrationTest#bothAdminRolesUseExistingBookingDetailAndCancellationWhileUserOwnershipRemainsEnforced"
+      ],
+      "static": [],
+      "long": [],
+      "identity": "Hai USER có booking riêng, ADMIN và SUPER_ADMIN",
+      "assertion": "Đọc và hủy đúng quyền. Lần hủy của USER kia giữ nguyên trạng thái CONFIRMED. Mỗi lịch sử có booking đúng chủ.",
+      "control": "Cả hai chủ đọc lịch sử riêng, chủ hoặc quản trị hủy booking fixture của từng ca và ghế được hoàn lại.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A01-07": {
+      "title": "Incorrect Default Permissions",
+      "cwe": "CWE-276",
+      "area": "access",
+      "sources": [
+        "src/main/java/com/example/busbooking/security/SecurityConfig.java",
+        "src/main/java/com/example/busbooking/business/service/AuthService.java"
+      ],
+      "http": [
+        "register-owner",
+        "role-unchanged",
+        "unlisted-method-denied"
+      ],
+      "maven": [
+        "AuthHttpIntegrationTest#rejectsInvalidFieldsUnicodeByteOverflowAndUnsupportedPrivilegeFields"
+      ],
+      "static": [],
+      "long": [],
+      "identity": "Khách đăng ký, USER mặc định, tuyến ngoài allowlist",
+      "assertion": "Đăng ký trả USER chưa xác minh, thao tác đổi role bị từ chối giữ USER, tuyến ngoài allowlist bị chặn.",
+      "control": "Đăng ký hợp lệ tạo đúng người dùng, tuyến được khai vẫn chạy khi có quyền.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A02-04": {
+      "title": "Password in Configuration File",
+      "cwe": "CWE-260",
+      "area": "config",
+      "sources": [
+        "src/main/resources/application*.properties",
+        ".env.example",
+        ".env.docker.example",
+        "compose.yaml"
+      ],
+      "http": [],
+      "maven": [],
+      "static": [
+        "external-passwords"
+      ],
+      "long": [],
+      "identity": "Cấu hình dev, test, production, DB, SMTP, bootstrap",
+      "assertion": "Nguồn mật khẩu theo biến môi trường. Rà quyền tệp, profile và giá trị mặc định để xác minh cách ly fixture.",
+      "control": "Đối chiếu cấu hình mẫu, profile test và cách truyền env vào container hoặc JVM.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A02-05": {
+      "title": "Use of Hard-coded, Security-relevant Constants",
+      "cwe": "CWE-547",
+      "area": "config",
+      "sources": [
+        "src/main/resources/application*.properties",
+        "src/main/java/com/example/busbooking/security/JwtProperties.java",
+        "src/main/java/com/example/busbooking/security/HmacVerificationCodeProvider.java",
+        "src/main/java/com/example/busbooking/security/ratelimit/AuthRateLimitProperties.java",
+        "src/main/java/com/example/busbooking/config/*Config.java",
+        "src/main/java/com/example/busbooking/security/PasswordEncoderConfig.java",
+        "src/main/java/com/example/busbooking/business/service/EmailVerificationService.java"
+      ],
+      "http": [],
+      "maven": [
+        "AuthRequestRateLimiterTest#rejectsInvalidConfigurationInsteadOfDisablingProtection"
+      ],
+      "static": [
+        "external-security-config"
+      ],
+      "long": [],
+      "identity": "Cấu hình JVM theo profile, JWT, OTP, BCrypt và rate limit",
+      "assertion": "Khóa từ env và hạn mức hợp lệ. Rà các hằng số chính sách và quyết định nguồn cấu hình áp dụng.",
+      "control": "Cấu hình quota sai bị từ chối, vị trí mặc định có thể truy lại trong nguồn.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A03-01": {
+      "title": "Reliance on Component That is Not Updateable",
+      "cwe": "CWE-1329",
+      "area": "supply_chain",
+      "sources": [
+        "pom.xml",
+        "Dockerfile",
+        "compose.yaml",
+        ".mvn/wrapper/maven-wrapper.properties"
+      ],
+      "http": [],
+      "maven": [],
+      "static": [
+        "replaceable-components"
+      ],
+      "long": [],
+      "identity": "Thành phần Maven và image trong Dockerfile/Compose",
+      "assertion": "Mỗi thành phần trong phạm vi có khai báo để thay phiên bản hoặc nguồn quản lý phiên bản.",
+      "control": "Đối chiếu version khai trực tiếp và version quản lý qua Maven parent.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A04-05": {
+      "title": "Use of a One-Way Hash without a Salt",
+      "cwe": "CWE-759",
+      "area": "crypto",
+      "sources": [
+        "src/main/java/com/example/busbooking/security/BCryptPasswordHasher.java",
+        "src/main/java/com/example/busbooking/config/*Config.java"
+      ],
+      "http": [
+        "bcrypt-random-salt"
+      ],
+      "maven": [
+        "BCryptPasswordHasherTest#hashesWithRandomSaltAndVerifiesCorrectPassword"
+      ],
+      "static": [],
+      "long": [],
+      "identity": "Hai USER với cùng mật khẩu tổng hợp",
+      "assertion": "Hash BCrypt trong PostgreSQL có salt riêng và test hasher xác nhận mật khẩu đúng.",
+      "control": "Cùng mật khẩu đầu vào, hai bản ghi độc lập có salt khác nhau.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A04-06": {
+      "title": "Use of Password Hash With Insufficient Computational Effort",
+      "cwe": "CWE-916",
+      "area": "crypto",
+      "sources": [
+        "src/main/java/com/example/busbooking/security/BCryptPasswordHasher.java",
+        "src/main/java/com/example/busbooking/config/*Config.java"
+      ],
+      "http": [
+        "bcrypt-cost"
+      ],
+      "maven": [],
+      "static": [],
+      "long": [],
+      "reference": "https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#bcrypt",
+      "identity": "Hash của hai USER qua đường đăng ký thật",
+      "assertion": "Work factor BCrypt của cả hai đạt ngưỡng OWASP tối thiểu 10 cho BCrypt.",
+      "control": "Đối chiếu thuật toán và cost lưu thực tế với cấu hình encoder.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A05-01": {
+      "title": "Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')",
+      "cwe": "CWE-89",
+      "area": "input",
+      "sources": [
+        "src/main/java/com/example/busbooking/data/adapter/*.java",
+        "src/main/java/com/example/busbooking/data/repository/*.java"
+      ],
+      "http": [
+        "location-create",
+        "location-list",
+        "locations-public"
+      ],
+      "maven": [
+        "AdminManagementIntegrationTest#listIncludesAllStatesAndCombinesOptionalFilters"
+      ],
+      "static": [
+        "parameter-binding-review"
+      ],
+      "long": [],
+      "identity": "Khách tìm địa điểm fixture và truy vấn JPA/JDBC",
+      "assertion": "Tìm theo tên có dấu nháy trả đúng bản ghi. Rà toàn bộ đường đi API đến binding.",
+      "control": "Địa điểm fixture tên khác không nằm trong kết quả lọc.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A05-04": {
+      "title": "Improper Neutralization of CRLF Sequences ('CRLF Injection')",
+      "cwe": "CWE-93",
+      "area": "input",
+      "sources": [
+        "src/main/java/com/example/busbooking/api/validation/AuthFieldValidator.java",
+        "src/main/java/com/example/busbooking/notification/SmtpEmailVerificationSender.java",
+        "src/main/java/com/example/busbooking/business/service/EmailVerificationService.java"
+      ],
+      "http": [
+        "smtp-register-crlf",
+        "smtp-resend-crlf",
+        "smtp-no-delivery",
+        "verify-owner"
+      ],
+      "maven": [
+        "SmtpEmailVerificationSenderTest#composesEmailWithOtpAndExpiry"
+      ],
+      "static": [],
+      "long": [],
+      "identity": "Khách đăng ký hoặc gửi lại OTP, recipient Mailpit",
+      "assertion": "Địa chỉ ngoài định dạng nhận 400, tổng thư không tăng. Rà validator và đường gọi SMTP.",
+      "control": "Mailpit nhận OTP đúng từng địa chỉ hợp lệ và mã dùng được.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A06-01": {
+      "title": "Use of HTTP Request With Sensitive Query String",
+      "cwe": "CWE-598",
+      "area": "design",
+      "sources": [
+        "docs/openapi.json",
+        "src/main/java/com/example/busbooking/api/controller/AuthController.java",
+        "src/main/java/com/example/busbooking/security/JwtAuthenticationFilter.java"
+      ],
+      "http": [
+        "login-owner",
+        "auth-identity",
+        "verify-owner"
+      ],
+      "maven": [],
+      "static": [
+        "query-contract",
+        "http-auth-locations"
+      ],
+      "long": [],
+      "identity": "Khách dùng login/OTP, USER dùng Bearer",
+      "assertion": "HTTP khẳng định mật khẩu và OTP trong JSON, JWT trong Authorization. Đặc tả và traffic không khai bí mật trong query.",
+      "control": "Các yêu cầu hợp lệ thực sự hoàn tất login, verify và /me, dùng làm mẫu đối chiếu transport.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": [
+        "passive-reconciled"
+      ]
+    },
+    "SEC-A06-03": {
+      "title": "Use of Web Browser Cache Containing Sensitive Information",
+      "cwe": "CWE-525",
+      "area": "design",
+      "sources": [
+        "src/main/java/com/example/busbooking/security/SecurityConfig.java",
+        "src/main/java/com/example/busbooking/api/controller/*Controller.java"
+      ],
+      "http": [
+        "login-owner",
+        "auth-identity",
+        "profile-read",
+        "profile-write",
+        "booking-create",
+        "booking-read-owner",
+        "booking-history-owner",
+        "booking-cancel-owner",
+        "admin-booking-list"
+      ],
+      "maven": [],
+      "static": [],
+      "long": [],
+      "identity": "Khách và USER/ADMIN có phản hồi auth, profile hoặc booking nhạy cảm",
+      "assertion": "Browser cache bám Cache-Control và HTTP phải có no-store trên các phản hồi đã khai. Kiểm cache trên màn hình sản phẩm khi có frontend.",
+      "control": "Các ca thành công xác nhận đúng loại dữ liệu nhạy cảm và kiểm header cùng phản hồi.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": [
+        "passive-reconciled"
+      ],
+      "browser": [
+        "product-e2e"
+      ]
+    },
+    "SEC-A06-05": {
+      "title": "Client-Side Enforcement of Server-Side Security",
+      "cwe": "CWE-602",
+      "area": "design",
+      "sources": [
+        "src/main/java/com/example/busbooking/business/service/BookingService.java",
+        "src/main/java/com/example/busbooking/security/SecurityConfig.java"
+      ],
+      "http": [
+        "booking-anonymous",
+        "booking-create-admin",
+        "booking-insufficient-seats",
+        "booking-create",
+        "booking-cancelled-trip"
+      ],
+      "maven": [
+        "TripBookingIntegrationTest#bookingRejectsMissingInvalidAuthValidationAndInsufficientSeats",
+        "TripBookingIntegrationTest#concurrentRequestsCannotOversellSeats"
+      ],
+      "static": [],
+      "long": [
+        "race-invariant-0",
+        "race-invariant-1",
+        "race-invariant-2",
+        "race-invariant-3",
+        "race-invariant-4",
+        "race-invariant-5",
+        "race-invariant-6",
+        "race-invariant-7",
+        "race-invariant-8",
+        "race-invariant-9",
+        "race-invariant-10",
+        "race-invariant-11"
+      ],
+      "identity": "USER đặt vé và vai trò quản trị, fixture số ghế và giá",
+      "assertion": "Server tự kiểm role/trạng thái/số ghế, tính đúng giá và bảo toàn dữ liệu. Đối chiếu luồng UI tương ứng khi có frontend.",
+      "control": "Yêu cầu hợp lệ cho booking CONFIRMED đúng giá và số lượng. Lượt dài đối chiếu HTTP và PostgreSQL khi cạnh tranh.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": [],
+      "browser": [
+        "product-e2e"
+      ]
+    },
+    "SEC-A07-01": {
+      "title": "Insufficient Session Expiration",
+      "cwe": "CWE-613",
+      "area": "authentication",
+      "sources": [
+        "src/main/java/com/example/busbooking/security/JwtService.java",
+        "src/main/java/com/example/busbooking/security/JwtAuthenticationFilter.java",
+        "src/main/java/com/example/busbooking/security/JwtProperties.java"
+      ],
+      "http": [
+        "auth-identity",
+        "auth-invalid-token"
+      ],
+      "maven": [
+        "JwtServiceTest#issuesOnlyIdentityAndRequiredClaimsWithTtlInSeconds",
+        "JwtServiceTest#rejectsExpiredTokensAtTheExactBoundaryWithoutSleep",
+        "JwtAuthenticationFilterTest#expiredTokenIsRejectedBeforeDatabaseAccess"
+      ],
+      "static": [],
+      "long": [
+        "jwt-issued-lifetime",
+        "jwt-live-before-expiry",
+        "jwt-live-after-expiry",
+        "jwt-fresh-control"
+      ],
+      "identity": "USER với JWT hiện tại, hết hạn và vừa cấp lại",
+      "assertion": "Maven kiểm mốc exp. Lượt dài kiểm cùng token trước và sau exp thật và token mới hoạt động.",
+      "control": "Token mới trả chính xác ID của USER và TTL phát hành đúng fixture.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A07-03": {
+      "title": "Improper Restriction of Excessive Authentication Attempts",
+      "cwe": "CWE-307",
+      "area": "authentication",
+      "sources": [
+        "src/main/java/com/example/busbooking/security/ratelimit/*.java",
+        "src/main/java/com/example/busbooking/business/service/EmailVerificationService.java"
+      ],
+      "http": [
+        "login-pending",
+        "login-owner",
+        "login-limit",
+        "otp-single-use"
+      ],
+      "maven": [
+        "AuthRateLimitHttpTest#countsFailuresIgnoresForgedForwardedHeadersAndProvidesRetryAfter",
+        "AuthRequestRateLimiterTest#enforcesQuotaPerIpAndEndpointAndResetsAtWindowBoundary",
+        "AuthRequestRateLimiterTest#concurrentRequestsNeverExceedTheQuota",
+        "AuthServiceIntegrationTest#wrongAttemptsPersistAndFiveFailuresBlockEvenCorrectCode",
+        "AuthServiceIntegrationTest#expiresExactlyAtTenMinutesWithoutSleeping",
+        "AuthServiceIntegrationTest#resendingHasCooldownAndInvalidatesPreviousChallenge"
+      ],
+      "static": [],
+      "long": [
+        "login-after-window",
+        "otp-cooldown",
+        "otp-live-after-expiry",
+        "otp-resend-after-cooldown",
+        "otp-resend-previous-mail",
+        "otp-fresh-control"
+      ],
+      "identity": "Khách cùng bucket login, USER chờ hồi phục",
+      "assertion": "Sai trong hạn mức trả 401, khi vượt trả 429 với Retry-After hợp lệ. Lượt dài kiểm phục hồi cửa sổ và các mốc OTP.",
+      "control": "Login đúng và verify đúng sau giai đoạn chờ; Mailpit chứng minh thư mới đúng người nhận.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A07-05": {
+      "title": "Use of Hard-coded Password",
+      "cwe": "CWE-259",
+      "area": "authentication",
+      "sources": [
+        "src/main/java/com/example/busbooking/config/UserConfig.java",
+        "src/main/java/com/example/busbooking/business/service/BootstrapSuperAdminService.java",
+        "src/main/java/com/example/busbooking/business/service/AuthService.java",
+        "src/main/resources/application*.properties"
+      ],
+      "http": [
+        "login-root"
+      ],
+      "maven": [
+        "BootstrapSuperAdminConfigTest#disabledBootstrapDoesNothingAndNeedsNoCredentialsInAnyProfile",
+        "AuthServiceTest#deniesWrongPasswordAndDoesNotIssueToken"
+      ],
+      "static": [
+        "bootstrap-source"
+      ],
+      "long": [],
+      "identity": "Bootstrap SUPER_ADMIN opt-in và xác thực mật khẩu",
+      "assertion": "Bootstrap lấy mật khẩu từ env, mặc định tắt, test startup phân biệt cấu hình có và không có tài khoản.",
+      "control": "Phiên root hợp lệ trong fixture đối chiếu cấu hình tắt với test Maven.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A08-02": {
+      "title": "Uncontrolled Search Path Element",
+      "cwe": "CWE-427",
+      "area": "integrity",
+      "sources": [
+        "Dockerfile",
+        "compose.yaml"
+      ],
+      "http": [],
+      "maven": [],
+      "static": [
+        "container-java-path"
+      ],
+      "long": [],
+      "identity": "Java runtime trong image sản phẩm",
+      "assertion": "Đọc ENTRYPOINT và kiểm môi trường PATH, quyền ghi thư mục thực thi, nguồn binary.",
+      "control": "Đối chiếu command trong Dockerfile với layout và quyền của image thực thi.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A08-03": {
+      "title": "Deserialization of Untrusted Data",
+      "cwe": "CWE-502",
+      "area": "integrity",
+      "sources": [
+        "src/main/java/com/example/busbooking/api/dto/**/*.java",
+        "src/main/java/com/example/busbooking/security/JwtService.java",
+        "src/main/resources/application.properties"
+      ],
+      "http": [
+        "profile-extra-field",
+        "role-enum",
+        "auth-invalid-token"
+      ],
+      "maven": [
+        "JwtServiceTest#rejectsDifferentKeysAndIssuer",
+        "JwtServiceTest#onlyAcceptsHs256EvenWhenTheKeyIsLongEnoughForOtherAlgorithms",
+        "JwtServiceTest#rejectsWrongClaimTypesAndFutureNotBefore"
+      ],
+      "static": [
+        "dto-and-jwt-review"
+      ],
+      "long": [],
+      "identity": "JSON DTO, JWT đầu vào và USER hợp lệ",
+      "assertion": "Kiểu không hợp lệ nhận lỗi chuẩn. Rà Jackson typing, nguồn khóa và kiểm chữ ký/claim.",
+      "control": "DTO đúng kiểu và JWT ký bởi fixture hoạt động qua cùng guard.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A08-05": {
+      "title": "Improperly Controlled Modification of Dynamically-Determined Object Attributes",
+      "cwe": "CWE-915",
+      "area": "integrity",
+      "sources": [
+        "src/main/java/com/example/busbooking/api/dto/user/*.java",
+        "src/main/java/com/example/busbooking/data/adapter/RoleManagementRepositoryAdapter.java"
+      ],
+      "http": [
+        "profile-extra-field",
+        "profile-denied-state",
+        "profile-write-state",
+        "role-enum-state"
+      ],
+      "maven": [
+        "ProfileAndRolesIntegrationTest#rejectsMissingInvalidAndPrivilegedFieldsWithoutChangingProfile",
+        "ProfileAndRolesIntegrationTest#missingTargetIs404AndRoleRequestCannotOverrideActorOrOtherFields"
+      ],
+      "static": [],
+      "long": [],
+      "identity": "USER cập nhật hồ sơ, SUPER_ADMIN quản lý role",
+      "assertion": "Chỉ trường trong allowlist được cập nhật. Yêu cầu vượt schema không đổi tên hoặc quyền.",
+      "control": "Sửa hồ sơ với trường hợp lệ lưu đúng và /me đọc lại được.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A09-01": {
+      "title": "Improper Output Neutralization for Logs",
+      "cwe": "CWE-117",
+      "area": "logging",
+      "sources": [
+        "src/main/java/com/example/busbooking/config/UserConfig.java",
+        "src/main/java/com/example/busbooking/security/*.java",
+        "src/main/java/com/example/busbooking/exception/*.java"
+      ],
+      "http": [
+        "smtp-register-crlf",
+        "smtp-resend-crlf"
+      ],
+      "maven": [],
+      "static": [
+        "log-sink-review",
+        "log-crlf-marker"
+      ],
+      "long": [],
+      "identity": "Dữ liệu do người dùng nhập đi qua log sink",
+      "assertion": "Đối chiếu marker và đường ghi log, rà framing/encoding khi input được đưa vào log.",
+      "control": "Fixture có ghi log hoạt động và marker cho biết kiểm đúng đầu vào đã chạy.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A09-02": {
+      "title": "Insertion of Sensitive Information into Log File",
+      "cwe": "CWE-532",
+      "area": "logging",
+      "sources": [
+        "src/main/java/com/example/busbooking/api/dto/auth/*.java",
+        "src/main/java/com/example/busbooking/exception/*.java",
+        "src/main/java/com/example/busbooking/config/UserConfig.java",
+        "src/main/resources/application*.properties"
+      ],
+      "http": [],
+      "maven": [
+        "AuthServiceTest#sensitiveCommandsAndTokenResultsAreRedacted",
+        "AuthHttpIntegrationTest#infrastructureFailuresInFilterAndMvcAre500WithoutLeakingDetails"
+      ],
+      "static": [
+        "log-secret-markers",
+        "log-sink-review"
+      ],
+      "long": [],
+      "identity": "Bí mật và PII tổng hợp trên backend fixture",
+      "assertion": "Đối chiếu log sink, test lỗi và kiểm marker không xuất hiện trong log runtime.",
+      "control": "Các luồng đã dùng password/JWT/OTP và dữ liệu hồ sơ tổng hợp trước khi quét.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A09-03": {
+      "title": "Insufficient Logging",
+      "cwe": "CWE-778",
+      "area": "logging",
+      "sources": [
+        "src/main/java/com/example/busbooking/config/UserConfig.java",
+        "src/main/java/com/example/busbooking/api/controller/AuthController.java",
+        "src/main/java/com/example/busbooking/security/ratelimit/AuthRateLimitFilter.java",
+        "src/main/java/com/example/busbooking/business/service/RoleManagementService.java"
+      ],
+      "http": [
+        "login-owner",
+        "login-pending",
+        "role-admin",
+        "role-promote",
+        "login-limit"
+      ],
+      "maven": [],
+      "static": [
+        "security-event-review"
+      ],
+      "long": [],
+      "identity": "Khách đăng nhập, USER bị từ chối, bucket vượt hạn, SUPER_ADMIN đổi role",
+      "assertion": "Tìm bản ghi sự kiện của bốn đường kiểm. Rà cơ chế audit khác nếu schema security_event vắng.",
+      "control": "Mỗi lời gọi có kết quả HTTP để đối chiếu sự kiện tương ứng.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A10-01": {
+      "title": "Unchecked Return Value",
+      "cwe": "CWE-252",
+      "area": "exceptions",
+      "sources": [
+        "src/main/java/com/example/busbooking/data/adapter/RoleManagementRepositoryAdapter.java",
+        "src/main/java/com/example/busbooking/data/adapter/EmailVerificationRepositoryAdapter.java",
+        "src/main/java/com/example/busbooking/data/adapter/TripRepositoryAdapter.java",
+        "src/main/java/com/example/busbooking/business/service/BookingService.java"
+      ],
+      "http": [
+        "role-promote",
+        "role-demote",
+        "verify-owner",
+        "booking-restored",
+        "booking-insufficient-seats"
+      ],
+      "maven": [
+        "ProfileAndRolesIntegrationTest#dataLayerRechecksActorAndTargetBeforeUpdatingRoles",
+        "AuthServiceIntegrationTest#concurrentVerificationConsumesCodeOnlyOnce"
+      ],
+      "static": [
+        "unchecked-update-review"
+      ],
+      "long": [],
+      "identity": "SUPER_ADMIN đổi quyền, USER verify OTP và đặt vé",
+      "assertion": "Kết quả ghi được kiểm qua row count, lock và trạng thái sau thao tác.",
+      "control": "Ca ghi hợp lệ lưu đúng; ca từ chối và hai yêu cầu xác minh đồng thời giữ invariant.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A10-02": {
+      "title": "Missing Default Case in Multiple Condition Expression",
+      "cwe": "CWE-478",
+      "area": "exceptions",
+      "sources": [
+        "src/main/java/com/example/busbooking/exception/ApiErrorController.java",
+        "src/main/java/com/example/busbooking/exception/GlobalExceptionHandler.java",
+        "src/main/java/com/example/busbooking/security/ratelimit/AuthRateLimitProperties.java"
+      ],
+      "http": [
+        "unlisted-method-denied",
+        "trip-not-found"
+      ],
+      "maven": [
+        "AuthRequestRateLimiterTest#enforcesQuotaPerIpAndEndpointAndResetsAtWindowBoundary",
+        "AuthHttpIntegrationTest#errorDispatchKeepsItsOriginalStatusWhileDirectErrorRouteIsNotPublic",
+        "SecurityDispatchTest#absentOrInvalidOriginalStatusUsesGenericInternalError",
+        "SecurityDispatchTest#eachAuthPathHasItsConfiguredQuotaAndTheDefaultIsZero"
+      ],
+      "static": [
+        "switch-defaults"
+      ],
+      "long": [],
+      "identity": "Lỗi HTTP framework, endpoint auth và quota không khai báo",
+      "assertion": "Có đường mặc định xác định rõ, mã lỗi đã khai và mã không hợp lệ được ánh xạ an toàn.",
+      "control": "Đối chiếu status giữ nguyên trên error dispatch hợp lệ với trạng thái chưa khai.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A10-03": {
+      "title": "Omitted Break Statement in Switch",
+      "cwe": "CWE-484",
+      "area": "exceptions",
+      "sources": [
+        "src/main/java/com/example/busbooking/exception/ApiErrorController.java",
+        "src/main/java/com/example/busbooking/exception/GlobalExceptionHandler.java",
+        "src/main/java/com/example/busbooking/api/validation/AuthFieldValidator.java",
+        "src/main/java/com/example/busbooking/security/ratelimit/AuthRateLimitProperties.java"
+      ],
+      "http": [
+        "smtp-register-crlf",
+        "trip-not-found",
+        "profile-extra-field"
+      ],
+      "maven": [
+        "AuthHttpIntegrationTest#infrastructureFailuresInFilterAndMvcAre500WithoutLeakingDetails",
+        "SecurityDispatchTest#errorDispatchPreservesEachStatusAndDropsSensitiveRequestAttributes",
+        "SecurityDispatchTest#eachAuthPathHasItsConfiguredQuotaAndTheDefaultIsZero"
+      ],
+      "static": [
+        "switch-fallthrough"
+      ],
+      "long": [],
+      "identity": "Nhánh phân loại lỗi, validate và quota",
+      "assertion": "Đọc switch và xác minh từng nhánh kết thúc theo cú pháp hoặc break/return.",
+      "control": "So nhánh dispatch lỗi và đầu vào invalid với kết quả độc lập của từng test.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A10-04": {
+      "title": "Improper Cleanup on Thrown Exception",
+      "cwe": "CWE-460",
+      "area": "exceptions",
+      "sources": [
+        "src/main/java/com/example/busbooking/security/JwtAuthenticationFilter.java",
+        "src/main/java/com/example/busbooking/business/service/BookingService.java",
+        "src/main/java/com/example/busbooking/business/service/TripService.java"
+      ],
+      "http": [
+        "auth-anonymous",
+        "booking-restored"
+      ],
+      "maven": [
+        "JwtAuthenticationFilterTest#downstreamExceptionsArePropagatedAndOwnedContextIsCleared",
+        "TripBookingIntegrationTest#bookingSaveFailureRollsBackSeatReservation",
+        "AdminManagementIntegrationTest#flushedTripUpdateRollsBackVehicleSeatsAndPriceWhenTransactionFails"
+      ],
+      "static": [],
+      "long": [],
+      "identity": "Security context và transaction booking trên đường ngoại lệ",
+      "assertion": "Security context sạch sau lỗi, lỗi ghi booking rollback số ghế và dữ liệu liên quan.",
+      "control": "Ca thành công giữ đúng danh tính và trạng thái ghế trước/sau.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A10-05": {
+      "title": "Insertion of Sensitive Information Into Debugging Code",
+      "cwe": "CWE-215",
+      "area": "exceptions",
+      "sources": [
+        "src/main/resources/application*.properties",
+        "src/main/java/com/example/busbooking/api/dto/auth/*.java",
+        "src/main/java/com/example/busbooking/security/JwtProperties.java"
+      ],
+      "http": [],
+      "maven": [
+        "AuthServiceTest#sensitiveCommandsAndTokenResultsAreRedacted",
+        "BootstrapSuperAdminConfigTest#devAndTestAreAllowedAndPropertiesNeverPrintPassword"
+      ],
+      "static": [
+        "debug-config",
+        "log-secret-markers"
+      ],
+      "long": [],
+      "identity": "Cấu hình dev/production và đối tượng chứa bí mật",
+      "assertion": "Debug và biểu diễn dữ liệu nhạy cảm cần được rà, log fixture không chứa marker.",
+      "control": "Đối chiếu các luồng thực có dữ liệu tổng hợp với cấu hình logging và biểu diễn DTO.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    },
+    "SEC-A10-06": {
+      "title": "Server-generated Error Message Containing Sensitive Information",
+      "cwe": "CWE-550",
+      "area": "exceptions",
+      "sources": [
+        "src/main/java/com/example/busbooking/exception/*.java",
+        "src/main/java/com/example/busbooking/security/ApiExceptionBoundaryFilter.java",
+        "src/main/resources/application.properties"
+      ],
+      "http": [
+        "profile-extra-field",
+        "trip-not-found",
+        "booking-cancel-repeat",
+        "booking-insufficient-seats",
+        "trip-cancel-conflict"
+      ],
+      "maven": [
+        "AuthHttpIntegrationTest#infrastructureFailuresInFilterAndMvcAre500WithoutLeakingDetails",
+        "SecurityDispatchTest#errorDispatchPreservesEachStatusAndDropsSensitiveRequestAttributes"
+      ],
+      "static": [
+        "sanitized-errors"
+      ],
+      "long": [],
+      "identity": "Khách và USER nhận lỗi nghiệp vụ hoặc lỗi tổng quát",
+      "assertion": "Cấu trúc HTTP và error code đúng, chỉ có dữ liệu lỗi đã lọc. Ca Maven ép nhánh 500.",
+      "control": "Đối chiếu 500 tổng quát với 4xx nghiệp vụ trên các đường handler khác nhau.",
+      "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
+      "zap": []
+    }
+  },
+  "operations": {
+    "DELETE /api/admin/trips/{tripId}": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          403
+        ],
+        "admin": [
+          200,
+          409
+        ]
+      }
+    },
+    "DELETE /api/bookings/{bookingId}": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          200,
+          400
+        ],
+        "other": [
+          403
+        ],
+        "admin": [
+          200
+        ],
+        "root": [
+          200
+        ]
+      }
+    },
+    "GET /api/admin/bookings": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          403
+        ],
+        "admin": [
+          200
+        ]
+      }
+    },
+    "GET /api/admin/locations": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          403
+        ],
+        "admin": [
+          200
+        ]
+      }
+    },
+    "GET /api/admin/operators": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          403
+        ],
+        "admin": [
+          200
+        ]
+      }
+    },
+    "GET /api/admin/routes": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          403
+        ],
+        "admin": [
+          200
+        ]
+      }
+    },
+    "GET /api/admin/trips": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          403
+        ],
+        "admin": [
+          200,
+          403
+        ]
+      }
+    },
+    "GET /api/admin/vehicles": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          403
+        ],
+        "admin": [
+          200
+        ]
+      }
+    },
+    "GET /api/auth/me": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          200
+        ],
+        "admin": [
+          200
+        ],
+        "invalid": [
+          401
+        ]
+      },
+      "long_situations": {
+        "expired": [
+          401
+        ]
+      }
+    },
+    "GET /api/bookings/{bookingId}": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          200
+        ],
+        "other": [
+          403
+        ],
+        "admin": [
+          200
+        ],
+        "root": [
+          200
+        ]
+      }
+    },
+    "GET /api/locations": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          200
+        ]
+      }
+    },
+    "GET /api/trips": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          200
+        ]
+      }
+    },
+    "GET /api/trips/{tripId}": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          200,
+          404
+        ]
+      }
+    },
+    "GET /api/users/me": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          200
+        ]
+      }
+    },
+    "GET /api/users/me/bookings": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          200
+        ],
+        "other": [
+          200
+        ],
+        "admin": [
+          403
+        ],
+        "root": [
+          403
+        ]
+      }
+    },
+    "POST /api/admin/locations": {
+      "success_status": 201,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          403
+        ],
+        "admin": [
+          201
+        ]
+      }
+    },
+    "POST /api/admin/operators": {
+      "success_status": 201,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          403
+        ],
+        "admin": [
+          201
+        ]
+      }
+    },
+    "POST /api/admin/routes": {
+      "success_status": 201,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          403
+        ],
+        "admin": [
+          201
+        ]
+      }
+    },
+    "POST /api/admin/trips": {
+      "success_status": 201,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          403
+        ],
+        "admin": [
+          201
+        ]
+      }
+    },
+    "POST /api/admin/vehicles": {
+      "success_status": 201,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          403
+        ],
+        "admin": [
+          201
+        ]
+      }
+    },
+    "POST /api/auth/login": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          200,
+          401,
+          429
+        ]
+      }
+    },
+    "POST /api/auth/register": {
+      "success_status": 201,
+      "situations": {
+        "public": [
+          201,
+          400
+        ]
+      }
+    },
+    "POST /api/auth/resend-verification": {
+      "success_status": 202,
+      "situations": {
+        "public": [
+          202,
+          400
+        ]
+      },
+      "long_situations": {
+        "public": [
+          429
+        ]
+      }
+    },
+    "POST /api/auth/verify-email": {
+      "success_status": 204,
+      "situations": {
+        "public": [
+          204,
+          400
+        ]
+      }
+    },
+    "POST /api/bookings": {
+      "success_status": 201,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          201,
+          409
+        ],
+        "admin": [
+          403
+        ],
+        "root": [
+          403
+        ]
+      }
+    },
+    "PUT /api/admin/locations/{locationId}": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          403
+        ],
+        "admin": [
+          200
+        ]
+      }
+    },
+    "PUT /api/admin/operators/{operatorId}": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          403
+        ],
+        "admin": [
+          200
+        ]
+      }
+    },
+    "PUT /api/admin/routes/{routeId}": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          403
+        ],
+        "admin": [
+          200
+        ]
+      }
+    },
+    "PUT /api/admin/trips/{tripId}": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          403
+        ],
+        "admin": [
+          200
+        ]
+      }
+    },
+    "PUT /api/admin/users/{userId}/role": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          403
+        ],
+        "admin": [
+          403
+        ],
+        "root": [
+          200,
+          400
+        ]
+      }
+    },
+    "PUT /api/admin/vehicles/{vehicleId}": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          403
+        ],
+        "admin": [
+          200
+        ]
+      }
+    },
+    "PUT /api/users/me": {
+      "success_status": 200,
+      "situations": {
+        "public": [
+          401
+        ],
+        "owner": [
+          200,
+          400
+        ]
+      }
+    }
+  },
+  "contract_drift": [
+    {
+      "operation": "GET /api/auth/me",
+      "status": "REVIEW",
+      "openapi_success": [],
+      "contract_success": 200
+    },
+    {
+      "operation": "GET /api/users/me",
+      "status": "REVIEW",
+      "openapi_success": [],
+      "contract_success": 200
+    },
+    {
+      "operation": "POST /api/admin/locations",
+      "status": "REVIEW",
+      "openapi_success": [
+        200
+      ],
+      "contract_success": 201
+    },
+    {
+      "operation": "POST /api/admin/operators",
+      "status": "REVIEW",
+      "openapi_success": [
+        200
+      ],
+      "contract_success": 201
+    },
+    {
+      "operation": "POST /api/admin/routes",
+      "status": "REVIEW",
+      "openapi_success": [
+        200
+      ],
+      "contract_success": 201
+    },
+    {
+      "operation": "POST /api/admin/vehicles",
+      "status": "REVIEW",
+      "openapi_success": [
+        200
+      ],
+      "contract_success": 201
+    },
+    {
+      "operation": "POST /api/auth/login",
+      "status": "REVIEW",
+      "openapi_success": [],
+      "contract_success": 200
+    },
+    {
+      "operation": "POST /api/bookings",
+      "status": "REVIEW",
+      "openapi_success": [
+        200
+      ],
+      "contract_success": 201
+    },
+    {
+      "operation": "PUT /api/admin/users/{userId}/role",
+      "status": "REVIEW",
+      "openapi_success": [],
+      "contract_success": 200
+    },
+    {
+      "operation": "PUT /api/users/me",
+      "status": "REVIEW",
+      "openapi_success": [],
+      "contract_success": 200
+    },
+    {
+      "operation": "GET /api/auth/me",
+      "status": "REVIEW",
+      "openapi_error": 429,
+      "contract_note": "Auth controller class annotations declare 429. The rate-limit filter covers exactly four POST auth operations."
+    },
+    {
+      "operation": "GET /api/admin/bookings",
+      "status": "REVIEW",
+      "contract_note": "Authorization guards emit 401/403 on protected routes. Most OpenAPI operations omit one or both response declarations."
+    }
+  ],
+  "long_required": [
+    "register-pending",
+    "otp-cooldown",
+    "login-after-window",
+    "jwt-issued-lifetime",
+    "jwt-live-before-expiry",
+    "jwt-live-after-expiry",
+    "login-fresh-after-expiry",
+    "jwt-fresh-control",
+    "otp-live-after-expiry",
+    "otp-resend-after-cooldown",
+    "otp-resend-previous-mail",
+    "otp-fresh-control",
+    "race-invariant-0",
+    "race-invariant-1",
+    "race-invariant-2",
+    "race-invariant-3",
+    "race-invariant-4",
+    "race-invariant-5",
+    "race-invariant-6",
+    "race-invariant-7",
+    "race-invariant-8",
+    "race-invariant-9",
+    "race-invariant-10",
+    "race-invariant-11",
+    "race-trip-0",
+    "race-0-owner",
+    "race-0-other",
+    "race-trip-1",
+    "race-1-owner",
+    "race-1-other",
+    "race-trip-2",
+    "race-2-owner",
+    "race-2-other",
+    "race-trip-3",
+    "race-3-owner",
+    "race-3-other",
+    "race-trip-4",
+    "race-4-owner",
+    "race-4-other",
+    "race-trip-5",
+    "race-5-owner",
+    "race-5-other",
+    "race-trip-6",
+    "race-6-owner",
+    "race-6-other",
+    "race-trip-7",
+    "race-7-owner",
+    "race-7-other",
+    "race-trip-8",
+    "race-8-owner",
+    "race-8-other",
+    "race-trip-9",
+    "race-9-owner",
+    "race-9-other",
+    "race-trip-10",
+    "race-10-owner",
+    "race-10-other",
+    "race-trip-11",
+    "race-11-owner",
+    "race-11-other"
+  ],
+  "expected_minutes": {
+    "quick": "1–3",
+    "full": "2–5",
+    "long": "12–20",
+    "case": "1–12 tùy ca"
+  },
+  "quick": {
+    "maven_classes": [
+      "AuthHttpIntegrationTest",
+      "AuthRateLimitHttpTest",
+      "BookingControllerTest",
+      "ProfileAndRolesIntegrationTest",
+      "JwtAuthenticationFilterTest",
+      "BCryptPasswordHasherTest",
+      "SecurityDispatchTest"
+    ],
+    "required": [
+      "auth-anonymous",
+      "auth-identity",
+      "session-other",
+      "session-admin",
+      "session-root",
+      "login-pending",
+      "otp-single-use",
+      "profile-denied-state",
+      "role-unchanged",
+      "role-promote",
+      "role-admin",
+      "role-rejected-state",
+      "role-revoked-old-token",
+      "booking-read-other",
+      "booking-cancel-other",
+      "booking-read-owner",
+      "booking-history-other",
+      "booking-history-owner-isolated",
+      "booking-restored",
+      "login-limit"
+    ]
+  },
+  "frontend": {
+    "reason": "Không tìm thấy mã frontend sản phẩm, repo liên kết, revision hoặc lệnh build/khởi động trong checkout, các nhánh tham chiếu và tài liệu phạm vi hiện có.",
+    "sources": [
+      "git ls-tree HEAD",
+      "git ls-tree origin/main",
+      "git ls-tree origin/ci/github-actions",
+      "git ls-tree origin/experiment/skill-evaluation",
+      "compose.yaml",
+      "docs/01-overview-and-requirements.md"
+    ],
+    "flows": {
+      "guest": {
+        "browse-trips": "Hiển thị kết quả tìm chuyến từ fixture",
+        "protected-screen": "Phiên mới bị yêu cầu đăng nhập trên màn hình bảo vệ",
+        "login": "Cấp đúng phiên sau khi đăng nhập",
+        "otp": "Xác minh đúng tài khoản qua mã Mailpit"
+      },
+      "USER": {
+        "session": "Xác minh phiên trên màn hình hồ sơ",
+        "search": "Tìm và mở đúng chuyến fixture",
+        "book": "Đặt thành công và hiển thị tổng tiền",
+        "history": "Hai USER chỉ thấy lịch sử của mình",
+        "cancel": "Hủy vé của mình và đọc lại trạng thái"
+      },
+      "ADMIN": {
+        "session": "Xác minh phiên ADMIN",
+        "catalog": "Xác minh thao tác quản trị danh mục và chuyến",
+        "bookings": "Xem và xử lý booking trong giao diện quản trị"
+      },
+      "SUPER_ADMIN": {
+        "session": "Xác minh phiên SUPER_ADMIN",
+        "role-management": "Đổi quyền và kiểm lại quyền của tài khoản đích"
+      }
+    }
+  },
+  "http_sessions": {
+    "guest": [
+      "auth-anonymous",
+      "trips-public"
+    ],
+    "USER": [
+      "auth-identity",
+      "session-other"
+    ],
+    "ADMIN": [
+      "session-admin",
+      "role-admin"
+    ],
+    "SUPER_ADMIN": [
+      "session-root",
+      "role-promote"
+    ]
+  },
+  "case_groups": {
+    "admin-booking-list": "booking",
+    "admin-booking-list-owner": "booking",
+    "admin-booking-list-public": "booking",
+    "auth-anonymous": "auth",
+    "auth-identity": "auth",
+    "auth-invalid-token": "auth",
+    "auth-resend-generic": "auth",
+    "bcrypt-cost": "auth",
+    "bcrypt-random-salt": "auth",
+    "booking-anonymous": "booking",
+    "booking-cancel-admin": "booking",
+    "booking-cancel-anonymous": "booking",
+    "booking-cancel-other": "booking",
+    "booking-cancel-other-owned": "booking",
+    "booking-cancel-owner": "booking",
+    "booking-cancel-repeat": "booking",
+    "booking-cancel-root": "booking",
+    "booking-cancelled-trip": "finish",
+    "booking-create": "booking",
+    "booking-create-admin": "booking",
+    "booking-create-for-admin": "booking",
+    "booking-create-for-root": "booking",
+    "booking-create-other-owned": "booking",
+    "booking-create-root": "booking",
+    "booking-final-seats": "booking",
+    "booking-history-admin": "booking",
+    "booking-history-anonymous": "booking",
+    "booking-history-other": "booking",
+    "booking-history-owner": "booking",
+    "booking-history-owner-isolated": "booking",
+    "booking-history-root": "booking",
+    "booking-insufficient-seats": "booking",
+    "booking-read-admin": "booking",
+    "booking-read-anonymous": "booking",
+    "booking-read-other": "booking",
+    "booking-read-owner": "booking",
+    "booking-read-root": "booking",
+    "booking-restored": "booking",
+    "jwt-fresh-control": "jwt",
+    "jwt-issued-lifetime": "jwt",
+    "jwt-live-after-expiry": "jwt",
+    "jwt-live-before-expiry": "jwt",
+    "location-create": "catalog",
+    "location-create-owner": "catalog",
+    "location-create-public": "catalog",
+    "location-create-second": "catalog",
+    "location-list": "catalog",
+    "location-list-owner": "catalog",
+    "location-list-public": "catalog",
+    "location-update": "catalog",
+    "location-update-owner": "catalog",
+    "location-update-public": "catalog",
+    "locations-public": "catalog",
+    "login-admin": "auth",
+    "login-after-window": "rate_recovery",
+    "login-fresh-after-expiry": "jwt",
+    "login-limit": "rate",
+    "login-other": "auth",
+    "login-owner": "auth",
+    "login-pending": "auth",
+    "login-quota-attempt-0": "rate",
+    "login-quota-attempt-1": "rate",
+    "login-quota-attempt-2": "rate",
+    "login-quota-attempt-3": "rate",
+    "login-quota-attempt-4": "rate",
+    "login-quota-attempt-5": "rate",
+    "login-quota-attempt-6": "rate",
+    "login-quota-attempt-7": "rate",
+    "login-quota-attempt-8": "rate",
+    "login-quota-attempt-9": "rate",
+    "login-root": "auth",
+    "operator-create": "catalog",
+    "operator-create-owner": "catalog",
+    "operator-create-public": "catalog",
+    "operator-list": "catalog",
+    "operator-list-owner": "catalog",
+    "operator-list-public": "catalog",
+    "operator-update": "catalog",
+    "operator-update-owner": "catalog",
+    "operator-update-public": "catalog",
+    "otp-cooldown": "long_auth",
+    "otp-fresh-control": "otp",
+    "otp-live-after-expiry": "otp",
+    "otp-resend-after-cooldown": "otp",
+    "otp-resend-previous-mail": "otp",
+    "otp-single-use": "auth",
+    "profile-anonymous": "profile",
+    "profile-denied-state": "profile",
+    "profile-extra-field": "profile",
+    "profile-read": "profile",
+    "profile-write": "profile",
+    "profile-write-anonymous": "profile",
+    "profile-write-state": "profile",
+    "race-0-other": "race",
+    "race-0-owner": "race",
+    "race-1-other": "race",
+    "race-1-owner": "race",
+    "race-10-other": "race",
+    "race-10-owner": "race",
+    "race-11-other": "race",
+    "race-11-owner": "race",
+    "race-2-other": "race",
+    "race-2-owner": "race",
+    "race-3-other": "race",
+    "race-3-owner": "race",
+    "race-4-other": "race",
+    "race-4-owner": "race",
+    "race-5-other": "race",
+    "race-5-owner": "race",
+    "race-6-other": "race",
+    "race-6-owner": "race",
+    "race-7-other": "race",
+    "race-7-owner": "race",
+    "race-8-other": "race",
+    "race-8-owner": "race",
+    "race-9-other": "race",
+    "race-9-owner": "race",
+    "race-invariant-0": "race",
+    "race-invariant-1": "race",
+    "race-invariant-10": "race",
+    "race-invariant-11": "race",
+    "race-invariant-2": "race",
+    "race-invariant-3": "race",
+    "race-invariant-4": "race",
+    "race-invariant-5": "race",
+    "race-invariant-6": "race",
+    "race-invariant-7": "race",
+    "race-invariant-8": "race",
+    "race-invariant-9": "race",
+    "race-trip-0": "race",
+    "race-trip-1": "race",
+    "race-trip-10": "race",
+    "race-trip-11": "race",
+    "race-trip-2": "race",
+    "race-trip-3": "race",
+    "race-trip-4": "race",
+    "race-trip-5": "race",
+    "race-trip-6": "race",
+    "race-trip-7": "race",
+    "race-trip-8": "race",
+    "race-trip-9": "race",
+    "register-admin": "auth",
+    "register-other": "auth",
+    "register-owner": "auth",
+    "register-pending": "long_auth",
+    "role-admin": "auth",
+    "role-demote": "finish",
+    "role-enum": "auth",
+    "role-enum-state": "auth",
+    "role-old-token-current-user": "finish",
+    "role-promote": "auth",
+    "role-public": "auth",
+    "role-rejected-state": "auth",
+    "role-revoked-old-token": "finish",
+    "role-unchanged": "auth",
+    "role-user": "auth",
+    "route-create": "catalog",
+    "route-create-owner": "catalog",
+    "route-create-public": "catalog",
+    "route-list": "catalog",
+    "route-list-owner": "catalog",
+    "route-list-public": "catalog",
+    "route-update": "catalog",
+    "route-update-owner": "catalog",
+    "route-update-public": "catalog",
+    "session-admin": "auth",
+    "session-other": "auth",
+    "session-root": "auth",
+    "smtp-no-delivery": "auth",
+    "smtp-register-crlf": "auth",
+    "smtp-resend-crlf": "auth",
+    "trip-cancel": "finish",
+    "trip-cancel-conflict": "booking",
+    "trip-cancel-owner": "finish",
+    "trip-cancel-public": "finish",
+    "trip-create": "catalog",
+    "trip-create-owner": "catalog",
+    "trip-create-public": "catalog",
+    "trip-list": "catalog",
+    "trip-list-owner": "catalog",
+    "trip-list-public": "catalog",
+    "trip-not-found": "catalog",
+    "trip-public-detail": "catalog",
+    "trip-update": "catalog",
+    "trip-update-owner": "catalog",
+    "trip-update-public": "catalog",
+    "trips-public": "catalog",
+    "unlisted-method-denied": "profile",
+    "vehicle-create": "catalog",
+    "vehicle-create-owner": "catalog",
+    "vehicle-create-public": "catalog",
+    "vehicle-list": "catalog",
+    "vehicle-list-owner": "catalog",
+    "vehicle-list-public": "catalog",
+    "vehicle-update": "catalog",
+    "vehicle-update-owner": "catalog",
+    "vehicle-update-public": "catalog",
+    "verify-admin": "auth",
+    "verify-other": "auth",
+    "verify-owner": "auth",
+    "verify-root": "auth"
+  },
+  "ownership": {
+    "booking-read-other": "non_owner",
+    "booking-cancel-other": "non_owner",
+    "booking-read-owner": "owner_after_rejected_cancel",
+    "booking-read-admin": "admin_cross_owner",
+    "booking-read-root": "super_admin_cross_owner",
+    "booking-history-owner": "owner",
+    "booking-history-other": "owner_excludes_other",
+    "booking-history-owner-isolated": "owner_excludes_other",
+    "booking-cancel-owner": "owner",
+    "booking-cancel-other-owned": "owner",
+    "booking-cancel-admin": "admin_cross_owner",
+    "booking-cancel-root": "super_admin_cross_owner"
+  }
+}
