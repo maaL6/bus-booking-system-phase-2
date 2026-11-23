@@ -47,6 +47,7 @@ docker compose version
    | OTP | `EMAIL_OTP_SECRET` |
    | SMTP | `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_AUTH`, `SMTP_STARTTLS`; profile `dev` cố định host `localhost`, dùng `SPRING_MAIL_HOST` để override host |
    | Docs / môi trường | `SPRING_PROFILES_ACTIVE`, `API_DOCS_ENABLED` |
+   | Đặt vé | `BOOKING_TIME_ZONE` (mặc định `Asia/Ho_Chi_Minh`, phải khớp múi giờ của `departure_time` đã lưu), `BOOKING_CUTOFF_MINUTES` (mặc định `0`: bán đến giờ khởi hành) |
 
    **Chú ý:** `.env.example` hiện ghi DB ở `5433/busbooking`, khác Compose (`5435/busbooking_dev_fresh`); dùng đúng URL của môi trường thực tế. Spring Boot chạy **trực tiếp bằng Maven không tự đọc `.env`**; Compose chỉ chuyển các biến đã khai báo trong `environment` vào backend, không tự chuyển mọi biến trong `.env`.
 

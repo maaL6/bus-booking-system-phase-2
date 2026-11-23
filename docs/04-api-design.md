@@ -119,8 +119,8 @@ Content-Type: application/json
 | API | Bộ lọc / tham số | Ý nghĩa |
 |---|---|---|
 | `GET /api/locations` | `q` (tùy chọn) | Danh sách Location để lấy ID và tìm chuyến |
-| `GET /api/trips` | `originId`, `destinationId`, `departureDate` | Tìm kiếm các chuyến xe; ngày có dạng `YYYY-MM-DD` |
-| `GET /api/trips/{tripId}` | `tripId` | Chi tiết một chuyến xe |
+| `GET /api/trips` | `originId`, `destinationId`, `departureDate` | Tìm kiếm chuyến còn mở bán: chỉ `SCHEDULED` và khởi hành sau `now + booking.cutoff-minutes` (giờ `booking.time-zone`); ngày có dạng `YYYY-MM-DD`; sắp xếp theo giờ khởi hành |
+| `GET /api/trips/{tripId}` | `tripId` | Chi tiết một chuyến xe ở mọi trạng thái, kể cả chuyến đã khởi hành (phục vụ lịch sử booking) |
 
 Ví dụ:
 
@@ -134,7 +134,7 @@ Dữ liệu trả về có thể chứa điểm đi/đến, thời điểm khở
 
 | API | Ý nghĩa | Quy tắc chính |
 |---|---|---|
-| `POST /api/bookings` | Tạo đặt vé | Chỉ USER; Trip tồn tại, `SCHEDULED`, quantity > 0 và đủ ghế; lưu giá tại thời điểm đặt, giảm ghế; chưa kiểm tra giờ khởi hành |
+| `POST /api/bookings` | Tạo đặt vé | Chỉ USER; Trip tồn tại, `SCHEDULED`, còn mở bán (khởi hành sau `now + cutoff`), quantity > 0 và đủ ghế; lưu giá tại thời điểm đặt, giảm ghế |
 | `GET /api/bookings/{bookingId}` | Xem chi tiết | USER chỉ xem Booking của mình; ADMIN/SUPER_ADMIN có thể xem Booking khác |
 | `DELETE /api/bookings/{bookingId}` | Hủy đặt vé | **Hủy nghiệp vụ**, không xóa vật lý; kiểm tra quyền, chưa `CANCELLED`, hoàn ghế không vượt capacity; chưa có cutoff theo thời gian/trạng thái Trip |
 
@@ -157,7 +157,7 @@ Authorization: Bearer <token>
 
 Tạo thành công: `201 Created`, response chứa thông tin Booking (mã Booking, chuyến xe, số lượng, giá, trạng thái, thời điểm đặt). Booking đã hủy có trạng thái `CANCELLED`; các Booking hợp lệ mới được tạo có trạng thái `CONFIRMED` theo hợp đồng hiện tại.
 
-**Tính nhất quán:** `BookingService` dùng `@Transactional`; tạo Booking khóa Trip bằng `PESSIMISTIC_WRITE`, giảm ghế bằng update có điều kiện không âm rồi lưu Booking. Hủy khóa Booking rồi Trip, kiểm tra capacity, hoàn ghế rồi đổi trạng thái. Hết ghế trả `409 INSUFFICIENT_SEATS`; Trip không `SCHEDULED`, hủy lặp hoặc không thể hoàn ghế trả `400 BUSINESS_ERROR`. Không coi mọi `409` là sự cố hạ tầng.
+**Tính nhất quán:** `BookingService` dùng `@Transactional`; tạo Booking khóa Trip bằng `PESSIMISTIC_WRITE`, giảm ghế bằng update có điều kiện không âm rồi lưu Booking. Hủy khóa Booking rồi Trip, kiểm tra capacity, hoàn ghế rồi đổi trạng thái. Hết ghế trả `409 INSUFFICIENT_SEATS`; Trip không `SCHEDULED`, đã khởi hành/trong cutoff, hủy lặp hoặc không thể hoàn ghế trả `400 BUSINESS_ERROR`. Không coi mọi `409` là sự cố hạ tầng.
 
 ### 4.3.5. Role Management
 
@@ -271,7 +271,7 @@ Biển số được chuẩn hóa, là duy nhất; sức chứa phải hợp l�
 
 | HTTP | Tình huống |
 |---:|---|
-| 400 | Request/validation sai, enum/thời gian không hợp lệ; `BUSINESS_ERROR` khi đặt Trip không `SCHEDULED`, hủy Booking lặp hoặc không thể hoàn ghế |
+| 400 | Request/validation sai, enum/thời gian không hợp lệ; `BUSINESS_ERROR` khi đặt Trip không `SCHEDULED` hoặc đã hết giờ bán, hủy Booking lặp hoặc không thể hoàn ghế |
 | 401 | Thiếu/không hợp lệ JWT; thông tin đăng nhập không hợp lệ |
 | 403 | Không đủ vai trò hoặc bị từ chối quyền sở hữu |
 | 404 | Tài nguyên không tồn tại |

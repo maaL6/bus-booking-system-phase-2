@@ -32,12 +32,12 @@ public interface SpringDataTripRepository
                                   LocalDateTime start, LocalDateTime end,
                                   boolean skipRoute, boolean skipStatus, boolean skipDate);
 
-    // Giữ nguyên API mà RepositoryAdapter đang sử dụng
-    default List<TripEntity> search(
+    default List<TripEntity> searchBookable(
             Long originId,
             Long destinationId,
             LocalDateTime departureDate,
-            LocalDateTime departureDateEnd
+            LocalDateTime departureDateEnd,
+            LocalDateTime departsAfter
     ) {
         if ((departureDate == null) != (departureDateEnd == null)) {
             throw new IllegalArgumentException(
@@ -50,6 +50,7 @@ public interface SpringDataTripRepository
                 destinationId,
                 departureDate,
                 departureDateEnd,
+                departsAfter,
                 originId == null,
                 destinationId == null,
                 departureDate == null
@@ -64,7 +65,9 @@ public interface SpringDataTripRepository
         JOIN FETCH r.destination
         JOIN FETCH t.vehicle v
         JOIN FETCH v.operator
-        WHERE (:skipOrigin = true OR r.origin.id = :originId)
+        WHERE t.status = com.example.busbooking.domain.enums.TripStatus.SCHEDULED
+          AND t.departureTime > :departsAfter
+          AND (:skipOrigin = true OR r.origin.id = :originId)
           AND (:skipDestination = true OR r.destination.id = :destinationId)
           AND (
               :skipDate = true
@@ -73,13 +76,14 @@ public interface SpringDataTripRepository
                   AND t.departureTime < :departureDateEnd
               )
           )
-        ORDER BY t.departureTime ASC
+        ORDER BY t.departureTime ASC, t.id ASC
         """)
     List<TripEntity> searchFiltered(
             @Param("originId") Long originId,
             @Param("destinationId") Long destinationId,
             @Param("departureDate") LocalDateTime departureDate,
             @Param("departureDateEnd") LocalDateTime departureDateEnd,
+            @Param("departsAfter") LocalDateTime departsAfter,
             @Param("skipOrigin") boolean skipOrigin,
             @Param("skipDestination") boolean skipDestination,
             @Param("skipDate") boolean skipDate

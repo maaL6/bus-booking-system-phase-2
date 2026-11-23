@@ -11,6 +11,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -29,29 +30,40 @@ class TripRepositoryAdapterTest {
     @Mock
     private Trip trip;
 
+    private static final LocalDateTime NOW = LocalDateTime.of(2026, 10, 20, 8, 0);
+
     @Test
     void search_withoutDatePassesBothDateBoundsAsNull() {
-        when(repository.search(null, 2L, null, null)).thenReturn(List.of());
+        when(repository.searchBookable(null, 2L, null, null, NOW)).thenReturn(List.of());
         TripRepositoryAdapter adapter = new TripRepositoryAdapter(repository, mapper);
 
-        assertEquals(List.of(), adapter.search(null, 2L, null));
+        assertEquals(List.of(), adapter.searchBookable(null, 2L, null, NOW));
 
-        verify(repository).search(null, 2L, null, null);
+        verify(repository).searchBookable(null, 2L, null, null, NOW);
         verifyNoInteractions(mapper);
     }
 
     @Test
     void search_withDateUsesHalfOpenWholeDayRange() {
         TripEntity entity = mock(TripEntity.class);
-        when(repository.search(eq(1L), eq(2L),
+        when(repository.searchBookable(eq(1L), eq(2L),
                 eq(LocalDate.of(2026, 10, 25).atStartOfDay()),
-                eq(LocalDate.of(2026, 10, 26).atStartOfDay())))
+                eq(LocalDate.of(2026, 10, 26).atStartOfDay()), eq(NOW)))
                 .thenReturn(List.of(entity));
         when(mapper.toDomain(entity)).thenReturn(trip);
         TripRepositoryAdapter adapter = new TripRepositoryAdapter(repository, mapper);
 
-        assertEquals(List.of(trip), adapter.search(1L, 2L, LocalDate.of(2026, 10, 25)));
+        assertEquals(List.of(trip), adapter.searchBookable(1L, 2L, LocalDate.of(2026, 10, 25), NOW));
 
         verify(mapper).toDomain(entity);
+    }
+
+    @Test
+    void search_requiresDepartureBound() {
+        TripRepositoryAdapter adapter = new TripRepositoryAdapter(repository, mapper);
+
+        org.junit.jupiter.api.Assertions.assertThrows(NullPointerException.class,
+                () -> adapter.searchBookable(1L, 2L, null, null));
+        verifyNoInteractions(repository);
     }
 }

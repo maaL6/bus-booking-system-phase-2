@@ -11,7 +11,9 @@ import static org.mockito.Mockito.*;
 
 class AdminBookingServiceTest {
     BookingRepository repository = mock(BookingRepository.class);
-    BookingService service = new BookingService(repository, mock(TripRepository.class));
+    BookingService service = new BookingService(repository, mock(TripRepository.class),
+            new com.example.busbooking.business.service.BookingWindow(java.time.Clock.systemUTC(),
+                    java.time.ZoneId.of("Asia/Ho_Chi_Minh"), java.time.Duration.ZERO));
 
     @Test void filtersAreDelegatedAndResultsAreNotRestrictedToCurrentUser() {
         Booking booking = mock(Booking.class);

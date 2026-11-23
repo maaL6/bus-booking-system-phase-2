@@ -2,16 +2,23 @@
 package com.example.busbooking.business;
 
 import com.example.busbooking.business.port.repository.TripRepository;
+import com.example.busbooking.business.service.BookingWindow;
 import com.example.busbooking.business.service.TripService;
 import com.example.busbooking.domain.exception.ResourceNotFoundException;
 import com.example.busbooking.domain.model.Trip;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
@@ -21,21 +28,34 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class TripServiceTest {
 
+    private static final ZoneId VIETNAM = ZoneId.of("Asia/Ho_Chi_Minh");
+    // 2026-10-20 01:00 UTC = 08:00 in Vietnam.
+    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-10-20T01:00:00Z"), ZoneOffset.UTC);
+    private static final LocalDateTime NOW = LocalDateTime.of(2026, 10, 20, 8, 0);
+
     @Mock
     private TripRepository tripRepository;
 
-    @InjectMocks
     private TripService tripService;
 
+    @BeforeEach
+    void setUp() {
+        tripService = serviceWithCutoff(Duration.ZERO);
+    }
+
+    private TripService serviceWithCutoff(Duration cutoff) {
+        return new TripService(tripRepository, null, null, null, new BookingWindow(CLOCK, VIETNAM, cutoff));
+    }
+
     @Test
-    void searchTrips_whenTripsExist_shouldReturnMatchingTrips() {
+    void searchTrips_whenTripsExist_shouldReturnBookableTripsDepartingAfterNow() {
         Long originId = 1L;
         Long destinationId = 2L;
         LocalDate departureDate = LocalDate.of(2026, 10, 25);
         Trip trip = mock(Trip.class);
         List<Trip> expectedTrips = List.of(trip);
 
-        when(tripRepository.search(originId, destinationId, departureDate))
+        when(tripRepository.searchBookable(originId, destinationId, departureDate, NOW))
                 .thenReturn(expectedTrips);
 
         List<Trip> actualTrips = tripService.searchTrips(
@@ -43,7 +63,7 @@ class TripServiceTest {
         );
 
         assertEquals(expectedTrips, actualTrips);
-        verify(tripRepository).search(originId, destinationId, departureDate);
+        verify(tripRepository).searchBookable(originId, destinationId, departureDate, NOW);
     }
 
     @Test
@@ -52,7 +72,7 @@ class TripServiceTest {
         Long destinationId = 2L;
         LocalDate departureDate = LocalDate.of(2026, 10, 25);
 
-        when(tripRepository.search(originId, destinationId, departureDate))
+        when(tripRepository.searchBookable(originId, destinationId, departureDate, NOW))
                 .thenReturn(List.of());
 
         List<Trip> result = tripService.searchTrips(
@@ -60,17 +80,26 @@ class TripServiceTest {
         );
 
         assertTrue(result.isEmpty());
-        verify(tripRepository).search(originId, destinationId, departureDate);
     }
 
     @Test
-    void searchTrips_whenAllFiltersAreNull_shouldDelegateNullsWithoutChangingThem() {
-        when(tripRepository.search(null, null, null)).thenReturn(List.of());
+    void searchTrips_whenAllFiltersAreNull_shouldStillApplyDepartureBound() {
+        when(tripRepository.searchBookable(null, null, null, NOW)).thenReturn(List.of());
 
         assertTrue(tripService.searchTrips(null, null, null).isEmpty());
 
-        verify(tripRepository).search(null, null, null);
+        verify(tripRepository).searchBookable(null, null, null, NOW);
         verifyNoMoreInteractions(tripRepository);
+    }
+
+    @Test
+    void searchTrips_withCutoff_shouldHideTripsClosingForBooking() {
+        tripService = serviceWithCutoff(Duration.ofMinutes(30));
+        when(tripRepository.searchBookable(1L, 2L, null, NOW.plusMinutes(30))).thenReturn(List.of());
+
+        assertTrue(tripService.searchTrips(1L, 2L, null).isEmpty());
+
+        verify(tripRepository).searchBookable(1L, 2L, null, NOW.plusMinutes(30));
     }
 
     @Test
