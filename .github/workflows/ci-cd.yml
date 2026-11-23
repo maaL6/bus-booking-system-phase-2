@@ -20,9 +20,16 @@ env:
 
 jobs:
   test:
-    name: Build & test
+    name: Build & test (${{ matrix.timezone }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+
+    # Trip times are zone-less wall-clock values; run the suite in UTC and in the zone that
+    # compose.yaml gives the backend so a zone-dependent mapping cannot pass unnoticed.
+    strategy:
+      fail-fast: false
+      matrix:
+        timezone: [UTC, Asia/Ho_Chi_Minh]
 
     # Isolated PostgreSQL matching application-test.properties (localhost:55433/busbooking_test).
     services:
@@ -56,13 +63,13 @@ jobs:
 
       # *SmokeIT classes need a live server/Mailpit and are excluded by surefire's default pattern.
       - name: Run tests
-        run: ./mvnw -B -ntp verify
+        run: ./mvnw -B -ntp verify -Dtest.timezone=${{ matrix.timezone }}
 
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: surefire-reports
+          name: surefire-reports-${{ strategy.job-index }}
           path: target/surefire-reports/
           retention-days: 7
 
