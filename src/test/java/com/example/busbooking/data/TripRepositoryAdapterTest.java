@@ -1,5 +1,10 @@
 package com.example.busbooking.data;
 
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Page;
+import com.example.busbooking.business.paging.PageResult;
+import com.example.busbooking.business.paging.PageQuery;
 import com.example.busbooking.data.adapter.TripRepositoryAdapter;
 import com.example.busbooking.data.entity.TripEntity;
 import com.example.busbooking.data.mapper.TripPersistenceMapper;
@@ -34,12 +39,12 @@ class TripRepositoryAdapterTest {
 
     @Test
     void search_withoutDatePassesBothDateBoundsAsNull() {
-        when(repository.searchBookable(null, 2L, null, null, NOW)).thenReturn(List.of());
+        when(repository.searchBookable(null, 2L, null, null, NOW, PageRequest.of(0, 20))).thenReturn(Page.empty());
         TripRepositoryAdapter adapter = new TripRepositoryAdapter(repository, mapper);
 
-        assertEquals(List.of(), adapter.searchBookable(null, 2L, null, NOW));
+        assertEquals(List.of(), adapter.searchBookable(null, 2L, null, NOW, PageQuery.of(null, null)).items());
 
-        verify(repository).searchBookable(null, 2L, null, null, NOW);
+        verify(repository).searchBookable(null, 2L, null, null, NOW, PageRequest.of(0, 20));
         verifyNoInteractions(mapper);
     }
 
@@ -48,12 +53,17 @@ class TripRepositoryAdapterTest {
         TripEntity entity = mock(TripEntity.class);
         when(repository.searchBookable(eq(1L), eq(2L),
                 eq(LocalDate.of(2026, 10, 25).atStartOfDay()),
-                eq(LocalDate.of(2026, 10, 26).atStartOfDay()), eq(NOW)))
-                .thenReturn(List.of(entity));
+                eq(LocalDate.of(2026, 10, 26).atStartOfDay()), eq(NOW), eq(PageRequest.of(2, 5))))
+                .thenReturn(new PageImpl<>(List.of(entity), PageRequest.of(2, 5), 11));
         when(mapper.toDomain(entity)).thenReturn(trip);
         TripRepositoryAdapter adapter = new TripRepositoryAdapter(repository, mapper);
 
-        assertEquals(List.of(trip), adapter.searchBookable(1L, 2L, LocalDate.of(2026, 10, 25), NOW));
+        PageResult<Trip> result = adapter.searchBookable(1L, 2L, LocalDate.of(2026, 10, 25), NOW, new PageQuery(2, 5));
+
+        assertEquals(List.of(trip), result.items());
+        assertEquals(2, result.page());
+        assertEquals(5, result.size());
+        assertEquals(11, result.totalElements());
 
         verify(mapper).toDomain(entity);
     }
@@ -63,7 +73,7 @@ class TripRepositoryAdapterTest {
         TripRepositoryAdapter adapter = new TripRepositoryAdapter(repository, mapper);
 
         org.junit.jupiter.api.Assertions.assertThrows(NullPointerException.class,
-                () -> adapter.searchBookable(1L, 2L, null, null));
+                () -> adapter.searchBookable(1L, 2L, null, null, PageQuery.of(null, null)));
         verifyNoInteractions(repository);
     }
 }

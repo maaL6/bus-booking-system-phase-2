@@ -96,8 +96,9 @@ class AdminTripServiceTest {
     }
 
     @Test void listDelegatesAdminFilters() {
-        service.listForAdmin(1L, TripStatus.CANCELLED, departure.toLocalDate());
-        verify(trips).findForAdmin(1L, TripStatus.CANCELLED, departure.toLocalDate());
+        var page = new com.example.busbooking.business.paging.PageQuery(2, 10);
+        service.listForAdmin(1L, TripStatus.CANCELLED, departure.toLocalDate(), page);
+        verify(trips).findForAdmin(1L, TripStatus.CANCELLED, departure.toLocalDate(), page);
     }
 
     Trip existing(Long vehicleId, TripStatus status) {

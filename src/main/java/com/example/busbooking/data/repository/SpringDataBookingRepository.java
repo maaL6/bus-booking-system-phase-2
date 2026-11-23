@@ -3,6 +3,8 @@ package com.example.busbooking.data.repository;
 import com.example.busbooking.data.entity.BookingEntity;
 import com.example.busbooking.domain.enums.BookingStatus;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.*;
 import org.springframework.data.repository.query.Param;
 import java.util.List;
@@ -12,17 +14,22 @@ public interface SpringDataBookingRepository extends JpaRepository<BookingEntity
     @Query("SELECT COALESCE(SUM(b.quantity), 0) FROM BookingEntity b WHERE b.tripId = :tripId AND b.status = :status")
     long countSeats(@Param("tripId") Long tripId, @Param("status") BookingStatus status);
 
-    @Query("""
+    @Query(value = """
         SELECT b FROM BookingEntity b
         WHERE (:skipUser = true OR b.userId = :userId)
           AND (:skipTrip = true OR b.tripId = :tripId)
           AND (:skipStatus = true OR b.status = :status)
         ORDER BY b.bookedAt DESC, b.id DESC
+        """, countQuery = """
+        SELECT count(b) FROM BookingEntity b
+        WHERE (:skipUser = true OR b.userId = :userId)
+          AND (:skipTrip = true OR b.tripId = :tripId)
+          AND (:skipStatus = true OR b.status = :status)
         """)
-    List<BookingEntity> findForAdmin(Long userId, Long tripId, BookingStatus status,
-                                     boolean skipUser, boolean skipTrip, boolean skipStatus);
+    Page<BookingEntity> findForAdmin(Long userId, Long tripId, BookingStatus status,
+                                     boolean skipUser, boolean skipTrip, boolean skipStatus, Pageable pageable);
     Optional<BookingEntity> findByIdAndUserId(Long id, Long userId);
-    List<BookingEntity> findAllByUserIdOrderByBookedAtDesc(Long userId);
+    Page<BookingEntity> findAllByUserIdOrderByBookedAtDescIdDesc(Long userId, Pageable pageable);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT b FROM BookingEntity b WHERE b.id = :id")

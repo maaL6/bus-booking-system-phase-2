@@ -75,6 +75,12 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return reply(request, 409, "OPERATOR_INACTIVE", "Operator must be active for this vehicle state", Map.of(), new HttpHeaders());
     }
 
+    @ExceptionHandler(InvalidPageRequestException.class)
+    public ResponseEntity<Object> invalidPageRequest(InvalidPageRequestException error, WebRequest request) {
+        return reply(request, 400, "VALIDATION_ERROR", "Request validation failed",
+                Map.of(error.getField(), error.getMessage()), new HttpHeaders());
+    }
+
     @ExceptionHandler(InvalidOperatorInputException.class)
     public ResponseEntity<Object> invalidOperatorInput(InvalidOperatorInputException error, WebRequest request) {
         return reply(request, 400, "VALIDATION_ERROR", "Request validation failed",

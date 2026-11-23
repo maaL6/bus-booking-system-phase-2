@@ -5,6 +5,10 @@ import com.example.busbooking.data.entity.TripEntity;
 import com.example.busbooking.data.mapper.TripPersistenceMapper;
 import com.example.busbooking.data.repository.SpringDataTripRepository;
 import com.example.busbooking.domain.model.Trip;
+import com.example.busbooking.business.paging.PageQuery;
+import com.example.busbooking.business.paging.PageResult;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
@@ -30,13 +34,12 @@ public class TripRepositoryAdapter implements TripRepository {
     }
 
     @Override
-    public List<Trip> findForAdmin(Long routeId, com.example.busbooking.domain.enums.TripStatus status,
-                                   LocalDate departureDate) {
-        return springDataTripRepository.findForAdmin(routeId, status,
+    public PageResult<Trip> findForAdmin(Long routeId, com.example.busbooking.domain.enums.TripStatus status,
+                                         LocalDate departureDate, PageQuery page) {
+        return toResult(springDataTripRepository.findForAdmin(routeId, status,
                 departureDate == null ? null : departureDate.atStartOfDay(),
                 departureDate == null ? null : departureDate.plusDays(1).atStartOfDay(),
-                routeId == null, status == null, departureDate == null).stream()
-                .map(tripPersistenceMapper::toDomain).toList();
+                routeId == null, status == null, departureDate == null, PageRequest.of(page.page(), page.size())), page);
     }
 
     @Override
@@ -53,25 +56,28 @@ public class TripRepositoryAdapter implements TripRepository {
     }
 
     @Override
-    public List<Trip> searchBookable(
+    public PageResult<Trip> searchBookable(
             Long originId,
             Long destinationId,
             LocalDate departureDate,
-            LocalDateTime departsAfter) {
+            LocalDateTime departsAfter,
+            PageQuery page) {
         Objects.requireNonNull(departsAfter, "departsAfter");
+        Objects.requireNonNull(page, "page");
 
-        List<TripEntity> entities =
-                springDataTripRepository.searchBookable(
-                        originId,
-                        destinationId,
-                        departureDate == null ? null : departureDate.atStartOfDay(),
-                        departureDate == null ? null : departureDate.plusDays(1).atStartOfDay(),
-                        departsAfter
-                );
+        return toResult(springDataTripRepository.searchBookable(
+                originId,
+                destinationId,
+                departureDate == null ? null : departureDate.atStartOfDay(),
+                departureDate == null ? null : departureDate.plusDays(1).atStartOfDay(),
+                departsAfter,
+                PageRequest.of(page.page(), page.size())
+        ), page);
+    }
 
-        return entities.stream()
-                .map(tripPersistenceMapper::toDomain)
-                .toList();
+    private PageResult<Trip> toResult(Page<TripEntity> entities, PageQuery page) {
+        return new PageResult<>(entities.getContent().stream().map(tripPersistenceMapper::toDomain).toList(),
+                page, entities.getTotalElements());
     }
 
     @Override
