@@ -101,3 +101,27 @@ Bảng so sánh dùng snapshot CSV, chưa chốt là thống kê cuối lượt 
 **Kết luận:** CSV và console của GET/POST chính thức đều ghi **0 lỗi Locust**; output notebook/booking manifest ghi 0 Trip sai cân bằng ghế trong fixture sau tải. Bộ số liệu là **baseline Pha 1 tham khảo**; trước khi chốt so sánh Pha 2 cần làm rõ mốc CSV–console, phiên bản psutil, nguồn commit và giới hạn bằng chứng tài nguyên nêu trên.
 
 
+
+## Dữ liệu lớn cho Pha 2
+
+Fixture Pha 1 (`datasets/busbooking_seed.sql`) chỉ có 5 Trip nên không đủ để phân tích index hay phân trang. Script [`datasets/generate_large_dataset.sql`](datasets/generate_large_dataset.sql) sinh dữ liệu giả lập quy mô lớn trên database đã áp Flyway:
+
+```bash
+# Docker Compose của repo (backend đã khởi động ít nhất một lần để Flyway tạo schema)
+docker exec -i busbooking-db psql -v ON_ERROR_STOP=1 -U busbooking_user -d busbooking_dev_fresh \
+  < load-tests/datasets/generate_large_dataset.sql
+
+# Đổi quy mô: -v days_back=30 -v days_ahead=90 -v users=20000 -v operators=40 -v vehicles=800 -v route_pairs=300
+```
+
+| Bảng | Mặc định |
+|---|---:|
+| `locations` | 92 bến xe / 63 tỉnh |
+| `bus_operators` | 40 |
+| `vehicles` | 800 (6 loại xe, 9–45 chỗ) |
+| `routes` | 600 (300 cặp, hai chiều; thời lượng theo khoảng cách địa lý) |
+| `trips` | ~276k (`SCHEDULED`, `IN_PROGRESS`, `COMPLETED`, `CANCELLED`) |
+| `users` | 20.000 USER + 5 ADMIN, mật khẩu chung `Seed@12345` |
+| `bookings` | ~1 triệu (~7% `CANCELLED`) |
+
+Tài khoản: `user1..user20000@seed.busbooking.test`, `admin1..admin5@seed.busbooking.test`. Script chạy trong một transaction, từ chối chạy lặp, và tự kiểm tra trước khi commit: `available_seats` khớp số ghế đã bán, Trip `CANCELLED` không có booking `CONFIRMED`, một xe không chạy hai chuyến chồng giờ. **Chỉ dùng cho database dev/test.**
