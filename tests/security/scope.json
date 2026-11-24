@@ -650,7 +650,10 @@
         "MutationRowCountTest#bookingStatusRequiresExactlyOneAffectedRow",
         "MutationRowCountTest#roleUpdateCannotReturnAnUnchangedAccountAsSuccess",
         "MutationRowCountTest#pendingAccountCannotSucceedWhenChallengeWasNotInserted",
-        "MutationRowCountTest#verificationCannotSucceedWhenChallengeWasNotConsumed"
+        "MutationRowCountTest#verificationCannotSucceedWhenChallengeWasNotConsumed",
+        "MutationRowCountTest#verificationCannotConsumeChallengeWhenAccountWasNotUpdated",
+        "MutationRowCountTest#wrongCodeCannotSilentlyLoseItsAttemptCount",
+        "MutationRowCountTest#resendCannotReportReplacementWhenNoChallengeWasWritten"
       ],
       "static": [
         "unchecked-update-review"

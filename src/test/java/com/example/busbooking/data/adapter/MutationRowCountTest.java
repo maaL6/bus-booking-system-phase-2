@@ -11,7 +11,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 
 import java.sql.ResultSet;
+import java.sql.Timestamp;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -19,12 +21,19 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class MutationRowCountTest {
+    private static final String EMAIL = "fixture@example.com";
+    private static final String DIGEST = "test-digest";
+    private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
+    private static final Instant EXPIRES_AT = NOW.plusSeconds(30);
     @Test
     void bookingStatusRequiresExactlyOneAffectedRow() {
         var repository = mock(SpringDataBookingRepository.class);
@@ -73,22 +82,71 @@ class MutationRowCountTest {
         var jdbc = mock(JdbcTemplate.class);
         var users = mock(UserRepository.class);
         var adapter = new EmailVerificationRepositoryAdapter(jdbc, users);
-        var now = Instant.parse("2026-01-01T00:00:00Z");
-        var clock = Clock.fixed(now, ZoneOffset.UTC);
+        mockPendingChallenge(jdbc);
+        when(jdbc.update("UPDATE users SET email_verified = TRUE WHERE id = ?", 1L)).thenReturn(1);
+        when(jdbc.update("DELETE FROM email_verifications WHERE user_id = ?", 1L)).thenReturn(0);
+
+        assertUnexpectedOtpMutation(() -> adapter.verify(EMAIL, DIGEST, Clock.fixed(NOW, ZoneOffset.UTC), 5));
+        verify(jdbc).update("DELETE FROM email_verifications WHERE user_id = ?", 1L);
+    }
+
+    @Test
+    void verificationCannotConsumeChallengeWhenAccountWasNotUpdated() throws Exception {
+        var jdbc = mock(JdbcTemplate.class);
+        var adapter = new EmailVerificationRepositoryAdapter(jdbc, mock(UserRepository.class));
+        mockPendingChallenge(jdbc);
+        when(jdbc.update("UPDATE users SET email_verified = TRUE WHERE id = ?", 1L)).thenReturn(0);
+
+        assertUnexpectedOtpMutation(() -> adapter.verify(EMAIL, DIGEST, Clock.fixed(NOW, ZoneOffset.UTC), 5));
+        verify(jdbc, never()).update("DELETE FROM email_verifications WHERE user_id = ?", 1L);
+    }
+
+    @Test
+    void wrongCodeCannotSilentlyLoseItsAttemptCount() throws Exception {
+        var jdbc = mock(JdbcTemplate.class);
+        var adapter = new EmailVerificationRepositoryAdapter(jdbc, mock(UserRepository.class));
+        mockPendingChallenge(jdbc);
+        String increment = "UPDATE email_verifications SET failed_attempts = failed_attempts + 1 WHERE user_id = ?";
+        when(jdbc.update(increment, 1L)).thenReturn(0);
+
+        assertUnexpectedOtpMutation(() -> adapter.verify(EMAIL, "wrong-digest", Clock.fixed(NOW, ZoneOffset.UTC), 5));
+        verify(jdbc).update(increment, 1L);
+        verify(jdbc, never()).update("UPDATE users SET email_verified = TRUE WHERE id = ?", 1L);
+    }
+
+    @Test
+    void resendCannotReportReplacementWhenNoChallengeWasWritten() throws Exception {
+        var jdbc = mock(JdbcTemplate.class);
+        var adapter = new EmailVerificationRepositoryAdapter(jdbc, mock(UserRepository.class));
+        mockPendingChallenge(jdbc);
+        Instant resentAt = NOW.plusSeconds(60);
+        Instant replacementExpiry = resentAt.plusSeconds(30);
+        when(jdbc.update(contains("ON CONFLICT (user_id)"), eq(1L), eq("replacement-digest"),
+                eq(Timestamp.from(resentAt)), eq(Timestamp.from(replacementExpiry)))).thenReturn(0);
+
+        assertUnexpectedOtpMutation(() -> adapter.replace(EMAIL, "replacement-digest", resentAt,
+                replacementExpiry, Duration.ofSeconds(60)));
+        verify(jdbc).update(contains("ON CONFLICT (user_id)"), eq(1L), eq("replacement-digest"),
+                eq(Timestamp.from(resentAt)), eq(Timestamp.from(replacementExpiry)));
+    }
+
+    private static void assertUnexpectedOtpMutation(Runnable mutation) {
+        assertThatThrownBy(mutation::run)
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("one email verification mutation");
+    }
+
+    private static void mockPendingChallenge(JdbcTemplate jdbc) throws Exception {
         var account = mock(ResultSet.class);
         when(account.getLong("id")).thenReturn(1L);
         when(account.getString("status")).thenReturn("ACTIVE");
-        when(jdbc.query(anyString(), any(RowMapper.class), eq("fixture@example.com")))
+        when(jdbc.query(anyString(), any(RowMapper.class), eq(EMAIL)))
                 .thenAnswer(call -> List.of(call.<RowMapper<?>>getArgument(1).mapRow(account, 0)));
         var challenge = mock(ResultSet.class);
-        when(challenge.getString("code_hash")).thenReturn("test-digest");
-        when(challenge.getTimestamp("expires_at")).thenReturn(java.sql.Timestamp.from(now.plusSeconds(30)));
+        when(challenge.getString("code_hash")).thenReturn(DIGEST);
+        when(challenge.getTimestamp("sent_at")).thenReturn(Timestamp.from(NOW));
+        when(challenge.getTimestamp("expires_at")).thenReturn(Timestamp.from(EXPIRES_AT));
         when(jdbc.query(anyString(), any(RowMapper.class), eq(1L)))
                 .thenAnswer(call -> List.of(call.<RowMapper<?>>getArgument(1).mapRow(challenge, 0)));
-        when(jdbc.update("UPDATE users SET email_verified = TRUE WHERE id = ?", 1L)).thenReturn(1);
-
-        assertThatThrownBy(() -> adapter.verify("fixture@example.com", "test-digest", clock, 5))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("one email verification mutation");
     }
 
     private static void mockAccount(JdbcTemplate jdbc, long id, String role) throws Exception {
