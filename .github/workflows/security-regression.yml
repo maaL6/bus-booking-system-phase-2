@@ -28,14 +28,17 @@ jobs:
     env:
       FRAMEWORK_REVISION: 41a0a6084f231e8f6bb76562166c3c77e3d39b37
       PRODUCT_REVISION: ${{ github.sha }}
-      EVIDENCE: ${{ runner.temp }}/bus-booking-evidence
-      FIXTURES: ${{ runner.temp }}/bus-booking-fixtures
       PYTHONPATH: ${{ github.workspace }}/framework/tests/security
       PYTHONDONTWRITEBYTECODE: '1'
       NATIVE_MODE: ${{ inputs.mode || 'full' }}
       REQUIRE_ACCEPTANCE: ${{ inputs.require_acceptance || false }}
 
     steps:
+      - name: Set job-local evidence and fixture paths
+        run: |
+          printf 'EVIDENCE=%s/bus-booking-evidence\nFIXTURES=%s/bus-booking-fixtures\n' \
+            "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.PRODUCT_REVISION }}
@@ -87,6 +90,7 @@ jobs:
           pull eclipse-temurin@sha256:d77e090ae1f6970c047b443c6f0a6c1358b0426d44432bb5a7753408cd43de0d eclipse-temurin:21-jre
           jq -s --arg product "$PRODUCT_REVISION" --arg framework "$FRAMEWORK_REVISION" \
             --arg event "$GITHUB_EVENT_NAME" --arg ref "$GITHUB_REF" \
+            --arg mode "$NATIVE_MODE" --arg acceptance "$REQUIRE_ACCEPTANCE" \
             --arg productTree "$(git rev-parse HEAD:src/main)" \
             --arg frameworkTree "$(git -C ../framework rev-parse HEAD:tests/security)" \
             --arg pom "$(sha256sum pom.xml | cut -d' ' -f1)" \
@@ -95,7 +99,8 @@ jobs:
             --arg os "$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"')" \
             --arg java "$(java --version | head -1)" --arg python "$(python3 --version)" \
             --arg docker "$(docker version --format '{{.Server.Version}}')" \
-            '{product: $product, framework: $framework, event: $event, ref: $ref, productProductionTree: $productTree,
+            '{product: $product, framework: $framework, event: $event, ref: $ref, nativeMode: $mode,
+              requireAcceptance: ($acceptance == "true"), productProductionTree: $productTree,
               frameworkSuiteTree: $frameworkTree, pomSha256: $pom, wrapperPropertiesSha256: $wrapper, runner: $runner,
               runnerImage: $runnerImage, os: $os, java: $java, python: $python, docker: $docker, images: .}' \
             "$EVIDENCE/work/images.jsonl" > "$EVIDENCE/publish/runtime.json"
