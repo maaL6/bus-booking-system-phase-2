@@ -32,7 +32,10 @@ public class RoleManagementRepositoryAdapter implements RoleManagementRepository
         if (target.role() != role) {
             var roleIds = jdbc.queryForList("SELECT id FROM roles WHERE name = ?", Long.class, role.name());
             if (roleIds.isEmpty()) { throw new IllegalStateException("Required managed role is missing"); }
-            jdbc.update("UPDATE users SET role_id = ? WHERE id = ?", roleIds.getFirst(), targetId);
+            int changed = jdbc.update("UPDATE users SET role_id = ? WHERE id = ?", roleIds.getFirst(), targetId);
+            if (changed != 1) {
+                throw new IllegalStateException("Expected one role update for the locked account");
+            }
         }
         return users.findById(targetId).orElseThrow(ResourceNotFoundException::new);
     }

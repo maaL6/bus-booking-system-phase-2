@@ -32,10 +32,10 @@ public class EmailVerificationRepositoryAdapter implements EmailVerificationRepo
             throw new IllegalArgumentException("A new unverified user is required");
         }
         User saved = users.save(user);
-        jdbc.update("""
+        expectOneRow(jdbc.update("""
                 INSERT INTO email_verifications(user_id, code_hash, sent_at, expires_at)
                 VALUES (?, ?, ?, ?)
-                """, saved.getId(), digest, Timestamp.from(now), Timestamp.from(expiresAt));
+                """, saved.getId(), digest, Timestamp.from(now), Timestamp.from(expiresAt)));
         return saved;
     }
 
@@ -51,11 +51,13 @@ public class EmailVerificationRepositoryAdapter implements EmailVerificationRepo
                 || challenge.attempts() >= maxAttempts) { return false; }
         if (!MessageDigest.isEqual(digest.getBytes(StandardCharsets.US_ASCII),
                 challenge.digest().getBytes(StandardCharsets.US_ASCII))) {
-            jdbc.update("UPDATE email_verifications SET failed_attempts = failed_attempts + 1 WHERE user_id = ?", challenge.userId());
+            expectOneRow(jdbc.update(
+                    "UPDATE email_verifications SET failed_attempts = failed_attempts + 1 WHERE user_id = ?",
+                    challenge.userId()));
             return false;
         }
-        jdbc.update("UPDATE users SET email_verified = TRUE WHERE id = ?", challenge.userId());
-        jdbc.update("DELETE FROM email_verifications WHERE user_id = ?", challenge.userId());
+        expectOneRow(jdbc.update("UPDATE users SET email_verified = TRUE WHERE id = ?", challenge.userId()));
+        expectOneRow(jdbc.update("DELETE FROM email_verifications WHERE user_id = ?", challenge.userId()));
         return true;
     }
 
@@ -69,14 +71,20 @@ public class EmailVerificationRepositoryAdapter implements EmailVerificationRepo
         if (challenge.sentAt() != null && now.isBefore(challenge.sentAt().plus(cooldown))) {
             return ResendResult.TOO_SOON;
         }
-        jdbc.update("""
+        expectOneRow(jdbc.update("""
                 INSERT INTO email_verifications(user_id, code_hash, sent_at, expires_at)
                 VALUES (?, ?, ?, ?)
                 ON CONFLICT (user_id) DO UPDATE
                 SET code_hash = EXCLUDED.code_hash, sent_at = EXCLUDED.sent_at,
                     expires_at = EXCLUDED.expires_at, failed_attempts = 0
-                """, challenge.userId(), digest, Timestamp.from(now), Timestamp.from(expiresAt));
+                """, challenge.userId(), digest, Timestamp.from(now), Timestamp.from(expiresAt)));
         return ResendResult.REPLACED;
+    }
+
+    private static void expectOneRow(int changed) {
+        if (changed != 1) {
+            throw new IllegalStateException("Expected one email verification mutation");
+        }
     }
 
     private List<Challenge> lock(String email) {

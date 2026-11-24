@@ -634,6 +634,7 @@
         "src/main/java/com/example/busbooking/data/adapter/RoleManagementRepositoryAdapter.java",
         "src/main/java/com/example/busbooking/data/adapter/EmailVerificationRepositoryAdapter.java",
         "src/main/java/com/example/busbooking/data/adapter/TripRepositoryAdapter.java",
+        "src/main/java/com/example/busbooking/data/adapter/BookingRepositoryAdapter.java",
         "src/main/java/com/example/busbooking/business/service/BookingService.java"
       ],
       "http": [
@@ -645,7 +646,11 @@
       ],
       "maven": [
         "ProfileAndRolesIntegrationTest#dataLayerRechecksActorAndTargetBeforeUpdatingRoles",
-        "AuthServiceIntegrationTest#concurrentVerificationConsumesCodeOnlyOnce"
+        "AuthServiceIntegrationTest#concurrentVerificationConsumesCodeOnlyOnce",
+        "MutationRowCountTest#bookingStatusRequiresExactlyOneAffectedRow",
+        "MutationRowCountTest#roleUpdateCannotReturnAnUnchangedAccountAsSuccess",
+        "MutationRowCountTest#pendingAccountCannotSucceedWhenChallengeWasNotInserted",
+        "MutationRowCountTest#verificationCannotSucceedWhenChallengeWasNotConsumed"
       ],
       "static": [
         "unchecked-update-review"
@@ -653,7 +658,7 @@
       "long": [],
       "identity": "SUPER_ADMIN đổi quyền, USER verify OTP và đặt vé",
       "assertion": "Kết quả ghi được kiểm qua row count, lock và trạng thái sau thao tác.",
-      "control": "Ca ghi hợp lệ lưu đúng; ca từ chối và hai yêu cầu xác minh đồng thời giữ invariant.",
+      "control": "Ca ghi hợp lệ lưu đúng; kiểm số dòng ngoài dự kiến và hai yêu cầu xác minh đồng thời.",
       "acceptance": "Tất cả ca bắt buộc theo chế độ có bằng chứng và đạt assertion. Rà các nguồn còn REVIEW và xử lý mọi lệch hợp đồng ảnh hưởng đến kết luận.",
       "zap": []
     },

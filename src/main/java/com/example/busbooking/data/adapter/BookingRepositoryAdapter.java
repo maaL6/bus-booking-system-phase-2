@@ -52,7 +52,9 @@ public class BookingRepositoryAdapter implements BookingRepository {
                 page, entities.getTotalElements());
     }
     public Booking updateStatus(Long id, BookingStatus status) {
-        repository.updateStatus(id, status);
+        if (repository.updateStatus(id, status) != 1) {
+            throw new IllegalStateException("Expected one status update for the locked booking");
+        }
         return repository.findById(id).map(mapper::toDomain).orElseThrow();
     }
 }
