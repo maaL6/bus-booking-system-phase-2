@@ -86,6 +86,8 @@ ZAP nhập trao đổi HAR với `sendRequests: false` trong container `--networ
 
 ### Rà các tiêu chí đang REVIEW
 
+Xem [ma trận nghiệm thu P0/P1](security-acceptance-p0-p1.md) để đối chiếu 28 tiêu chí, baseline, phân loại cảnh báo và sai lệch hợp đồng.
+
 - `SEC-A02-05` · Đối chiếu khóa lấy từ môi trường, TTL/cooldown OTP khai trong service, BCrypt encoder và quota có cấu hình. Chốt danh sách hằng số cố định được chấp nhận.
 - `SEC-A05-01` · Truy vấn Spring Data dùng named parameter và các điểm `JdbcTemplate` đã kiểm kê dùng bind placeholder. Đọc theo từng đầu vào tới adapter/repository trước khi đóng tiêu chí; ca tìm theo tên có dấu nháy là đối chứng cho một luồng.
 - `SEC-A08-02` · Dockerfile gọi `java` qua PATH. Xác nhận binary được phân giải và quyền ghi của từng thư mục PATH bên trong image thực thi.
