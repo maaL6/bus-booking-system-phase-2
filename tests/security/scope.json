@@ -647,6 +647,7 @@
       "maven": [
         "ProfileAndRolesIntegrationTest#dataLayerRechecksActorAndTargetBeforeUpdatingRoles",
         "AuthServiceIntegrationTest#concurrentVerificationConsumesCodeOnlyOnce",
+        "AuthServiceIntegrationTest#rollsBackAccountVerificationWhenChallengeDeleteAffectsNoRows",
         "MutationRowCountTest#bookingStatusRequiresExactlyOneAffectedRow",
         "MutationRowCountTest#roleUpdateCannotReturnAnUnchangedAccountAsSuccess",
         "MutationRowCountTest#pendingAccountCannotSucceedWhenChallengeWasNotInserted",

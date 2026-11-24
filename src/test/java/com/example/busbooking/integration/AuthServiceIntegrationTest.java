@@ -242,6 +242,43 @@ class AuthServiceIntegrationTest {
     }
 
     @Test
+    void rollsBackAccountVerificationWhenChallengeDeleteAffectsNoRows() {
+        auth.register(command(EMAIL));
+        long userId = users.findByEmail(EMAIL).orElseThrow().getId();
+        // Suppress this fixture account's challenge delete after observing its preceding update.
+        jdbc.execute("""
+                CREATE FUNCTION test_skip_verification_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM users WHERE id = OLD.user_id AND email_verified) THEN
+                        RAISE EXCEPTION 'Expected the account update before challenge deletion';
+                    END IF;
+                    RETURN NULL;
+                END;
+                $$
+                """);
+        try {
+            jdbc.execute("""
+                    CREATE TRIGGER test_skip_verification_delete BEFORE DELETE ON email_verifications
+                    FOR EACH ROW WHEN (OLD.user_id = %d) EXECUTE FUNCTION test_skip_verification_delete()
+                    """.formatted(userId));
+
+            assertThatThrownBy(this::verifyLatest).isInstanceOf(IllegalStateException.class)
+                    .hasMessage("Expected one email verification mutation");
+            assertThat(users.findById(userId).orElseThrow().isEmailVerified()).isFalse();
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM email_verifications WHERE user_id = ?",
+                    Long.class, userId)).isOne();
+        } finally {
+            jdbc.execute("DROP TRIGGER IF EXISTS test_skip_verification_delete ON email_verifications");
+            jdbc.execute("DROP FUNCTION test_skip_verification_delete()");
+        }
+
+        verifyLatest();
+        assertThat(users.findById(userId).orElseThrow().isEmailVerified()).isTrue();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM email_verifications WHERE user_id = ?",
+                Long.class, userId)).isZero();
+    }
+
+    @Test
     void concurrentRegistrationCreatesExactlyOneAccountAndOneMail() throws Exception {
         CyclicBarrier bothChecked = new CyclicBarrier(2);
         UserRepository synchronizedUsers = new UserRepository() {
