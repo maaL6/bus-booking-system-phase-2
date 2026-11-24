@@ -9,6 +9,7 @@ Product-owned scope and journeys live under `tests/security/`. The shared pilot 
 Run the native suite from a clean checkout with Python 3.13.2, Java 21, Docker and the Maven wrapper. For repeatable dependency identities, seed the Docker image aliases from the immutable references in the workflow.
 
 ```sh
+export PYTHONDONTWRITEBYTECODE=1
 python3 tests/security/run.py --validate
 python3 tests/security/run.py --mode full --output target/security/local-full
 ```

@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      FRAMEWORK_REVISION: 41a0a6084f231e8f6bb76562166c3c77e3d39b37
+      FRAMEWORK_REVISION: 55460f7040411004ed1816f3621b6ea8197ddfaa
       PRODUCT_REVISION: ${{ github.sha }}
       PYTHONPATH: ${{ github.workspace }}/framework/tests/security
       PYTHONDONTWRITEBYTECODE: '1'
