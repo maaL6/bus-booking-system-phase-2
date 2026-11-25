@@ -5,7 +5,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from assessment import assess, security_acceptance
+from assessment import assess, security_acceptance, security_event_observation
 from journeys import Journeys, fields, one_booking_history
 from run import exit_code
 from traffic import ORIGIN, SELF_CHECK, archive, entry, filter_alerts, reconcile, Response
@@ -88,6 +88,36 @@ class ReportTest(unittest.TestCase):
         self.report["http"][-1]["status"] = "FAIL"
         assess(self.report, self.manifest)
         self.assertEqual(self.report["gate"], "FAIL")
+
+    def test_persisted_summary_must_agree_with_claimed_pass(self):
+        case = "booking-committed-boundary"
+        self.manifest["criteria"][CRITERION]["http"].append(case)
+        self.manifest["required_state_phases"] = {case: ["owner_created"]}
+        row = dict(id=case, source="postgresql", phase="owner_created", status="PASS",
+                   state_matches=True, expected_seats=1, actual_seats=2, expected_bookings=1,
+                   actual_bookings=1, booking_rows_match=True)
+        self.report["http"].append(row)
+        assess(self.report, self.manifest)
+        self.assertEqual(self.report["http_case_status"][case], "MISSING")
+        row["actual_seats"] = 1
+        assess(self.report, self.manifest)
+        self.assertEqual(self.report["http_case_status"][case], "PASS")
+
+    def test_log_delivery_and_event_witnesses_are_distinct(self):
+        actions = [{"request": {"method": "POST", "url": ORIGIN + "/api/auth/login"},
+                    "response": {"status": 200}}]
+        missing = security_event_observation("", actions, [])
+        self.assertEqual(missing["status"], "MISSING")
+        self.assertFalse(missing["startup_delivery_control"])
+        started = 'Tomcat started on port 1234'
+        absent = security_event_observation(started, actions, [])
+        self.assertEqual(absent["reason"], "exercised_actions_without_named_records")
+        self.assertEqual(absent["events"]["login"], {"action_witnesses": 1, "named_records": 0})
+        logs = started + '\n{"security_event":"login"}\nsecurity_event=login_extra'
+        present = security_event_observation(logs, actions, [])
+        self.assertEqual(present["events"]["login"], {"action_witnesses": 1, "named_records": 1})
+        self.assertEqual(present["status"], "REVIEW")
+        self.assertFalse(present["event_correlation_verified"])
 
     def test_archive_multiplicity_and_report_redaction(self):
         response = Response(200, {"content-type": "application/json"}, '{"fixture":"synthetic"}')

@@ -112,6 +112,46 @@ def locations(root, glob, pattern):
             for line, source in enumerate(path.read_text().splitlines(), 1) if regex.search(source)]
 
 
+def security_event_observation(logs, entries, sites):
+    """Summarize fixture log delivery independently of named event coverage."""
+    delivered = bool(re.search(r"(?m)Tomcat started on port \d+", logs))
+    names = re.compile(
+        r'(?:^|[\s,{])(?:security_event\s*=\s*([a-z_]+)(?=$|[\s,}])'
+        r'|"security_event"\s*:\s*"([a-z_]+)")', re.IGNORECASE | re.MULTILINE,
+    )
+    counts = Counter((match[1] or match[2]).lower() for match in names.finditer(logs))
+    actions = Counter()
+    for entry in entries or ():
+        request, status = entry["request"], entry["response"]["status"]
+        path = urlsplit(request["url"]).path
+        if request["method"] == "POST" and path == "/api/auth/login":
+            if status in {200, 401}:
+                actions["login"] += 1
+        elif path.startswith("/api/") and status == 403:
+            actions["access_denied"] += 1
+        if path.startswith("/api/auth/") and status == 429:
+            actions["rate_limited"] += 1
+        if (request["method"] == "PUT" and status == 200
+                and re.fullmatch(r"/api/admin/users/\d+/role", path)):
+            actions["role_changed"] += 1
+    observations = {
+        event: {"action_witnesses": actions[event], "named_records": counts[event]}
+        for event in EVENTS
+    }
+    if not delivered:
+        status, reason = "MISSING", "fixture_log_delivery_unconfirmed"
+    elif any(actions[event] and not counts[event] for event in EVENTS):
+        status, reason = "REVIEW", "exercised_actions_without_named_records"
+    elif any(not actions[event] for event in EVENTS):
+        status, reason = "REVIEW", "required_actions_not_all_exercised"
+    else:
+        status, reason = "REVIEW", "named_records_require_correlation_and_field_review"
+    return {"status": status, "reason": reason, "startup_delivery_control": delivered,
+            "event_correlation_verified": False, "events": observations,
+            "observed": sorted(event for event in EVENTS if counts[event]),
+            "missing": sorted(event for event in EVENTS if not counts[event]), "sites": sites}
+
+
 def inventory(root, openapi, logs=None, markers=None, fixture=None, entries=None):
     production = properties(root / RESOURCES / "application.properties")
     dev = properties(root / RESOURCES / "application-dev.properties")
@@ -204,11 +244,12 @@ def inventory(root, openapi, logs=None, markers=None, fixture=None, entries=None
         result["log-secret-markers"] = signal(leaked == 0, "runtime_marker_scan", matching_markers=leaked)
         raw_crlf = bool(re.search(r"(?m)^SECURITY_SUITE_CRLF_LINE@", logs))
         result["log-crlf-marker"] = signal(not raw_crlf, "crlf_marker_did_not_create_log_record")
-        present = [event for event in EVENTS
-                   if re.search(rf'(?im)(?:security_event\s*=\s*|"security_event"\s*:\s*"){event}\b', logs)]
-        result["security-event-review"] = signal(len(present) == len(EVENTS), "runtime_named_security_events",
-                                                 review=len(present) != len(EVENTS),
-                                                 observed=present, missing=sorted(set(EVENTS) - set(present)), sites=log_sites)
+        result["security-event-review"] = security_event_observation(logs, entries, log_sites)
+        result["log-crlf-marker"]["delivery_control"] = "INPUT_TO_LOG_SINK_UNCONFIRMED"
+        result["log-secret-markers"]["observation_scope"] = "fixture_application_log"
+        if not logs.strip():
+            result["log-crlf-marker"]["status"] = "MISSING"
+            result["log-secret-markers"]["status"] = "MISSING"
     if entries:
         auth_requests = [item["request"] for item in entries if urlsplit(item["request"]["url"]).path.startswith("/api/auth/")]
         positive = [item for item in entries if item["response"]["status"] in {200, 204}
@@ -345,6 +386,17 @@ def assess(report, manifest, baseline_path=None):
             return row["status"]
         if case in state_phases and row.get("state_matches") is not True:
             return "MISSING"
+        if case == "booking-committed-boundary":
+            values = [row.get(field) for field in
+                      ("expected_seats", "actual_seats", "expected_bookings", "actual_bookings")]
+            if (any(type(value) is not int or value < 0 for value in values)
+                    or values[0] != values[1] or values[2] != values[3]
+                    or row.get("booking_rows_match") is not True):
+                return "MISSING"
+        if case == "profile-committed-boundary" and any(
+            row.get(field) is not True for field in ("owner_record_matches", "other_record_matches")
+        ):
+            return "MISSING"
         if case not in response_rules:
             return "PASS"
         assertions = row.get("assertion", {})
@@ -352,7 +404,8 @@ def assess(report, manifest, baseline_path=None):
             assertions.get(name) is not True for name in response_rules[case]
         ):
             return "MISSING"
-        if type(row.get("expected_http")) is not int or row.get("actual_http") != row["expected_http"]:
+        if (type(row.get("expected_http")) is not int or type(row.get("actual_http")) is not int
+                or row["actual_http"] != row["expected_http"]):
             return "MISSING"
         return "PASS"
 
