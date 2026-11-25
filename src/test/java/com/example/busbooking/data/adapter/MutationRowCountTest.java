@@ -13,8 +13,6 @@ import com.example.busbooking.domain.enums.BookingStatus;
 import com.example.busbooking.domain.enums.RoleName;
 import com.example.busbooking.domain.model.User;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 
@@ -82,95 +80,104 @@ class MutationRowCountTest {
         verifyNoInteractions(mapper);
     }
 
-    @ParameterizedTest
-    @ValueSource(ints = {0, 2})
-    void roleUpdateCannotReturnAnUnchangedAccountAsSuccess(int affected) throws Exception {
-        var jdbc = mock(JdbcTemplate.class);
-        var users = mock(UserRepository.class);
-        var adapter = new RoleManagementRepositoryAdapter(jdbc, users);
-        mockAccount(jdbc, 1L, "SUPER_ADMIN");
-        mockAccount(jdbc, 2L, "USER");
-        when(jdbc.queryForList(anyString(), eq(Long.class), eq("ADMIN"))).thenReturn(List.of(3L));
-        when(jdbc.update("UPDATE users SET role_id = ? WHERE id = ?", 3L, 2L)).thenReturn(affected);
+    @Test
+    void roleUpdateCannotReturnAnUnchangedAccountAsSuccess() throws Exception {
+        for (int affected : new int[]{0, 2}) {
+            var jdbc = mock(JdbcTemplate.class);
+            var users = mock(UserRepository.class);
+            var adapter = new RoleManagementRepositoryAdapter(jdbc, users);
+            mockAccount(jdbc, 1L, "SUPER_ADMIN");
+            mockAccount(jdbc, 2L, "USER");
+            when(jdbc.queryForList(anyString(), eq(Long.class), eq("ADMIN"))).thenReturn(List.of(3L));
+            when(jdbc.update("UPDATE users SET role_id = ? WHERE id = ?", 3L, 2L)).thenReturn(affected);
 
-        assertThatThrownBy(() -> adapter.changeRole(1L, 2L, RoleName.ADMIN))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("one role update");
-        verifyNoInteractions(users);
+            assertThatThrownBy(() -> adapter.changeRole(1L, 2L, RoleName.ADMIN))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("one role update");
+            verify(jdbc).update("UPDATE users SET role_id = ? WHERE id = ?", 3L, 2L);
+            verifyNoInteractions(users);
+        }
     }
 
-    @ParameterizedTest
-    @ValueSource(ints = {0, 2})
-    void pendingAccountCannotSucceedWhenChallengeWasNotInserted(int affected) {
-        var jdbc = mock(JdbcTemplate.class);
-        var users = mock(UserRepository.class);
-        var adapter = new EmailVerificationRepositoryAdapter(jdbc, users);
-        var pending = mock(User.class);
-        when(pending.getId()).thenReturn(null);
-        var saved = mock(User.class);
-        when(users.save(pending)).thenReturn(saved);
-        when(saved.getId()).thenReturn(1L);
-        when(jdbc.update(contains("INSERT INTO email_verifications"), eq(1L), eq(DIGEST),
-                eq(Timestamp.from(NOW)), eq(Timestamp.from(EXPIRES_AT)))).thenReturn(affected);
+    @Test
+    void pendingAccountCannotSucceedWhenChallengeWasNotInserted() {
+        for (int affected : new int[]{0, 2}) {
+            var jdbc = mock(JdbcTemplate.class);
+            var users = mock(UserRepository.class);
+            var adapter = new EmailVerificationRepositoryAdapter(jdbc, users);
+            var pending = mock(User.class);
+            when(pending.getId()).thenReturn(null);
+            var saved = mock(User.class);
+            when(users.save(pending)).thenReturn(saved);
+            when(saved.getId()).thenReturn(1L);
+            when(jdbc.update(contains("INSERT INTO email_verifications"), eq(1L), eq(DIGEST),
+                    eq(Timestamp.from(NOW)), eq(Timestamp.from(EXPIRES_AT)))).thenReturn(affected);
 
-        assertThatThrownBy(() -> adapter.createPending(pending, DIGEST, NOW, EXPIRES_AT))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("one email verification mutation");
+            assertThatThrownBy(() -> adapter.createPending(pending, DIGEST, NOW, EXPIRES_AT))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("one email verification mutation");
+            verify(jdbc).update(contains("INSERT INTO email_verifications"), eq(1L), eq(DIGEST),
+                    eq(Timestamp.from(NOW)), eq(Timestamp.from(EXPIRES_AT)));
+        }
     }
 
-    @ParameterizedTest
-    @ValueSource(ints = {0, 2})
-    void verificationCannotSucceedWhenChallengeWasNotConsumed(int affected) throws Exception {
-        var jdbc = mock(JdbcTemplate.class);
-        var users = mock(UserRepository.class);
-        var adapter = new EmailVerificationRepositoryAdapter(jdbc, users);
-        mockPendingChallenge(jdbc);
-        when(jdbc.update("UPDATE users SET email_verified = TRUE WHERE id = ?", 1L)).thenReturn(1);
-        when(jdbc.update("DELETE FROM email_verifications WHERE user_id = ?", 1L)).thenReturn(affected);
+    @Test
+    void verificationCannotSucceedWhenChallengeWasNotConsumed() throws Exception {
+        for (int affected : new int[]{0, 2}) {
+            var jdbc = mock(JdbcTemplate.class);
+            var users = mock(UserRepository.class);
+            var adapter = new EmailVerificationRepositoryAdapter(jdbc, users);
+            mockPendingChallenge(jdbc);
+            when(jdbc.update("UPDATE users SET email_verified = TRUE WHERE id = ?", 1L)).thenReturn(1);
+            when(jdbc.update("DELETE FROM email_verifications WHERE user_id = ?", 1L)).thenReturn(affected);
 
-        assertUnexpectedOtpMutation(() -> adapter.verify(EMAIL, DIGEST, Clock.fixed(NOW, ZoneOffset.UTC), 5));
-        verify(jdbc).update("DELETE FROM email_verifications WHERE user_id = ?", 1L);
+            assertUnexpectedOtpMutation(() -> adapter.verify(EMAIL, DIGEST, Clock.fixed(NOW, ZoneOffset.UTC), 5));
+            verify(jdbc).update("DELETE FROM email_verifications WHERE user_id = ?", 1L);
+        }
     }
 
-    @ParameterizedTest
-    @ValueSource(ints = {0, 2})
-    void verificationCannotConsumeChallengeWhenAccountWasNotUpdated(int affected) throws Exception {
-        var jdbc = mock(JdbcTemplate.class);
-        var adapter = new EmailVerificationRepositoryAdapter(jdbc, mock(UserRepository.class));
-        mockPendingChallenge(jdbc);
-        when(jdbc.update("UPDATE users SET email_verified = TRUE WHERE id = ?", 1L)).thenReturn(affected);
+    @Test
+    void verificationCannotConsumeChallengeWhenAccountWasNotUpdated() throws Exception {
+        for (int affected : new int[]{0, 2}) {
+            var jdbc = mock(JdbcTemplate.class);
+            var adapter = new EmailVerificationRepositoryAdapter(jdbc, mock(UserRepository.class));
+            mockPendingChallenge(jdbc);
+            when(jdbc.update("UPDATE users SET email_verified = TRUE WHERE id = ?", 1L)).thenReturn(affected);
 
-        assertUnexpectedOtpMutation(() -> adapter.verify(EMAIL, DIGEST, Clock.fixed(NOW, ZoneOffset.UTC), 5));
-        verify(jdbc, never()).update("DELETE FROM email_verifications WHERE user_id = ?", 1L);
+            assertUnexpectedOtpMutation(() -> adapter.verify(EMAIL, DIGEST, Clock.fixed(NOW, ZoneOffset.UTC), 5));
+            verify(jdbc, never()).update("DELETE FROM email_verifications WHERE user_id = ?", 1L);
+        }
     }
 
-    @ParameterizedTest
-    @ValueSource(ints = {0, 2})
-    void wrongCodeCannotSilentlyLoseItsAttemptCount(int affected) throws Exception {
-        var jdbc = mock(JdbcTemplate.class);
-        var adapter = new EmailVerificationRepositoryAdapter(jdbc, mock(UserRepository.class));
-        mockPendingChallenge(jdbc);
-        String increment = "UPDATE email_verifications SET failed_attempts = failed_attempts + 1 WHERE user_id = ?";
-        when(jdbc.update(increment, 1L)).thenReturn(affected);
+    @Test
+    void wrongCodeCannotSilentlyLoseItsAttemptCount() throws Exception {
+        for (int affected : new int[]{0, 2}) {
+            var jdbc = mock(JdbcTemplate.class);
+            var adapter = new EmailVerificationRepositoryAdapter(jdbc, mock(UserRepository.class));
+            mockPendingChallenge(jdbc);
+            String increment = "UPDATE email_verifications SET failed_attempts = failed_attempts + 1 WHERE user_id = ?";
+            when(jdbc.update(increment, 1L)).thenReturn(affected);
 
-        assertUnexpectedOtpMutation(() -> adapter.verify(EMAIL, "wrong-digest", Clock.fixed(NOW, ZoneOffset.UTC), 5));
-        verify(jdbc).update(increment, 1L);
-        verify(jdbc, never()).update("UPDATE users SET email_verified = TRUE WHERE id = ?", 1L);
+            assertUnexpectedOtpMutation(() -> adapter.verify(EMAIL, "wrong-digest", Clock.fixed(NOW, ZoneOffset.UTC), 5));
+            verify(jdbc).update(increment, 1L);
+            verify(jdbc, never()).update("UPDATE users SET email_verified = TRUE WHERE id = ?", 1L);
+        }
     }
 
-    @ParameterizedTest
-    @ValueSource(ints = {0, 2})
-    void resendCannotReportReplacementWhenNoChallengeWasWritten(int affected) throws Exception {
-        var jdbc = mock(JdbcTemplate.class);
-        var adapter = new EmailVerificationRepositoryAdapter(jdbc, mock(UserRepository.class));
-        mockPendingChallenge(jdbc);
-        Instant resentAt = NOW.plusSeconds(60);
-        Instant replacementExpiry = resentAt.plusSeconds(30);
-        when(jdbc.update(contains("ON CONFLICT (user_id)"), eq(1L), eq("replacement-digest"),
-                eq(Timestamp.from(resentAt)), eq(Timestamp.from(replacementExpiry)))).thenReturn(affected);
+    @Test
+    void resendCannotReportReplacementWhenNoChallengeWasWritten() throws Exception {
+        for (int affected : new int[]{0, 2}) {
+            var jdbc = mock(JdbcTemplate.class);
+            var adapter = new EmailVerificationRepositoryAdapter(jdbc, mock(UserRepository.class));
+            mockPendingChallenge(jdbc);
+            Instant resentAt = NOW.plusSeconds(60);
+            Instant replacementExpiry = resentAt.plusSeconds(30);
+            when(jdbc.update(contains("ON CONFLICT (user_id)"), eq(1L), eq("replacement-digest"),
+                    eq(Timestamp.from(resentAt)), eq(Timestamp.from(replacementExpiry)))).thenReturn(affected);
 
-        assertUnexpectedOtpMutation(() -> adapter.replace(EMAIL, "replacement-digest", resentAt,
-                replacementExpiry, Duration.ofSeconds(60)));
-        verify(jdbc).update(contains("ON CONFLICT (user_id)"), eq(1L), eq("replacement-digest"),
-                eq(Timestamp.from(resentAt)), eq(Timestamp.from(replacementExpiry)));
+            assertUnexpectedOtpMutation(() -> adapter.replace(EMAIL, "replacement-digest", resentAt,
+                    replacementExpiry, Duration.ofSeconds(60)));
+            verify(jdbc).update(contains("ON CONFLICT (user_id)"), eq(1L), eq("replacement-digest"),
+                    eq(Timestamp.from(resentAt)), eq(Timestamp.from(replacementExpiry)));
+        }
     }
 
     private static void assertUnexpectedOtpMutation(Runnable mutation) {
