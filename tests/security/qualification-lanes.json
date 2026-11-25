@@ -98,6 +98,20 @@
         "test_qualification.ReceiptTest.test_rejects_wrong_revision_and_run"
       ],
       "fixture": "synthetic-receipt-policy"
+    },
+    "observation-policy": {
+      "fixture": "synthetic-projection-policy",
+      "filename": "test_observation_policy.py",
+      "cases": [
+        "test_observation_policy.BaselinePolicyTest.test_every_platform_and_configuration_field_must_match",
+        "test_observation_policy.LoggingPolicyTest.test_accepts_each_named_event_and_login_outcome",
+        "test_observation_policy.LoggingPolicyTest.test_delivered_sink_with_no_event_preserves_review",
+        "test_observation_policy.LoggingPolicyTest.test_exact_structured_value_preserves_record_boundaries",
+        "test_observation_policy.LoggingPolicyTest.test_missing_delivery_and_unobserved_boundary_are_distinct",
+        "test_observation_policy.LoggingPolicyTest.test_schema_correlation_and_canaries_are_independent",
+        "test_observation_policy.RuntimePolicyTest.test_effective_runtime_needs_image_and_permissions",
+        "test_observation_policy.RuntimePolicyTest.test_runtime_wrong_image_and_unsafe_permissions_cannot_pass"
+      ]
     }
   },
   "excluded": {

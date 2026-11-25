@@ -6,7 +6,7 @@ on:
       lane:
         description: Scope of the routine qualification
         type: choice
-        options: [all, scope, product-policy, framework-policy, java, evidence-policy]
+        options: [all, scope, product-policy, framework-policy, java, evidence-policy, observation-policy]
         default: all
       product_revision:
         description: Optional exact 40-character product SHA, defaulting to the dispatch SHA
@@ -34,7 +34,7 @@ jobs:
         run: |
           [[ "$PRODUCT" =~ ^[0-9a-f]{40}$ ]]
           if [[ "$LANE" == all ]]; then
-            lanes='["scope","product-policy","framework-policy","java","evidence-policy"]'
+            lanes='["scope","product-policy","framework-policy","java","evidence-policy","observation-policy"]'
           else
             lanes=$(jq -cn --arg lane "$LANE" '[$lane]')
           fi

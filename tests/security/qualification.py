@@ -171,7 +171,7 @@ def execute(lane, spec, product, framework, suite):
                 cleanup = "VERIFIED"
         return process_exit, rows, cleanup, runtime
     root = {"product-policy": product, "framework-policy": framework,
-            "evidence-policy": suite, "logging-policy": suite}[lane]
+            "evidence-policy": suite, "observation-policy": suite}[lane]
     process_exit, rows = python_cases(root / "tests/security", spec["filename"])
     return process_exit, rows, "NOT_APPLICABLE", runtime
 
