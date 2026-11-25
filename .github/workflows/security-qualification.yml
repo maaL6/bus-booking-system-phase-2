@@ -1,0 +1,149 @@
+name: Bus Booking routine qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      lane:
+        description: Scope of the routine qualification
+        type: choice
+        options: [all, scope, product-policy, framework-policy, java, evidence-policy]
+        default: all
+      product_revision:
+        description: Optional exact 40-character product SHA, defaulting to the dispatch SHA
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  FRAMEWORK_REVISION: 55460f7040411004ed1816f3621b6ea8197ddfaa
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  select:
+    runs-on: ubuntu-24.04
+    outputs:
+      lanes: ${{ steps.select.outputs.lanes }}
+      product: ${{ steps.select.outputs.product }}
+    steps:
+      - id: select
+        env:
+          LANE: ${{ inputs.lane }}
+          PRODUCT: ${{ inputs.product_revision || github.sha }}
+        run: |
+          [[ "$PRODUCT" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$LANE" == all ]]; then
+            lanes='["scope","product-policy","framework-policy","java","evidence-policy"]'
+          else
+            lanes=$(jq -cn --arg lane "$LANE" '[$lane]')
+          fi
+          printf 'lanes=%s\nproduct=%s\n' "$lanes" "$PRODUCT" >> "$GITHUB_OUTPUT"
+
+  checks:
+    name: Routine qualification (${{ matrix.lane }})
+    needs: select
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: ${{ fromJSON(needs.select.outputs.lanes) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          path: suite
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.select.outputs.product }}
+          path: product
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: hehuanglu/testing-tool
+          ref: ${{ env.FRAMEWORK_REVISION }}
+          path: framework
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13.2'
+      - if: matrix.lane == 'java'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21.0.13'
+      - name: Run and record the selected lane
+        env:
+          LANE: ${{ matrix.lane }}
+          PRODUCT: ${{ needs.select.outputs.product }}
+        run: |
+          python3 suite/tests/security/qualification.py run --lane "$LANE" \
+            --product product --framework framework --suite suite --product-revision "$PRODUCT" \
+            --out "$RUNNER_TEMP/bus-booking-routine/receipt.json"
+      - name: Publish the lane receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: routine-${{ github.run_attempt }}-${{ matrix.lane }}
+          path: ${{ runner.temp }}/bus-booking-routine/receipt.json
+          if-no-files-found: error
+          retention-days: 7
+
+  evidence:
+    name: Validate published routine evidence
+    needs: [select, checks]
+    if: ${{ always() && needs.select.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          path: suite
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.select.outputs.product }}
+          path: product
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: hehuanglu/testing-tool
+          ref: ${{ env.FRAMEWORK_REVISION }}
+          path: framework
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13.2'
+      - name: Download per-lane artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: routine-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/routine-downloads
+      - name: Validate source binding, observations and cleanup
+        if: always()
+        env:
+          LANE: ${{ inputs.lane }}
+          PRODUCT: ${{ needs.select.outputs.product }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/routine-input"
+          shopt -s nullglob
+          for dir in "$RUNNER_TEMP/routine-downloads"/routine-"$GITHUB_RUN_ATTEMPT"-*; do
+            name=${dir##*/}
+            mv "$dir" "$RUNNER_TEMP/routine-input/${name#routine-$GITHUB_RUN_ATTEMPT-}"
+          done
+          selection=()
+          if [[ "$LANE" != all ]]; then selection+=(--lane "$LANE"); fi
+          python3 suite/tests/security/qualification.py verify "${selection[@]}" \
+            --product product --framework framework --suite suite --product-revision "$PRODUCT" \
+            --input "$RUNNER_TEMP/routine-input" --out "$RUNNER_TEMP/routine-summary/summary.json"
+      - name: Publish validation summary
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: validation-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/routine-summary/summary.json
+          if-no-files-found: error
+          retention-days: 7

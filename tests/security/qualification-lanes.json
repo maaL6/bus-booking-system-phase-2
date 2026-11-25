@@ -1,0 +1,115 @@
+{
+  "lanes": {
+    "scope": {
+      "fixture": "none",
+      "cases": [
+        "scope-manifest-and-openapi"
+      ]
+    },
+    "product-policy": {
+      "filename": "test_report.py",
+      "cases": [
+        "test_report.ReportTest.test_archive_multiplicity_and_report_redaction",
+        "test_report.ReportTest.test_claimed_pass_needs_required_assertion_and_exact_pair",
+        "test_report.ReportTest.test_complete_evidence_passes",
+        "test_report.ReportTest.test_exact_401_does_not_satisfy_403",
+        "test_report.ReportTest.test_log_delivery_and_event_witnesses_are_distinct",
+        "test_report.ReportTest.test_missing_exchange_is_not_a_failed_security_assertion",
+        "test_report.ReportTest.test_persisted_summary_must_agree_with_claimed_pass",
+        "test_report.ReportTest.test_quality_gate_detects_missing_no_store_over_loopback",
+        "test_report.ReportTest.test_state_case_needs_distinct_postgresql_phases",
+        "test_report.ReportTest.test_valid_status_with_wrong_content_fails",
+        "test_report.ResponseObligationTest.test_error_distinguishes_shape_and_disclosure",
+        "test_report.ResponseObligationTest.test_history_requires_entire_fixture_membership_and_totals",
+        "test_report.ResponseObligationTest.test_required_predicate_is_neither_optional_nor_replaced_by_shape",
+        "test_report.SecurityAcceptanceTest.test_all_explicit_requirements_can_pass",
+        "test_report.SecurityAcceptanceTest.test_assertion_failure_remains_visible_if_execution_is_incomplete",
+        "test_report.SecurityAcceptanceTest.test_baseline_and_alert_review_block_acceptance",
+        "test_report.SecurityAcceptanceTest.test_passive_success_does_not_satisfy_authenticated_active_evidence",
+        "test_report.SecurityAcceptanceTest.test_quick_and_contract_drift_block_acceptance",
+        "test_report.SecurityAcceptanceTest.test_review_and_missing_are_preserved"
+      ],
+      "fixture": "synthetic-loopback-policy"
+    },
+    "framework-policy": {
+      "filename": "test_security_framework.py",
+      "cases": [
+        "test_security_framework.EngineContractTest.test_restriction_precedes_product_startup",
+        "test_security_framework.EngineContractTest.test_teardown_on_adapter_or_engine_failure",
+        "test_security_framework.FrameworkTest.test_docker_connection_error_with_exit_one_is_an_infrastructure_failure",
+        "test_security_framework.FrameworkTest.test_engine_success_requires_terminal_job_receipts",
+        "test_security_framework.FrameworkTest.test_fixture_failure_after_assertions_cannot_pass",
+        "test_security_framework.FrameworkTest.test_missing_case_or_observation_cannot_pass",
+        "test_security_framework.FrameworkTest.test_missing_container_evidence_and_infrastructure_error",
+        "test_security_framework.FrameworkTest.test_receipt_preserves_execution_error_classes",
+        "test_security_framework.FrameworkTest.test_receipt_separates_assertion_failure_from_execution_and_acceptance",
+        "test_security_framework.FrameworkTest.test_unknown_verdict_and_bad_identity_cannot_pass",
+        "test_security_framework.FrameworkTest.test_unqualified_cases_never_dispatch",
+        "test_security_framework.FrameworkTest.test_unqualified_jobs_and_destinations_are_refused",
+        "test_security_framework.FrameworkTest.test_valid_child_is_bound_to_its_inputs_and_process",
+        "test_security_framework.FrameworkTest.test_wrong_identity_takes_precedence_over_a_missing_actor",
+        "test_security_framework.LiveHttpReceiptTest.test_client_mount_grants_write_to_only_the_receipt",
+        "test_security_framework.LiveHttpReceiptTest.test_empty_writable_receipt_cannot_pass",
+        "test_security_framework.NativeJwtTest.test_admission_is_limited_to_the_rendered_loopback_plan",
+        "test_security_framework.NativeJwtTest.test_missing_or_conflicting_native_evidence_cannot_pass",
+        "test_security_framework.NativeJwtTest.test_native_jwt_requires_product_fixture_entry_point"
+      ],
+      "fixture": "synthetic-framework-contracts"
+    },
+    "java": {
+      "fixture": "in-process-java-unit",
+      "cases": [
+        "com.example.busbooking.data.adapter.MutationRowCountTest#bookingStatusRequiresExactlyOneAffectedRow",
+        "com.example.busbooking.data.adapter.MutationRowCountTest#pendingAccountCannotSucceedWhenChallengeWasNotInserted",
+        "com.example.busbooking.data.adapter.MutationRowCountTest#resendCannotReportReplacementWhenNoChallengeWasWritten",
+        "com.example.busbooking.data.adapter.MutationRowCountTest#roleUpdateCannotReturnAnUnchangedAccountAsSuccess",
+        "com.example.busbooking.data.adapter.MutationRowCountTest#verificationCannotConsumeChallengeWhenAccountWasNotUpdated",
+        "com.example.busbooking.data.adapter.MutationRowCountTest#verificationCannotSucceedWhenChallengeWasNotConsumed",
+        "com.example.busbooking.data.adapter.MutationRowCountTest#wrongCodeCannotSilentlyLoseItsAttemptCount",
+        "com.example.busbooking.exception.SecurityDispatchTest#absentOrInvalidOriginalStatusUsesGenericInternalError",
+        "com.example.busbooking.exception.SecurityDispatchTest#eachAuthPathHasItsConfiguredQuotaAndTheDefaultIsZero",
+        "com.example.busbooking.exception.SecurityDispatchTest#errorDispatchPreservesEachStatusAndDropsSensitiveRequestAttributes",
+        "com.example.busbooking.security.BCryptPasswordHasherTest#acceptsExactly72Utf8BytesAndRejectsMoreWithoutTruncation",
+        "com.example.busbooking.security.BCryptPasswordHasherTest#hashesWithRandomSaltAndVerifiesCorrectPassword",
+        "com.example.busbooking.security.BCryptPasswordHasherTest#preservesWhitespaceAndCaseInPasswords",
+        "com.example.busbooking.security.BCryptPasswordHasherTest#rejectsMissingPasswordsAndMalformedHashes",
+        "com.example.busbooking.security.JwtPropertiesTest#bindsAndCreatesServiceWithAValidSeparateKey",
+        "com.example.busbooking.security.JwtPropertiesTest#missingMalformedAndShortSecretsFailWithoutDisclosingTheirValues",
+        "com.example.busbooking.security.JwtPropertiesTest#rejectsBlankOrPaddedIssuer",
+        "com.example.busbooking.security.JwtPropertiesTest#rejectsZeroNegativeOrFractionalSecondTtl",
+        "com.example.busbooking.security.JwtPropertiesTest#validDefaultsPreserveTheConfiguredDayLongTtl",
+        "com.example.busbooking.security.ratelimit.AuthRequestRateLimiterTest#capacityIsBoundedAndFailsClosedUntilCleanup",
+        "com.example.busbooking.security.ratelimit.AuthRequestRateLimiterTest#concurrentRequestsNeverExceedTheQuota",
+        "com.example.busbooking.security.ratelimit.AuthRequestRateLimiterTest#enforcesQuotaPerIpAndEndpointAndResetsAtWindowBoundary",
+        "com.example.busbooking.security.ratelimit.AuthRequestRateLimiterTest#rejectsInvalidConfigurationInsteadOfDisablingProtection"
+      ]
+    },
+    "evidence-policy": {
+      "filename": "test_qualification.py",
+      "cases": [
+        "test_qualification.ReceiptTest.test_cleanup_failure_invalidates_success",
+        "test_qualification.ReceiptTest.test_keeps_execution_and_release_acceptance_separate",
+        "test_qualification.ReceiptTest.test_preserves_blocked_capability",
+        "test_qualification.ReceiptTest.test_preserves_failed_assertion",
+        "test_qualification.ReceiptTest.test_rejects_duplicate_case",
+        "test_qualification.ReceiptTest.test_rejects_inconsistent_process_exit",
+        "test_qualification.ReceiptTest.test_rejects_missing_case_or_observation",
+        "test_qualification.ReceiptTest.test_rejects_missing_or_malformed_receipt",
+        "test_qualification.ReceiptTest.test_rejects_wrong_revision_and_run"
+      ],
+      "fixture": "synthetic-receipt-policy"
+    }
+  },
+  "excluded": {
+    "product-native-full": "BLOCKED_BUNDLED_SCOPE",
+    "product-native-long": "BLOCKED_BUNDLED_SCOPE",
+    "paired-authorization": "BLOCKED_BUNDLED_SCOPE",
+    "active-dast": "BLOCKED_CAPABILITY",
+    "packaged-application": "UNQUALIFIED_HOSTED_FIXTURE",
+    "anonymous-native-passive": "UNQUALIFIED_HOSTED_FIXTURE",
+    "authenticated-native-passive": "UNQUALIFIED_HOSTED_FIXTURE",
+    "offline-har-passive": "UNQUALIFIED_HOSTED_FIXTURE",
+    "postgresql-integration": "UNQUALIFIED_HOSTED_FIXTURE",
+    "browser-e2e": "MISSING_PINNED_FRONTEND"
+  }
+}
