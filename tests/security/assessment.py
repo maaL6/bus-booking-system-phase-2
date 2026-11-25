@@ -59,6 +59,7 @@ def validate_manifest(root, manifest, scope, scope_file):
     maven_sources = {path.stem: path for path in (root / "src/test/java").rglob("*.java")}
     groups = manifest["case_groups"]
     required = set(manifest["quick"]["required"]) | set(manifest["long_required"]) | set(manifest["ownership"])
+    required.update(manifest.get("full_required", []))
     required.update(case for item in manifest["http_sessions"].values() for case in item)
     for criterion in criteria.values():
         required.update(criterion["http"] + criterion["long"])
@@ -74,6 +75,15 @@ def validate_manifest(root, manifest, scope, scope_file):
                 raise SystemExit(f"Unknown source reference: {pattern}")
     if required - groups.keys():
         raise SystemExit("Unknown HTTP case references: " + ", ".join(sorted(required - groups.keys())))
+    response_rules = manifest.get("required_response_assertions", {})
+    known_assertions = {"no_store", "safe_response", "no_fixture_disclosure",
+                        "error_contract", "response_fields", "case_invariant"}
+    if any(case not in groups or not names or set(names) - known_assertions
+           or len(names) != len(set(names)) for case, names in response_rules.items()):
+        raise SystemExit("Invalid required HTTP response assertion references.")
+    if any(case not in required or not phases or len(phases) != len(set(phases))
+           for case, phases in manifest.get("required_state_phases", {}).items()):
+        raise SystemExit("Invalid required PostgreSQL state phases.")
     if set(manifest["quick"]["maven_classes"]) - maven_sources.keys():
         raise SystemExit("Unknown quick-mode Maven class.")
 
@@ -260,19 +270,19 @@ def check_baseline(report, path):
 
 
 def compare_situations(report, manifest):
-    def key(op, persona, status):
-        return op, persona, status // 100
+    def declared(key):
+        return {(op, persona, status) for op, spec in manifest["operations"].items()
+                for persona, statuses in spec.get(key, {}).items() for status in statuses}
 
-    expected = {key(op, persona, status) for op, spec in manifest["operations"].items()
-                for persona, statuses in spec["situations"].items() for status in statuses}
+    expected = declared("situations")
     if report["mode"] == "long":
-        expected.update(key(op, persona, status) for op, spec in manifest["operations"].items()
-                        for persona, statuses in spec.get("long_situations", {}).items() for status in statuses)
-    observed = {key(row["operation"], row["persona"], row["actual_http"]) for row in report["http"]
-                if row.get("operation") and "actual_http" in row and row["status"] == "PASS"}
+        expected.update(declared("long_situations"))
+    observed = {(row["operation"], row["persona"], row["actual_http"]) for row in report["http"]
+                if row.get("operation") and "actual_http" in row and row["status"] == "PASS"
+                and report["http_case_status"].get(row["id"]) == "PASS"}
     return {"declared": len(expected), "observed": len(observed & expected),
-            "missing": [{"operation": op, "persona": persona, "status_group": category}
-                        for op, persona, category in sorted(expected - observed)]}
+            "missing": [{"operation": op, "persona": persona, "expected_http": status}
+                        for op, persona, status in sorted(expected - observed)]}
 
 
 def security_acceptance(report, required_criteria):
@@ -327,8 +337,37 @@ def assess(report, manifest, baseline_path=None):
     def verdict(statuses):
         return next((status for status in priority if status in statuses), "MISSING")
 
-    http = {case: verdict({row["status"] for row in rows}) for case, rows in rows_by_case.items()}
+    response_rules = manifest.get("required_response_assertions", {})
+    state_phases = manifest.get("required_state_phases", {})
+
+    def row_status(case, row):
+        if row["status"] != "PASS":
+            return row["status"]
+        if case in state_phases and row.get("state_matches") is not True:
+            return "MISSING"
+        if case not in response_rules:
+            return "PASS"
+        assertions = row.get("assertion", {})
+        if not isinstance(assertions, dict) or any(
+            assertions.get(name) is not True for name in response_rules[case]
+        ):
+            return "MISSING"
+        if type(row.get("expected_http")) is not int or row.get("actual_http") != row["expected_http"]:
+            return "MISSING"
+        return "PASS"
+
+    def case_status(case, rows):
+        statuses = {row_status(case, row) for row in rows}
+        if case in state_phases:
+            phases = Counter(row.get("phase") for row in rows if row.get("source") == "postgresql")
+            if phases != Counter(state_phases[case]) or sum(phases.values()) != len(rows):
+                statuses.add("MISSING")
+        return verdict(statuses)
+
+    http = {case: case_status(case, rows) for case, rows in rows_by_case.items()}
     required = {case for criterion in manifest["criteria"].values() for case in criterion.get("http", [])}
+    if mode in {"full", "long"}:
+        required.update(manifest.get("full_required", []))
     if mode == "long":
         required.update(manifest["long_required"])
     if quick:
@@ -358,7 +397,7 @@ def assess(report, manifest, baseline_path=None):
     zap_operations = set(report.get("zap", {}).get("operations", []))
     api_operations = set(report["scope"]["operations"])
     direct_operations = {row.get("operation") for row in report["http"]
-                         if row["status"] == "PASS" and "actual_http" in row}
+                         if http.get(row["id"]) == "PASS" and "actual_http" in row}
 
     def coverage(observed):
         missing = sorted(api_operations - observed)
@@ -368,7 +407,7 @@ def assess(report, manifest, baseline_path=None):
     criteria_status = Counter(row["status"] for row in report["criteria"].values())
     ownership = manifest.get("ownership", {})
     ownership_passed = {row["id"] for row in report["http"]
-                        if row["status"] == "PASS" and row.get("ownership") == ownership.get(row["id"])}
+                        if http.get(row["id"]) == "PASS" and row.get("ownership") == ownership.get(row["id"])}
     report["coverage"] = {
         "criteria": {"observed": len(manifest["criteria"]) - criteria_status["MISSING"],
                      "declared": len(manifest["criteria"]), "statuses": dict(criteria_status)},

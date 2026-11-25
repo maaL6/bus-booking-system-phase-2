@@ -33,7 +33,9 @@
         "role-old-token-current-user",
         "session-other",
         "session-admin",
-        "session-root"
+        "session-root",
+        "login-other",
+        "login-admin"
       ],
       "maven": [
         "AuthHttpIntegrationTest#actualChainEnforcesRolesAndPublicRulesByMethod",
@@ -69,7 +71,10 @@
         "booking-restored",
         "booking-create-other-owned",
         "booking-history-owner-isolated",
-        "booking-cancel-other-owned"
+        "booking-cancel-other-owned",
+        "booking-committed-boundary",
+        "booking-create-for-admin",
+        "booking-create-for-root"
       ],
       "maven": [
         "TripBookingIntegrationTest#bookingLifecyclePersistsValuesProtectsOwnershipAndRestoresSeats",
@@ -94,7 +99,9 @@
       "http": [
         "register-owner",
         "role-unchanged",
-        "unlisted-method-denied"
+        "unlisted-method-denied",
+        "register-other",
+        "register-admin"
       ],
       "maven": [
         "AuthHttpIntegrationTest#rejectsInvalidFieldsUnicodeByteOverflowAndUnsupportedPrivilegeFields"
@@ -347,7 +354,8 @@
         "booking-create-admin",
         "booking-insufficient-seats",
         "booking-create",
-        "booking-cancelled-trip"
+        "booking-cancelled-trip",
+        "booking-committed-boundary"
       ],
       "maven": [
         "TripBookingIntegrationTest#bookingRejectsMissingInvalidAuthValidationAndInsufficientSeats",
@@ -533,7 +541,8 @@
         "profile-extra-field",
         "profile-denied-state",
         "profile-write-state",
-        "role-enum-state"
+        "role-enum-state",
+        "profile-committed-boundary"
       ],
       "maven": [
         "ProfileAndRolesIntegrationTest#rejectsMissingInvalidAndPrivilegedFieldsWithoutChangingProfile",
@@ -1514,6 +1523,7 @@
     "booking-cancel-repeat": "booking",
     "booking-cancel-root": "booking",
     "booking-cancelled-trip": "finish",
+    "booking-committed-boundary": "booking",
     "booking-create": "booking",
     "booking-create-admin": "booking",
     "booking-create-for-admin": "booking",
@@ -1583,6 +1593,7 @@
     "otp-resend-previous-mail": "otp",
     "otp-single-use": "auth",
     "profile-anonymous": "profile",
+    "profile-committed-boundary": "profile",
     "profile-denied-state": "profile",
     "profile-extra-field": "profile",
     "profile-read": "profile",
@@ -1711,5 +1722,288 @@
     "booking-cancel-other-owned": "owner",
     "booking-cancel-admin": "admin_cross_owner",
     "booking-cancel-root": "super_admin_cross_owner"
-  }
+  },
+  "required_response_assertions": {
+    "auth-anonymous": [
+      "error_contract",
+      "no_fixture_disclosure"
+    ],
+    "auth-identity": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "auth-invalid-token": [
+      "error_contract",
+      "no_fixture_disclosure"
+    ],
+    "auth-resend-generic": [
+      "case_invariant",
+      "no_store",
+      "no_fixture_disclosure"
+    ],
+    "booking-anonymous": [
+      "error_contract",
+      "no_fixture_disclosure"
+    ],
+    "booking-cancel-other": [
+      "error_contract",
+      "no_fixture_disclosure"
+    ],
+    "booking-cancel-repeat": [
+      "error_contract",
+      "no_fixture_disclosure"
+    ],
+    "booking-cancelled-trip": [
+      "error_contract",
+      "no_fixture_disclosure"
+    ],
+    "booking-create": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "booking-create-for-admin": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "booking-create-for-root": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "booking-create-other-owned": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "booking-history-other": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "booking-history-owner": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "booking-history-owner-isolated": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "booking-insufficient-seats": [
+      "error_contract",
+      "no_fixture_disclosure"
+    ],
+    "booking-read-admin": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "booking-read-other": [
+      "error_contract",
+      "no_fixture_disclosure"
+    ],
+    "booking-read-owner": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "booking-read-root": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "login-admin": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "login-after-window": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "login-fresh-after-expiry": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "login-limit": [
+      "case_invariant",
+      "error_contract",
+      "no_fixture_disclosure"
+    ],
+    "login-other": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "login-owner": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "login-pending": [
+      "error_contract",
+      "no_fixture_disclosure"
+    ],
+    "login-root": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "profile-denied-state": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant"
+    ],
+    "profile-extra-field": [
+      "error_contract",
+      "no_fixture_disclosure"
+    ],
+    "profile-read": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "profile-write": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "profile-write-state": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "register-admin": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "register-other": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "register-owner": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "register-pending": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "role-admin": [
+      "error_contract",
+      "no_fixture_disclosure"
+    ],
+    "role-demote": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant"
+    ],
+    "role-enum-state": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant"
+    ],
+    "role-old-token-current-user": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "role-promote": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant"
+    ],
+    "role-public": [
+      "error_contract",
+      "no_fixture_disclosure"
+    ],
+    "role-rejected-state": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant"
+    ],
+    "role-revoked-old-token": [
+      "error_contract",
+      "no_fixture_disclosure"
+    ],
+    "role-user": [
+      "error_contract",
+      "no_fixture_disclosure"
+    ],
+    "session-admin": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "session-other": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "session-root": [
+      "response_fields",
+      "no_fixture_disclosure",
+      "case_invariant",
+      "no_store"
+    ],
+    "unlisted-method-denied": [
+      "error_contract",
+      "no_fixture_disclosure"
+    ]
+  },
+  "required_state_phases": {
+    "booking-committed-boundary": [
+      "creation_rejected",
+      "owner_created",
+      "cancellation_rejected",
+      "other_created",
+      "other_cancelled",
+      "owner_cancelled",
+      "repeat_cancellation_rejected"
+    ],
+    "profile-committed-boundary": [
+      "rejected",
+      "accepted"
+    ]
+  },
+  "full_required": [
+    "auth-resend-generic"
+  ]
 }

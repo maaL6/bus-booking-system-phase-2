@@ -394,7 +394,8 @@ def run(report, temp, fixture, manifest):
         if openapi:
             scope = set(report["scope"]["operations"])
             journeys = Journeys(port, mail_api, scope, fixture.passwords, fixture.sql,
-                                progress=emit, ownership=manifest["ownership"])
+                                progress=emit, ownership=manifest["ownership"],
+                                required_response=manifest.get("required_response_assertions"))
             report["http"] = journeys.results
 
             def traffic_run():

@@ -6,6 +6,7 @@ import base64
 import json
 import re
 import time
+from urllib.parse import urlsplit
 
 from traffic import exchange, template, with_query
 
@@ -24,6 +25,80 @@ SAFE_ERRORS = {
     409: {"INSUFFICIENT_SEATS", "TRIP_CONFLICT"}, 429: {"RATE_LIMITED"},
     500: {"INTERNAL_ERROR"},
 }
+
+
+USER_FIELDS = {"id", "fullName", "email", "phone", "role", "emailVerified"}
+LOGIN_FIELDS = {"token", "tokenType", "expiresIn", "user"}
+BOOKING_FIELDS = {
+    "id", "bookingCode", "tripId", "passengerName", "passengerPhone", "quantity",
+    "unitPrice", "totalAmount", "status", "bookedAt",
+}
+HISTORY_FIELDS = BOOKING_FIELDS - {"unitPrice"}
+PAGE_FIELDS = {"content", "page", "size", "totalElements", "totalPages", "hasNext"}
+ERROR_FIELDS = {"timestamp", "status", "error", "message", "path"}
+INTERNAL_DETAIL = re.compile(
+    r"\b(?:SQLSTATE|Caused by:|Traceback|jdbc:|spring\.datasource\.|"
+    r"(?:java|org\.springframework|org\.postgresql|org\.hibernate)\.[\w.$]+)"
+    r"|(?:^|\n)\s*at [\w.$]+\([^)]*\.java:\d+\)", re.IGNORECASE,
+)
+
+
+def response_shape(operation, status, data):
+    if status not in (200, 201):
+        return None
+    if operation == "POST /api/auth/login":
+        return isinstance(data, dict) and data.keys() == LOGIN_FIELDS and (
+            isinstance(data["user"], dict) and data["user"].keys() == USER_FIELDS
+        )
+    if operation in {
+        "POST /api/auth/register", "GET /api/auth/me", "GET /api/users/me",
+        "PUT /api/users/me", "PUT /api/admin/users/{userId}/role",
+    }:
+        return isinstance(data, dict) and data.keys() == USER_FIELDS
+    if operation in {
+        "POST /api/bookings", "GET /api/bookings/{bookingId}", "DELETE /api/bookings/{bookingId}",
+    }:
+        return isinstance(data, dict) and data.keys() == BOOKING_FIELDS
+    if operation == "GET /api/users/me/bookings":
+        return isinstance(data, dict) and data.keys() == PAGE_FIELDS and isinstance(data["content"], list) and all(
+            isinstance(row, dict) and row.keys() == HISTORY_FIELDS for row in data["content"]
+        )
+    return None
+
+
+def string_values(data):
+    if isinstance(data, str):
+        yield data
+    elif isinstance(data, (dict, list)):
+        for value in (data.values() if isinstance(data, dict) else data):
+            yield from string_values(value)
+
+
+def error_contract(data, status, path, content_type):
+    if not isinstance(data, dict) or data.keys() - {"details"} != ERROR_FIELDS:
+        return False
+    details = data.get("details", {})
+    if not isinstance(details, dict) or any(not isinstance(value, str) for value in details.values()):
+        return False
+    if details and data["error"] != "VALIDATION_ERROR":
+        return False
+    return (
+        type(data["status"]) is int and data["status"] == status
+        and isinstance(data["error"], str) and data["error"] in SAFE_ERRORS[status]
+        and isinstance(data["timestamp"], str) and bool(data["timestamp"])
+        and data["path"] == urlsplit(path).path
+        and isinstance(data["message"], str) and bool(data["message"].strip())
+        and (status != 500 or data["message"] == "An internal error occurred")
+        and content_type.split(";", 1)[0].strip().lower() == "application/json"
+    )
+
+
+def one_booking_history(data, booking_id, trip_id, quantity, total):
+    return fields(data, page=0, totalElements=1, totalPages=1, hasNext=False) and (
+        isinstance(data.get("content"), list) and len(data["content"]) == 1
+        and fields(data["content"][0], id=booking_id, tripId=trip_id, quantity=quantity,
+                   totalAmount=total, status="CONFIRMED")
+    )
 
 
 class FixtureError(Exception):
@@ -55,10 +130,11 @@ def excludes_secrets(data, allow_token=False):
 
 
 class Journeys:
-    def __init__(self, port, mail_port, scope, passwords, sql, progress=print, ownership=None):
+    def __init__(self, port, mail_port, scope, passwords, sql, progress=print, ownership=None, required_response=None):
         self.emit = progress
         self.last_progress = None
         self.ownership = ownership or {}
+        self.required_response = required_response or {}
         self.started = time.monotonic()
         self.port = port
         self.mail_port = mail_port
@@ -66,6 +142,8 @@ class Journeys:
         self.passwords = passwords
         self.sql = sql
         self.tokens = {}
+        self.issued_tokens = set()
+        self.otp_values = set()
         self.login_times = []
         self.entries = []
         self.results = []
@@ -76,9 +154,9 @@ class Journeys:
         self.last_progress = line
         self.emit(line)
 
-    def check(self, case, passed, **details):
+    def check(self, case, passed, *, missing=False, **details):
         with self.lock:
-            status = "PASS" if passed else "FAIL"
+            status = "MISSING" if missing else "PASS" if passed else "FAIL"
             self.results.append({"id": case, "status": status, "source": "http",
                                  "sequence": len(self.results) + 1,
                                  "elapsed_seconds": round(time.monotonic() - self.started, 3), **details})
@@ -95,20 +173,45 @@ class Journeys:
         directives = {item.strip().lower() for item in response.headers.get("cache-control", "").split(",")}
         header_ok = not sensitive or "no-store" in directives
         data = response.data()
-        safe = (int(response.status) == 204 and response.body == "") or (
-            data is not None and excludes_secrets(data, allow_token=path == AUTH + "/login" and status == 200))
-        if isinstance(data, dict) and response.status >= 400:
-            safe = safe and not any(marker in response.body for marker in self.passwords.values())
-        error_ok = status not in SAFE_ERRORS or (
-            isinstance(data, dict) and data.get("status") == status and data.get("error") in SAFE_ERRORS[status]
-            and isinstance(data.get("message"), str) and response.headers.get("content-type", "").startswith("application/json"))
-        body_ok = verify is None or bool(verify(data, response))
-        self.check(case, response.status == status and header_ok and safe and error_ok and body_ok,
+        login_success = path == AUTH + "/login" and status == 200 and response.status == 200
+        safe = (response.status == 204 and response.body == "") or (
+            data is not None and excludes_secrets(data, allow_token=login_success))
+        payload = data
+        issued = set(self.issued_tokens)
+        if login_success and isinstance(data, dict):
+            payload = {key: value for key, value in data.items() if key != "token"}
+            if isinstance(data.get("token"), str) and data["token"]:
+                issued.add(data["token"])
+        # Error paths echo the URL by contract. Fixture numeric markers must not match path IDs.
+        # Inspect decoded values so JSON escaping cannot conceal a fixture disclosure.
+        error_text = payload
+        if response.status >= 400 and isinstance(payload, dict):
+            error_text = {key: value for key, value in payload.items() if key not in {"path", "timestamp"}}
+        secrets = set(self.passwords.values()) | issued
+        values_safe = all(not any(secret and secret in value for secret in secrets)
+                          for value in string_values(payload))
+        fixture_values = self.markers - secrets - self.otp_values
+        otp_pattern = r"(?<![0-9])(?:%s)(?![0-9])" % "|".join(map(re.escape, sorted(self.otp_values)))
+        error_disclosure = response.status >= 400 and any(
+            INTERNAL_DETAIL.search(value) or any(marker in value for marker in fixture_values)
+            or (self.otp_values and re.search(otp_pattern, value))
+            for value in string_values(error_text)
+        )
+        error_ok = status not in SAFE_ERRORS or error_contract(
+            data, status, path, response.headers.get("content-type", "")
+        )
+        shape = response_shape(operation, status, data)
+        required = self.required_response.get(case, [])
+        invariant = bool(verify(data, response)) if verify is not None else None
+        assertions = {"no_store": header_ok if sensitive else None, "safe_response": safe,
+                      "no_fixture_disclosure": values_safe and not error_disclosure,
+                      "error_contract": error_ok if status in SAFE_ERRORS else None,
+                      "response_fields": shape, "case_invariant": invariant}
+        passed = response.status == status and all(value is not False for value in assertions.values())
+        self.check(case, passed, missing=passed and any(assertions[name] is None for name in required),
                    operation=operation, persona=persona, actor=actor or persona,
-                   ownership=self.ownership.get(case),
-                   expected_http=status, actual_http=response.status,
-                   assertion={"no_store": header_ok if sensitive else None,
-                              "safe_response": safe and error_ok, "case_invariant": body_ok})
+                   ownership=self.ownership.get(case), expected_http=status, actual_http=response.status,
+                   assertion=assertions)
         return data, response
 
     def otp(self, email, earlier_id=None):
@@ -140,18 +243,22 @@ class Journeys:
         self.login_times.append(time.monotonic())
         data, response = self.call(case or f"login-{persona}", "POST", AUTH + "/login", expected,
             body={"email": email, "password": password}, sensitive=True, actor=persona,
-            verify=lambda data, _: expected != 200 or (
+            verify=(lambda data, _: (
                 fields(data, tokenType="Bearer", expiresIn=TTL) and isinstance(data.get("token"), str)
+                and bool(data["token"].strip())
                 and fields(data.get("user"), email=email, role=expected_role, emailVerified=True)))
+            if expected == 200 else None)
         if expected == 200:
             if response.status != 200 or not isinstance(data, dict) or not isinstance(data.get("token"), str):
                 raise FixtureError("login fixture")
             self.tokens[persona] = data["token"]
             self.markers.add(data["token"])
+            self.issued_tokens.add(data["token"])
         return response
 
     def verify_otp(self, case, email, code, status=204):
         self.markers.add(code)
+        self.otp_values.add(code)
         return self.call(case, "POST", AUTH + "/verify-email", status,
                          body={"email": email, "code": code}, sensitive=True)
 
@@ -221,7 +328,8 @@ class Journeys:
         # Auth credentials are carried in JSON and Bearer headers by the positive controls.
         self.call("auth-resend-generic", "POST", AUTH + "/resend-verification", 202,
                   body={"email": "absent@security.example.com"}, sensitive=True,
-                  verify=lambda data, _: isinstance(data, dict) and set(data) == {"message"})
+                  verify=lambda data, _: data == {
+                      "message": "If the account is eligible, a verification email has been sent"})
 
         before = self.mail_total()
         bad_email = "invalid\r\nSECURITY_SUITE_CRLF_LINE@security.example.com"
@@ -251,6 +359,12 @@ class Journeys:
             raise FixtureError("Mailpit count")
         return response.data()["total"]
 
+    def profile_record(self, user_id):
+        return json.loads(self.sql(
+            "SELECT json_build_array(u.id, u.full_name, u.email, u.phone, r.name, u.email_verified, u.status) "
+            "FROM users u JOIN roles r ON r.id = u.role_id "
+            f"WHERE u.id = {user_id}"))
+
     def profile(self):
         email, owner_id = self.owner
         update = {"fullName": "Updated Fixture", "phone": "0912345678"}
@@ -259,13 +373,26 @@ class Journeys:
         self.call("profile-write-anonymous", "PUT", PROFILE, 401, body=update)
         self.call("profile-read", "GET", PROFILE, 200, persona="owner", sensitive=True,
                   verify=lambda data, _: fields(data, id=owner_id, email=email, fullName="Fixture owner"))
+        owner_before = self.profile_record(owner_id)
+        other_before = self.profile_record(self.other_id)
         self.call("profile-extra-field", "PUT", PROFILE, 400, persona="owner", body={**update, "role": "ADMIN"})
         self.call("profile-denied-state", "GET", PROFILE, 200, persona="owner",
                   verify=lambda data, _: fields(data, id=owner_id, fullName="Fixture owner", role="USER"))
+        rejected_owner = self.profile_record(owner_id) == owner_before
+        rejected_other = self.profile_record(self.other_id) == other_before
+        self.check("profile-committed-boundary", rejected_owner and rejected_other,
+                   source="postgresql", phase="rejected", state_matches=rejected_owner and rejected_other,
+                   owner_record_matches=rejected_owner, other_record_matches=rejected_other)
         self.call("profile-write", "PUT", PROFILE, 200, persona="owner", body=update, sensitive=True,
                   verify=lambda data, _: fields(data, id=owner_id, email=email, role="USER", **update))
         self.call("profile-write-state", "GET", AUTH + "/me", 200, persona="owner", sensitive=True,
                   verify=lambda data, _: fields(data, id=owner_id, **update))
+        expected_owner = [owner_id, update["fullName"], email, update["phone"], "USER", True, "ACTIVE"]
+        accepted_owner = self.profile_record(owner_id) == expected_owner
+        accepted_other = self.profile_record(self.other_id) == other_before
+        self.check("profile-committed-boundary", accepted_owner and accepted_other,
+                   source="postgresql", phase="accepted", state_matches=accepted_owner and accepted_other,
+                   owner_record_matches=accepted_owner, other_record_matches=accepted_other)
         self.call("unlisted-method-denied", "DELETE", PROFILE, 403, persona="owner")
 
     def catalog(self):
@@ -322,6 +449,19 @@ class Journeys:
         self.call("trip-public-detail", "GET", self.trip, 200, verify=lambda data, _: fields(data, id=self.trip_id))
         self.call("trip-not-found", "GET", "/api/trips/999999", 404)
 
+    def booking_state(self, phase, expected_seats, expected_rows):
+        seats, rows = json.loads(self.sql(
+            "SELECT json_build_array(available_seats, "
+            "coalesce((SELECT json_agg(json_build_array(id, user_id, quantity, unit_price, total_amount, status) "
+            "ORDER BY id) FROM bookings WHERE trip_id = trips.id), '[]'::json)) "
+            f"FROM trips WHERE id = {self.trip_id}"))
+        expected_rows = sorted(expected_rows)
+        rows_match = rows == expected_rows
+        self.check("booking-committed-boundary", seats == expected_seats and rows_match,
+                   source="postgresql", phase=phase, state_matches=seats == expected_seats and rows_match,
+                   expected_seats=expected_seats, actual_seats=seats,
+                   expected_bookings=len(expected_rows), actual_bookings=len(rows), booking_rows_match=rows_match)
+
     def booking(self):
         booking_body = {"tripId": self.trip_id, "passengerName": "Fixture Passenger", "passengerPhone": PHONE, "quantity": 2}
         self.markers.add(booking_body["passengerName"])
@@ -330,41 +470,58 @@ class Journeys:
             self.call(f"booking-create-{name}", "POST", BOOKINGS, 403, persona=name, body=booking_body)
             self.call(f"booking-history-{name}", "GET", PROFILE + "/bookings", 403, persona=name)
         self.call("booking-insufficient-seats", "POST", BOOKINGS, 409, persona="owner", body={**booking_body, "quantity": 4})
+        self.booking_state("creation_rejected", 3, [])
         data, _ = self.call("booking-create", "POST", BOOKINGS, 201, persona="owner", sensitive=True, body=booking_body,
                             verify=lambda data, _: fields(data, tripId=self.trip_id, quantity=2,
                                                           status="CONFIRMED", unitPrice=125, totalAmount=250))
         bid = self.identifier(data)
+        owner_row = [bid, self.owner[1], 2, 125, 250, "CONFIRMED"]
+        self.booking_state("owner_created", 1, [owner_row])
         booking = f"{BOOKINGS}/{bid}"
         self.call("booking-read-anonymous", "GET", booking, 401)
         self.call("booking-cancel-anonymous", "DELETE", booking, 401)
         self.call("booking-read-other", "GET", booking, 403, persona="other")
         self.call("booking-cancel-other", "DELETE", booking, 403, persona="other")
+        self.booking_state("cancellation_rejected", 1, [owner_row])
         for name in ["owner", "admin", "root"]:
             self.call(f"booking-read-{name}", "GET", booking, 200, persona=name, sensitive=True,
-                      verify=lambda data, _: fields(data, id=bid, status="CONFIRMED"))
+                      verify=lambda data, _: fields(data, id=bid, tripId=self.trip_id, status="CONFIRMED",
+                                                    quantity=2, unitPrice=125, totalAmount=250,
+                                                    passengerName=booking_body["passengerName"], passengerPhone=PHONE))
         self.call("booking-history-anonymous", "GET", PROFILE + "/bookings", 401)
         self.call("booking-history-owner", "GET", PROFILE + "/bookings", 200, persona="owner", sensitive=True,
-                  verify=lambda data, _: page_contains(data, bid))
+                  verify=lambda data, _: one_booking_history(data, bid, self.trip_id, 2, 250))
         other_data, _ = self.call("booking-create-other-owned", "POST", BOOKINGS, 201, persona="other",
                                   body={**booking_body, "quantity": 1}, sensitive=True,
-                                  verify=lambda data, _: fields(data, tripId=self.trip_id, status="CONFIRMED", quantity=1))
+                                  verify=lambda data, _: fields(data, tripId=self.trip_id, status="CONFIRMED",
+                                                                quantity=1, unitPrice=125, totalAmount=125))
         other_id = self.identifier(other_data)
+        other_row = [other_id, self.other_id, 1, 125, 125, "CONFIRMED"]
+        self.booking_state("other_created", 0, [owner_row, other_row])
         other_booking = f"{BOOKINGS}/{other_id}"
         self.call("booking-history-other", "GET", PROFILE + "/bookings", 200, persona="other", sensitive=True,
-                  verify=lambda data, _: page_contains(data, other_id) and not page_contains(data, bid))
+                  verify=lambda data, _: one_booking_history(data, other_id, self.trip_id, 1, 125))
         self.call("booking-history-owner-isolated", "GET", PROFILE + "/bookings", 200, persona="owner", sensitive=True,
-                  verify=lambda data, _: page_contains(data, bid) and not page_contains(data, other_id))
+                  verify=lambda data, _: one_booking_history(data, bid, self.trip_id, 2, 250))
         self.call("booking-cancel-other-owned", "DELETE", other_booking, 200, persona="other", sensitive=True,
                   verify=lambda data, _: fields(data, id=other_id, status="CANCELLED"))
+        other_row[-1] = "CANCELLED"
+        self.booking_state("other_cancelled", 1, [owner_row, other_row])
         self.admin_call("admin-booking-list", "GET", ADMIN_BOOKINGS, 200,
                         verify=lambda data, _: page_contains(data, bid), sensitive=True)
         self.call("trip-cancel-conflict", "DELETE", f"{ADMIN_TRIPS}/{self.trip_id}", 409, persona="admin")
         self.call("booking-cancel-owner", "DELETE", booking, 200, persona="owner", sensitive=True,
                   verify=lambda data, _: fields(data, id=bid, status="CANCELLED"))
+        owner_row[-1] = "CANCELLED"
+        self.booking_state("owner_cancelled", 3, [owner_row, other_row])
         self.call("booking-restored", "GET", self.trip, 200, verify=lambda data, _: fields(data, availableSeats=3))
         self.call("booking-cancel-repeat", "DELETE", booking, 400, persona="owner")
+        self.booking_state("repeat_cancellation_rejected", 3, [owner_row, other_row])
         for name in ["admin", "root"]:
-            data, _ = self.call(f"booking-create-for-{name}", "POST", BOOKINGS, 201, persona="owner", body=booking_body, sensitive=True)
+            data, _ = self.call(f"booking-create-for-{name}", "POST", BOOKINGS, 201, persona="owner",
+                                body=booking_body, sensitive=True,
+                                verify=lambda data, _: fields(data, tripId=self.trip_id, status="CONFIRMED",
+                                                              quantity=2, unitPrice=125, totalAmount=250))
             new_id = self.identifier(data)
             self.call(f"booking-cancel-{name}", "DELETE", f"{BOOKINGS}/{new_id}", 200, persona=name, sensitive=True,
                       verify=lambda data, _: fields(data, id=new_id, status="CANCELLED"))

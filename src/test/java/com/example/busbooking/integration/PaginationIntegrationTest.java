@@ -26,6 +26,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -200,19 +201,37 @@ class PaginationIntegrationTest {
         for (int i = 0; i < 3; i++) {
             onTrip.add(book(userId, trip));
         }
-        book(otherUserId, bookableTrips.get(5));
+        book(otherUserId, trip); // Matches trip and status only.
+        book(userId, bookableTrips.get(5)); // Matches user and status only.
+        Long cancelled = book(userId, trip); // Matches user and trip only.
+        mvc.perform(delete("/api/bookings/{id}", cancelled).header("Authorization", bearer(userId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELLED"));
 
         JsonNode first = read(get("/api/admin/bookings").header("Authorization", bearer(adminId))
-                .param("tripId", trip.toString()).param("size", "2"));
+                .param("tripId", trip.toString()).param("userId", userId.toString())
+                .param("status", "CONFIRMED").param("size", "2"));
         JsonNode second = read(get("/api/admin/bookings").header("Authorization", bearer(adminId))
-                .param("tripId", trip.toString()).param("size", "2").param("page", "1"));
+                .param("tripId", trip.toString()).param("userId", userId.toString())
+                .param("status", "CONFIRMED").param("size", "2").param("page", "1"));
 
-        assertThat(first.get("totalElements").asLong()).isEqualTo(3);
+        for (JsonNode page : List.of(first, second)) {
+            assertThat(page.get("totalElements").asLong()).isEqualTo(3);
+            assertThat(page.get("totalPages").asInt()).isEqualTo(2);
+            for (JsonNode row : page.get("content")) {
+                assertThat(row.get("tripId").asLong()).isEqualTo(trip);
+                assertThat(row.get("status").asString()).isEqualTo("CONFIRMED");
+            }
+        }
         assertThat(first.get("hasNext").asBoolean()).isTrue();
         assertThat(second.get("hasNext").asBoolean()).isFalse();
         List<Long> seen = new ArrayList<>(ids(first));
         seen.addAll(ids(second));
         assertThat(seen).containsExactlyElementsOf(onTrip.reversed());
+        for (Long bookingId : seen) {
+            assertThat(jdbc.queryForObject("SELECT user_id FROM bookings WHERE id = ?", Long.class, bookingId))
+                    .isEqualTo(userId);
+        }
     }
 
     @Test
