@@ -145,6 +145,9 @@ class TripBookingIntegrationTest {
     @Test
     @Order(3)
     void bookingLifecyclePersistsValuesProtectsOwnershipAndRestoresSeats() throws Exception {
+        BigDecimal storedPrice = new BigDecimal("137321.25");
+        BigDecimal expectedTotal = storedPrice.multiply(BigDecimal.valueOf(2));
+        jdbc.update("UPDATE trips SET price = ? WHERE id = ?", storedPrice, tripId);
         String token = jwt.issue(userId).value();
         String body = """
                 {"tripId":%d,"passengerName":"Nguyen Van A","passengerPhone":"0901234567","quantity":2}
@@ -155,12 +158,19 @@ class TripBookingIntegrationTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.tripId").value(tripId))
                 .andExpect(jsonPath("$.quantity").value(2))
-                .andExpect(jsonPath("$.unitPrice").value(150000.00))
-                .andExpect(jsonPath("$.totalAmount").value(300000.00))
+                .andExpect(jsonPath("$.unitPrice").value(storedPrice.doubleValue()))
+                .andExpect(jsonPath("$.totalAmount").value(expectedTotal.doubleValue()))
                 .andExpect(jsonPath("$.status").value("CONFIRMED"))
                 .andExpect(jsonPath("$.bookingCode").value(org.hamcrest.Matchers.hasLength(23)))
                 .andReturn();
         BookingResponse booking = json.readValue(created.getResponse().getContentAsString(), BookingResponse.class);
+        var persisted = jdbc.queryForMap("""
+                SELECT user_id, trip_id, quantity, unit_price, total_amount, status
+                FROM bookings WHERE id = ?
+                """, booking.id());
+        assertThat(persisted).containsEntry("user_id", userId).containsEntry("trip_id", tripId)
+                .containsEntry("quantity", 2).containsEntry("unit_price", storedPrice)
+                .containsEntry("total_amount", expectedTotal).containsEntry("status", "CONFIRMED");
         assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId)).isEqualTo(2);
 
         mvc.perform(get("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + token))
@@ -238,6 +248,87 @@ class TripBookingIntegrationTest {
                 .isEqualTo(4);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM bookings WHERE trip_id = ?", Long.class, tripId))
                 .isZero();
+    }
+
+    @Test
+    void skippedSeatWriteRejectsCreationAndCancellationWithoutStateChanges() throws Exception {
+        assertThat(jdbc.queryForObject("SELECT current_database()", String.class)).isEqualTo("busbooking_test");
+        var existing = bookingService.create(userId, tripId, "Passenger", "0901234567", 2);
+        String token = "Bearer " + jwt.issue(userId).value();
+        jdbc.execute("""
+                CREATE FUNCTION test_skip_seat_update() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    RETURN NULL;
+                END;
+                $$;
+                """);
+        try {
+            jdbc.execute("""
+                    CREATE TRIGGER test_skip_seat_update BEFORE UPDATE OF available_seats ON trips
+                    FOR EACH ROW WHEN (OLD.id = %d) EXECUTE FUNCTION test_skip_seat_update()
+                    """.formatted(tripId));
+            mvc.perform(post("/api/bookings").header("Authorization", token).contentType(APPLICATION_JSON)
+                            .content("""
+                                    {"tripId":%d,"passengerName":"Passenger","passengerPhone":"0901234567","quantity":1}
+                                    """.formatted(tripId)))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.error").value("INSUFFICIENT_SEATS"));
+            mvc.perform(delete("/api/bookings/" + existing.getId()).header("Authorization", token))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").value("BUSINESS_ERROR"));
+            assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
+                    .isEqualTo(2);
+            assertThat(jdbc.queryForList("SELECT status FROM bookings WHERE trip_id = ?", String.class, tripId))
+                    .containsExactly("CONFIRMED");
+        } finally {
+            jdbc.execute("DROP TRIGGER IF EXISTS test_skip_seat_update ON trips");
+            jdbc.execute("DROP FUNCTION test_skip_seat_update()");
+        }
+        mvc.perform(delete("/api/bookings/" + existing.getId()).header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
+        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
+                .isEqualTo(4);
+    }
+
+    @Test
+    void cancellationStatusWriteFailureRollsBackSeatRestoration() throws Exception {
+        assertThat(jdbc.queryForObject("SELECT current_database()", String.class)).isEqualTo("busbooking_test");
+        var booking = bookingService.create(userId, tripId, "Passenger", "0901234567", 2);
+        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
+                .isEqualTo(2);
+        jdbc.execute("""
+                CREATE FUNCTION test_skip_booking_status() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    RETURN NULL;
+                END;
+                $$;
+                """);
+        try {
+            jdbc.execute("""
+                    CREATE TRIGGER test_skip_booking_status BEFORE UPDATE OF status ON bookings
+                    FOR EACH ROW WHEN (OLD.id = %d) EXECUTE FUNCTION test_skip_booking_status()
+                    """.formatted(booking.getId()));
+            mvc.perform(delete("/api/bookings/" + booking.getId())
+                            .header("Authorization", "Bearer " + jwt.issue(userId).value()))
+                    .andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.error").value("INTERNAL_ERROR"))
+                    .andExpect(jsonPath("$.message").value("An internal error occurred"));
+            assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
+                    .isEqualTo(2);
+            assertThat(jdbc.queryForObject("SELECT status FROM bookings WHERE id = ?", String.class, booking.getId()))
+                    .isEqualTo("CONFIRMED");
+        } finally {
+            jdbc.execute("DROP TRIGGER IF EXISTS test_skip_booking_status ON bookings");
+            jdbc.execute("DROP FUNCTION test_skip_booking_status()");
+        }
+        mvc.perform(delete("/api/bookings/" + booking.getId())
+                        .header("Authorization", "Bearer " + jwt.issue(userId).value()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELLED"));
+        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
+                .isEqualTo(4);
+        assertThat(jdbc.queryForObject("SELECT status FROM bookings WHERE id = ?", String.class, booking.getId()))
+                .isEqualTo("CANCELLED");
     }
 
     @Test

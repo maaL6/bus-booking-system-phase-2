@@ -132,6 +132,35 @@ class ProfileAndRolesIntegrationTest {
     }
 
     @Test
+    void skippedRoleWriteReturnsFailureAndPreservesTheStoredRole() throws Exception {
+        assertThat(jdbc.queryForObject("SELECT current_database()", String.class)).isEqualTo("busbooking_test");
+        String root = rootToken();
+        userToken(EMPLOYEE);
+        long id = users.findByEmail(EMPLOYEE).orElseThrow().getId();
+        jdbc.execute("""
+                CREATE FUNCTION test_skip_role_update() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    RETURN NULL;
+                END;
+                $$;
+                """);
+        try {
+            jdbc.execute("""
+                    CREATE TRIGGER test_skip_role_update BEFORE UPDATE OF role_id ON users
+                    FOR EACH ROW WHEN (OLD.id = %d) EXECUTE FUNCTION test_skip_role_update()
+                    """.formatted(id));
+            changeRole(root, id, "ADMIN").andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.error").value("INTERNAL_ERROR"));
+            assertThat(users.findById(id).orElseThrow().getRole().getName()).isEqualTo(RoleName.USER);
+        } finally {
+            jdbc.execute("DROP TRIGGER IF EXISTS test_skip_role_update ON users");
+            jdbc.execute("DROP FUNCTION test_skip_role_update()");
+        }
+        changeRole(root, id, "ADMIN").andExpect(status().isOk()).andExpect(jsonPath("$.role").value("ADMIN"));
+        assertThat(users.findById(id).orElseThrow().getRole().getName()).isEqualTo(RoleName.ADMIN);
+    }
+
+    @Test
     void onlySuperAdminCanPromoteAndDemoteAndOldJwtSeesTheNewRole() throws Exception {
         String root = rootToken();
         String employee = userToken(EMPLOYEE);

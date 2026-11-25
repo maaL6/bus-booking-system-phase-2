@@ -55,6 +55,19 @@ class LocationManagementIntegrationTest {
                 .andExpect(status().isBadRequest());
     }
 
+    @Test void searchTreatsAnApostropheAsPartOfAnOrdinaryLocationName() throws Exception {
+        String name = "O'Rourke Station " + suffix;
+        Long matchingId = insertLocation(name);
+        insertLocation("ORourke Station " + suffix);
+
+        mvc.perform(get("/api/locations").param("q", name))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(matchingId)).andExpect(jsonPath("$[0].name").value(name));
+        mvc.perform(get("/api/admin/locations").header("Authorization", token(admin)).param("q", name))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(matchingId)).andExpect(jsonPath("$[0].name").value(name));
+    }
+
     @Test void adminCanCreateAndDuplicateVariantsReturn409() throws Exception {
         String body = body("  Bến   xe " + suffix + "  ", "  Hà   Nội ", " Đường  " + suffix);
         String expectedLocation = mvc.perform(post("/api/admin/locations").header("Authorization", token(admin))

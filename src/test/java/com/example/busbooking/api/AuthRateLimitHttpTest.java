@@ -11,6 +11,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.*;
 import java.net.URI;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -25,12 +27,15 @@ class AuthRateLimitHttpTest {
     private static final AtomicInteger IPS = new AtomicInteger();
     @Autowired MockMvc mvc;
     @MockitoBean AuthService auth;
+    @MockitoBean Clock clock;
+    private static final Instant START = Instant.parse("2026-11-01T00:00:00Z");
     private String ip;
     private static final String BODY = "{\"email\":\"hoang@example.com\",\"password\":\"Password123\"}";
 
     @BeforeEach
     void setup() {
         ip = "192.0.2." + IPS.incrementAndGet();
+        when(clock.instant()).thenReturn(START);
         when(auth.login(any())).thenThrow(new InvalidCredentialsException());
     }
 
@@ -43,6 +48,24 @@ class AuthRateLimitHttpTest {
                 .andExpect(header().exists("Retry-After")).andReturn();
         assertThat(Integer.parseInt(blocked.getResponse().getHeader("Retry-After"))).isBetween(1, 60);
         verify(auth, times(2)).login(any());
+    }
+
+    @Test
+    void reportsExactRetryAfterAndAdmitsLoginAtTheWindowBoundary() throws Exception {
+        attempt(BODY, "192.0.2.10").andExpect(status().isUnauthorized()).andExpect(header().doesNotExist("Retry-After"));
+        attempt(BODY, "192.0.2.10").andExpect(status().isUnauthorized()).andExpect(header().doesNotExist("Retry-After"));
+        attempt(BODY, "192.0.2.10").andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", "60"))
+                .andExpect(jsonPath("$.error").value("RATE_LIMITED"));
+
+        when(clock.instant()).thenReturn(START.plusMillis(59_500));
+        attempt(BODY, "192.0.2.10").andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", "1"));
+        verify(auth, times(2)).login(any());
+
+        when(clock.instant()).thenReturn(START.plusSeconds(60));
+        attempt(BODY, "192.0.2.10").andExpect(status().isUnauthorized()).andExpect(header().doesNotExist("Retry-After"));
+        verify(auth, times(3)).login(any());
     }
 
     @Test

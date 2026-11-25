@@ -375,6 +375,9 @@ class AdminManagementIntegrationTest {
         for (Long actor : List.of(admin, superAdmin)) {
             mvc.perform(get("/api/admin/bookings").header("Authorization", token(actor)).param("tripId", id.toString()))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(2))
+                    .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.matchesPattern(
+                            "(?i)(?:[^,]+,)*[ \t]*no-store[ \t]*(?:,[^,]+)*")))
+                    .andExpect(jsonPath("$.content[0].passengerName").isString())
                     .andExpect(jsonPath("$.content[0].password").doesNotExist())
                     .andExpect(jsonPath("$.content[0].email").doesNotExist())
                     .andExpect(jsonPath("$.content[0].user").doesNotExist());

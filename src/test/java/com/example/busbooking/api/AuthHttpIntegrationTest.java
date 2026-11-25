@@ -75,6 +75,12 @@ class AuthHttpIntegrationTest {
                 .andExpect(jsonPath("$.token").doesNotExist())
                 .andExpect(header().string("Cache-Control", containsString("no-store"))).andReturn();
         assertThat(registered.getRequest().getSession(false)).isNull();
+        var persisted = jdbc.queryForMap("""
+                SELECT r.name AS role_name, u.email_verified
+                FROM users u JOIN roles r ON r.id = u.role_id
+                WHERE u.email = ?
+                """, EMAIL);
+        assertThat(persisted).containsEntry("role_name", "USER").containsEntry("email_verified", false);
         postJson("/api/auth/login", loginBody()).andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.error").value("UNAUTHORIZED"));
         postJson("/api/auth/verify-email", Map.of("email", EMAIL, "code", otp.get()))
@@ -94,6 +100,29 @@ class AuthHttpIntegrationTest {
         assertThat(jwt.verify(token).userId()).isPositive();
         postJson("/api/auth/verify-email", Map.of("email", EMAIL, "code", otp.get()))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("INVALID_VERIFICATION_CODE"));
+    }
+
+    @Test
+    void mvcMapperUsesServerOwnedTypesForRequestDtos() throws Exception {
+        var config = json.deserializationConfig();
+        var mappings = context.getBean("requestMappingHandlerMapping",
+                org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping.class);
+        var bodyTypes = mappings.getHandlerMethods().values().stream()
+                .filter(handler -> handler.getBeanType().getPackageName()
+                        .equals("com.example.busbooking.api.controller"))
+                .flatMap(handler -> Arrays.stream(handler.getMethodParameters()))
+                .filter(parameter -> parameter.hasParameterAnnotation(RequestBody.class))
+                .map(parameter -> parameter.getParameterType())
+                .distinct().toList();
+        assertThat(bodyTypes.size()).isEqualTo(15);
+        for (Class<?> type : bodyTypes) {
+            assertThat(config.getDefaultTyper(config.constructType(type))).as(type.getSimpleName()).isNull();
+            assertThat(type.isRecord()).as(type.getSimpleName()).isTrue();
+        }
+        var valid = json.readValue(json.writeValueAsBytes(registrationBody()),
+                com.example.busbooking.api.dto.auth.RegisterRequest.class);
+        assertThat(valid.email()).isEqualTo(EMAIL);
+        register().andExpect(status().isCreated()).andExpect(jsonPath("$.role").value("USER"));
     }
 
     @Test
