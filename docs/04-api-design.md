@@ -14,7 +14,7 @@
 
 **Nguyên tắc:** Các endpoint public không yêu cầu đăng nhập. Endpoint protected yêu cầu JWT hợp lệ và tài khoản đủ điều kiện. `ADMIN` và `SUPER_ADMIN` sử dụng các API quản trị nghiệp vụ; chỉ `SUPER_ADMIN` được quản lý vai trò. Quyền sở hữu Booking vẫn được kiểm tra tại tầng nghiệp vụ. Bearer token không hợp lệ nếu được gửi tới endpoint public có thể bị chặn theo cấu hình bảo mật hiện tại.
 
-Các mã HTTP thường gặp: `200` (đọc/cập nhật/hủy mềm thành công), `201` (tạo), `202` (tiếp nhận yêu cầu), `204` (thành công không body), `400` (đầu vào không hợp lệ), `401` (chưa xác thực), `403` (không đủ quyền), `404` (không tìm thấy), `409` (xung đột nghiệp vụ), `429` (vượt giới hạn tần suất), `503` (dịch vụ email không khả dụng). Mã và body cụ thể phải theo controller/handler; OpenAPI hiện ghi sai `200` thay vì `201` cho POST Booking và POST Admin Location/Operator/Route/Vehicle.
+Các mã HTTP thường gặp: `200` (đọc/cập nhật/hủy mềm thành công), `201` (tạo), `202` (tiếp nhận yêu cầu), `204` (thành công không body), `400` (đầu vào không hợp lệ), `401` (chưa xác thực), `403` (không đủ quyền), `404` (không tìm thấy), `409` (xung đột nghiệp vụ), `422` (`Idempotency-Key` dùng lại với request khác), `429` (vượt giới hạn tần suất), `503` (dịch vụ email không khả dụng). Mã và body cụ thể phải theo controller/handler; OpenAPI hiện ghi sai `200` thay vì `201` cho POST Booking và POST Admin Location/Operator/Route/Vehicle.
 
 ### Phân trang
 
@@ -158,7 +158,7 @@ Dữ liệu trả về có thể chứa điểm đi/đến, thời điểm khở
 
 | API | Ý nghĩa | Quy tắc chính |
 |---|---|---|
-| `POST /api/bookings` | Tạo đặt vé | Chỉ USER; Trip tồn tại, `SCHEDULED`, còn mở bán (khởi hành sau `now + cutoff`), quantity > 0 và đủ ghế; lưu giá tại thời điểm đặt, giảm ghế |
+| `POST /api/bookings` | Tạo đặt vé | Chỉ USER; Trip tồn tại, `SCHEDULED`, còn mở bán (khởi hành sau `now + cutoff`), quantity 1–100 và đủ ghế; lưu giá tại thời điểm đặt, giảm ghế; header `Idempotency-Key` tùy chọn |
 | `GET /api/bookings/{bookingId}` | Xem chi tiết | USER chỉ xem Booking của mình; ADMIN/SUPER_ADMIN có thể xem Booking khác |
 | `DELETE /api/bookings/{bookingId}` | Hủy đặt vé | **Hủy nghiệp vụ**, không xóa vật lý; kiểm tra quyền, chưa `CANCELLED`, hoàn ghế không vượt capacity; chưa có cutoff theo thời gian/trạng thái Trip |
 
@@ -168,6 +168,7 @@ Ví dụ tạo Booking:
 POST /api/bookings
 Content-Type: application/json
 Authorization: Bearer <token>
+Idempotency-Key: 3f9c1b2e-booking-01
 ```
 
 ```json
@@ -180,6 +181,17 @@ Authorization: Bearer <token>
 ```
 
 Tạo thành công: `201 Created`, response chứa thông tin Booking (mã Booking, chuyến xe, số lượng, giá, trạng thái, thời điểm đặt). Booking đã hủy có trạng thái `CANCELLED`; các Booking hợp lệ mới được tạo có trạng thái `CONFIRMED` theo hợp đồng hiện tại.
+
+**Giới hạn trường:** `passengerName` không rỗng, tối đa 100 ký tự; `passengerPhone` khớp `^\+?[0-9]{8,15}$` (ví dụ `0901234567`, `+84901234567`); `quantity` từ 1 đến 100. Vi phạm trả `400 VALIDATION_ERROR` với `details` theo tên trường.
+
+**`Idempotency-Key`** (tùy chọn, để client gửi lại an toàn khi mất phản hồi):
+
+- Hợp lệ khi khớp `^[A-Za-z0-9_-]{1,64}$`. Có header nhưng không khớp (kể cả rỗng) trả `400 VALIDATION_ERROR`, `details = {"Idempotency-Key": "Must be 1-64 characters of letters, digits, '-' or '_'"}`.
+- Khóa có phạm vi theo người dùng đã xác thực; hai người dùng dùng cùng giá trị là hai khóa khác nhau.
+- Gửi lại cùng khóa với cùng `tripId`, `passengerName`, `passengerPhone`, `quantity`: trả `201` với Booking đã tạo lần đầu, trạng thái là trạng thái hiện tại (có thể `CANCELLED`), không giữ thêm ghế. Request đồng thời cùng khóa chờ request đầu kết thúc rồi nhận cùng Booking.
+- Cùng khóa nhưng khác nội dung: `422 IDEMPOTENCY_KEY_REUSED`, thông điệp `"Idempotency-Key was already used with a different request"`.
+- Request lỗi nghiệp vụ (ví dụ `409 INSUFFICIENT_SEATS`) không giữ khóa; gửi lại cùng khóa được xử lý từ đầu.
+- Không có header: hành vi như trước, mỗi request tạo một Booking. CORS cho phép header này.
 
 **Tính nhất quán:** `BookingService` dùng `@Transactional`; tạo Booking khóa Trip bằng `PESSIMISTIC_WRITE`, giảm ghế bằng update có điều kiện không âm rồi lưu Booking. Hủy khóa Booking rồi Trip, kiểm tra capacity, hoàn ghế rồi đổi trạng thái. Hết ghế trả `409 INSUFFICIENT_SEATS`; Trip không `SCHEDULED`, đã khởi hành/trong cutoff, hủy lặp hoặc không thể hoàn ghế trả `400 BUSINESS_ERROR`. Không coi mọi `409` là sự cố hạ tầng.
 
@@ -295,11 +307,12 @@ Biển số được chuẩn hóa, là duy nhất; sức chứa phải hợp l�
 
 | HTTP | Tình huống |
 |---:|---|
-| 400 | Request/validation sai, enum/thời gian không hợp lệ; `BUSINESS_ERROR` khi đặt Trip không `SCHEDULED` hoặc đã hết giờ bán, hủy Booking lặp hoặc không thể hoàn ghế |
+| 400 | Request/validation sai (kể cả `Idempotency-Key` sai định dạng), enum/thời gian không hợp lệ; `BUSINESS_ERROR` khi đặt Trip không `SCHEDULED` hoặc đã hết giờ bán, hủy Booking lặp hoặc không thể hoàn ghế |
 | 401 | Thiếu/không hợp lệ JWT; thông tin đăng nhập không hợp lệ |
 | 403 | Không đủ vai trò hoặc bị từ chối quyền sở hữu |
 | 404 | Tài nguyên không tồn tại |
 | 409 | Trùng định danh; `TRIP_CONFLICT` khi cập nhật/hủy Trip trái điều kiện; `INSUFFICIENT_SEATS` khi hết ghế; `ACCOUNT_NOT_ELIGIBLE` khi nâng role không đủ điều kiện |
+| 422 | `IDEMPOTENCY_KEY_REUSED` khi `Idempotency-Key` đã dùng cho một request đặt vé khác |
 | 429 | Vượt rate limit xác thực hoặc OTP |
 | 503 | Email delivery tạm không khả dụng |
 
