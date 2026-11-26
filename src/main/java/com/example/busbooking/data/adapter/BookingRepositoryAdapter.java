@@ -30,7 +30,7 @@ public class BookingRepositoryAdapter implements BookingRepository {
         return mapper.toDomain(repository.save(mapper.toEntity(booking)));
     }
     public long countConfirmedSeats(Long tripId) {
-        return repository.countSeats(tripId, BookingStatus.CONFIRMED);
+        return repository.countSeats(tripId);
     }
     public PageResult<Booking> findForAdmin(Long userId, Long tripId, BookingStatus status, PageQuery page) {
         return toResult(repository.findForAdmin(userId, tripId, status, userId == null, tripId == null, status == null,

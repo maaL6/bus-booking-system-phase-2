@@ -6,9 +6,9 @@ import org.springframework.data.domain.Page;
 import com.example.busbooking.business.paging.PageResult;
 import com.example.busbooking.business.paging.PageQuery;
 import com.example.busbooking.data.adapter.TripRepositoryAdapter;
-import com.example.busbooking.data.entity.TripEntity;
 import com.example.busbooking.data.mapper.TripPersistenceMapper;
 import com.example.busbooking.data.repository.SpringDataTripRepository;
+import com.example.busbooking.data.repository.TripSearchRow;
 import com.example.busbooking.domain.model.Trip;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -50,12 +50,15 @@ class TripRepositoryAdapterTest {
 
     @Test
     void search_withDateUsesHalfOpenWholeDayRange() {
-        TripEntity entity = mock(TripEntity.class);
+        TripSearchRow row = new TripSearchRow(7L, 1L, 3L, LocalDateTime.of(2026, 10, 25, 8, 0),
+                LocalDateTime.of(2026, 10, 25, 10, 0), new java.math.BigDecimal("150000.00"), 4,
+                com.example.busbooking.domain.enums.TripStatus.SCHEDULED,
+                "Origin", "Destination", 120, "SLEEPER", 10, "Operator");
         when(repository.searchBookable(eq(1L), eq(2L),
                 eq(LocalDate.of(2026, 10, 25).atStartOfDay()),
                 eq(LocalDate.of(2026, 10, 26).atStartOfDay()), eq(NOW), eq(PageRequest.of(2, 5))))
-                .thenReturn(new PageImpl<>(List.of(entity), PageRequest.of(2, 5), 11));
-        when(mapper.toDomain(entity)).thenReturn(trip);
+                .thenReturn(new PageImpl<>(List.of(row), PageRequest.of(2, 5), 11));
+        when(mapper.toDomain(row)).thenReturn(trip);
         TripRepositoryAdapter adapter = new TripRepositoryAdapter(repository, mapper);
 
         PageResult<Trip> result = adapter.searchBookable(1L, 2L, LocalDate.of(2026, 10, 25), NOW, new PageQuery(2, 5));
@@ -65,7 +68,7 @@ class TripRepositoryAdapterTest {
         assertEquals(5, result.size());
         assertEquals(11, result.totalElements());
 
-        verify(mapper).toDomain(entity);
+        verify(mapper).toDomain(row);
     }
 
     @Test

@@ -1259,3 +1259,385 @@ select re1_0.id,re1_0.destination_id,d1_0.id,d1_0.address,d1_0.name,d1_0.provinc
  Planning Time: 0.268 ms
  Execution Time: 0.150 ms
 ```
+
+## Sau Task 2
+
+Ngày đo: 2026-11-26. Task 2 (nhánh `perf/trip-search-projection`): tìm chuyến dùng `TripSearchRepositoryImpl` (JPQL ghép chuỗi, projection `TripSearchRow`), `countSeats` lọc `CONFIRMED` bằng hằng enum. Cùng database `busbooking-seedtest` (đã có năm index V17, không đổi schema), cùng giá trị đo như Step 1: "bây giờ" `2026-11-26 08:00:00`, tuyến origin 12 → destination 81, ngày `2026-11-30`, destination 7. Trang đầu, `size=20`. Mỗi câu chạy `EXPLAIN (ANALYZE, BUFFERS)` ba lần, ghi lần thứ ba.
+
+### SQL thật từ log Hibernate
+
+Lấy từ `./mvnw -B -ntp test -Dtest=TripSearchRepositoryIntegrationTest,TripRepositoryAdapterTest,TripBookingIntegrationTest,PaginationIntegrationTest,AdminManagementIntegrationTest,CoreCatalogWorkflowIntegrationTest -Dlogging.level.org.hibernate.SQL=debug`.
+
+- `status` của chuyến là **hằng** `te1_0.status='SCHEDULED'` trong mọi câu trang và count.
+- Không còn điều kiện dạng `(?=true or ...)`: chỉ điều kiện của tham số có mặt được nối vào.
+- Câu count không lọc không còn `join routes`; câu count chỉ join `routes` khi có lọc điểm đi hoặc điểm đến.
+- Trang đầu phát ra `offset ? rows fetch first ? rows only` (offset 0). Spring Data bỏ qua câu count khi trang đầu chưa đầy (`PageableExecutionUtils`).
+
+Danh sách cột của câu trang (giống nhau ở mọi dạng):
+
+```sql
+select te1_0.id,te1_0.route_id,te1_0.vehicle_id,te1_0.departure_time,te1_0.arrival_time,te1_0.price,
+  te1_0.available_seats,te1_0.status,o1_0.name,d1_0.name,r1_0.estimated_duration_minutes,
+  v1_0.vehicle_type,v1_0.seat_capacity,o2_0.name
+from trips te1_0 join routes r1_0 on r1_0.id=te1_0.route_id join locations o1_0 on o1_0.id=r1_0.origin_id
+  join locations d1_0 on d1_0.id=r1_0.destination_id join vehicles v1_0 on v1_0.id=te1_0.vehicle_id
+  join bus_operators o2_0 on o2_0.id=v1_0.operator_id
+```
+
+1. Không lọc:
+```sql
+-- trang
+select <cột> from <join như trên>
+where te1_0.status='SCHEDULED' and te1_0.departure_time>?
+order by te1_0.departure_time,te1_0.id offset ? rows fetch first ? rows only
+-- count
+select count(te1_0.id) from trips te1_0 where te1_0.status='SCHEDULED' and te1_0.departure_time>?
+```
+2. Lọc tuyến (điểm đi + điểm đến) + ngày:
+```sql
+-- trang
+select <cột> from <join như trên>
+where te1_0.status='SCHEDULED' and te1_0.departure_time>? and r1_0.origin_id=? and r1_0.destination_id=?
+  and te1_0.departure_time>=? and te1_0.departure_time<?
+order by te1_0.departure_time,te1_0.id offset ? rows fetch first ? rows only
+-- count (dạng này từ log của destination + ngày; origin + destination + ngày nối thêm r1_0.origin_id=? cùng chỗ)
+select count(te1_0.id) from trips te1_0 join routes r1_0 on r1_0.id=te1_0.route_id
+where te1_0.status='SCHEDULED' and te1_0.departure_time>? and r1_0.destination_id=?
+  and te1_0.departure_time>=? and te1_0.departure_time<?
+```
+3. Chỉ lọc điểm đến:
+```sql
+-- trang
+select <cột> from <join như trên>
+where te1_0.status='SCHEDULED' and te1_0.departure_time>? and r1_0.destination_id=?
+order by te1_0.departure_time,te1_0.id offset ? rows fetch first ? rows only
+-- count (dạng chỉ lọc điểm đi trong log: ... and r1_0.origin_id=?)
+select count(te1_0.id) from trips te1_0 join routes r1_0 on r1_0.id=te1_0.route_id
+where te1_0.status='SCHEDULED' and te1_0.departure_time>? and r1_0.destination_id=?
+```
+4. `countSeats` — `status` giờ là **hằng** `'CONFIRMED'`, không còn tham số:
+```sql
+select coalesce(sum(be1_0.quantity),0) from bookings be1_0 where be1_0.trip_id=? and be1_0.status='CONFIRMED'
+```
+
+### Tóm tắt
+
+| Truy vấn | Sau V17, SQL cũ (ms) | Sau Task 2 (ms) | Quét `trips` / `bookings` |
+|---|---:|---:|---|
+| T1 — Không lọc — trang | 0.204 (Q3a) | 0.177 | Index Scan using idx_trips_departure_id |
+| T1c — Không lọc — count | ~14–15 (Q4a/Q4b, Parallel Seq Scan) | 6.829 | Parallel Index Only Scan using idx_trips_departure_id |
+| T2 — Tuyến + ngày — trang | 0.145 (Q1a) | 0.127 | Index Scan using idx_trips_route_departure |
+| T2c — Tuyến + ngày — count | 0.072 (Q2a) | 0.072 | Index Scan using idx_trips_route_departure |
+| T3 — Chỉ điểm đến — trang | — (không đo ở Task 1) | 0.508 | Index Scan using idx_trips_departure_id |
+| T3c — Chỉ điểm đến — count | — (không đo ở Task 1) | 10.263 | **Parallel Seq Scan on trips** |
+| Q6 — `countSeats` với hằng `'CONFIRMED'` | 0.04 (custom plan) | 0.042 | Index Only Scan using idx_bookings_trip_confirmed |
+
+Kết quả: cả ba dạng câu **trang** và câu count không lọc / lọc tuyến + ngày dùng index bộ phận của `trips`. Câu count không lọc nhanh gấp đôi vì không còn join `routes` (Index Only Scan thay cho Seq Scan). `countSeats` dùng `idx_bookings_trip_confirmed` mà không còn phụ thuộc custom plan.
+
+**Còn lại một `Seq Scan on trips`:** T3c (count chỉ lọc điểm đến, destination 7 có 22 tuyến, 6.337 chuyến khớp). Planner ước Hash Join + Parallel Seq Scan rẻ hơn (cost 8515) so với Nested Loop qua `idx_trips_route_departure` (cost 14977), dù Nested Loop thực tế chạy 3,6 ms so với 10,3 ms. Nguyên nhân là chi phí: `random_page_cost=4` (mặc định đĩa quay) trong khi dữ liệu nằm hết trong cache. Thử trong **session** (không đổi cấu hình hay schema):
+
+- `SET enable_seqscan=off; SET enable_hashjoin=off; SET enable_mergejoin=off; SET enable_bitmapscan=off` → Nested Loop, Index Scan using idx_trips_route_departure (loops=22), 3.601 ms.
+- `SET random_page_cost=1.1` → planner tự chọn Nested Loop + Index Scan using idx_trips_route_departure, 3.754 ms.
+
+Không có hình dạng JPQL nào trong phạm vi Task 2 đổi được lựa chọn này; đòn bẩy là `random_page_cost` của server (ngoài phạm vi, chưa áp dụng).
+
+### T1 — Không lọc — trang
+
+```sql
+select te1_0.id,te1_0.route_id,te1_0.vehicle_id,te1_0.departure_time,te1_0.arrival_time,te1_0.price,te1_0.available_seats,te1_0.status,o1_0.name,d1_0.name,r1_0.estimated_duration_minutes,v1_0.vehicle_type,v1_0.seat_capacity,o2_0.name from trips te1_0 join routes r1_0 on r1_0.id=te1_0.route_id join locations o1_0 on o1_0.id=r1_0.origin_id join locations d1_0 on d1_0.id=r1_0.destination_id join vehicles v1_0 on v1_0.id=te1_0.vehicle_id join bus_operators o2_0 on o2_0.id=v1_0.operator_id where te1_0.status='SCHEDULED' and te1_0.departure_time>'2026-11-26 08:00:00' order by te1_0.departure_time,te1_0.id offset 0 rows fetch first 20 rows only
+```
+```
+                                                                                    QUERY PLAN                                                                                     
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=1.45..7.64 rows=20 width=158) (actual time=0.032..0.114 rows=20 loops=1)
+   Buffers: shared hit=247
+   ->  Nested Loop  (cost=1.45..45008.87 rows=145217 width=158) (actual time=0.031..0.113 rows=20 loops=1)
+         Buffers: shared hit=247
+         ->  Nested Loop  (cost=1.30..41420.87 rows=145217 width=140) (actual time=0.028..0.098 rows=20 loops=1)
+               Buffers: shared hit=211
+               ->  Nested Loop  (cost=1.01..37570.27 rows=145217 width=107) (actual time=0.025..0.076 rows=20 loops=1)
+                     Buffers: shared hit=151
+                     ->  Nested Loop  (cost=0.86..33944.95 rows=145217 width=93) (actual time=0.022..0.063 rows=20 loops=1)
+                           Buffers: shared hit=111
+                           ->  Nested Loop  (cost=0.71..30319.63 rows=145217 width=79) (actual time=0.019..0.049 rows=20 loops=1)
+                                 Buffers: shared hit=81
+                                 ->  Index Scan using idx_trips_departure_id on trips te1_0  (cost=0.42..26520.98 rows=145217 width=59) (actual time=0.013..0.026 rows=20 loops=1)
+                                       Index Cond: (departure_time > '2026-11-26 08:00:00'::timestamp without time zone)
+                                       Buffers: shared hit=21
+                                 ->  Memoize  (cost=0.29..0.30 rows=1 width=28) (actual time=0.001..0.001 rows=1 loops=20)
+                                       Cache Key: te1_0.route_id
+                                       Cache Mode: logical
+                                       Hits: 0  Misses: 20  Evictions: 0  Overflows: 0  Memory Usage: 3kB
+                                       Buffers: shared hit=60
+                                       ->  Index Scan using routes_pkey on routes r1_0  (cost=0.28..0.29 rows=1 width=28) (actual time=0.001..0.001 rows=1 loops=20)
+                                             Index Cond: (id = te1_0.route_id)
+                                             Buffers: shared hit=60
+                           ->  Memoize  (cost=0.15..0.20 rows=1 width=30) (actual time=0.001..0.001 rows=1 loops=20)
+                                 Cache Key: r1_0.origin_id
+                                 Cache Mode: logical
+                                 Hits: 5  Misses: 15  Evictions: 0  Overflows: 0  Memory Usage: 3kB
+                                 Buffers: shared hit=30
+                                 ->  Index Scan using locations_pkey on locations o1_0  (cost=0.14..0.19 rows=1 width=30) (actual time=0.000..0.000 rows=1 loops=15)
+                                       Index Cond: (id = r1_0.origin_id)
+                                       Buffers: shared hit=30
+                     ->  Memoize  (cost=0.15..0.20 rows=1 width=30) (actual time=0.001..0.001 rows=1 loops=20)
+                           Cache Key: r1_0.destination_id
+                           Cache Mode: logical
+                           Hits: 0  Misses: 20  Evictions: 0  Overflows: 0  Memory Usage: 3kB
+                           Buffers: shared hit=40
+                           ->  Index Scan using locations_pkey on locations d1_0  (cost=0.14..0.19 rows=1 width=30) (actual time=0.000..0.000 rows=1 loops=20)
+                                 Index Cond: (id = r1_0.destination_id)
+                                 Buffers: shared hit=40
+               ->  Memoize  (cost=0.29..0.30 rows=1 width=41) (actual time=0.001..0.001 rows=1 loops=20)
+                     Cache Key: te1_0.vehicle_id
+                     Cache Mode: logical
+                     Hits: 0  Misses: 20  Evictions: 0  Overflows: 0  Memory Usage: 3kB
+                     Buffers: shared hit=60
+                     ->  Index Scan using vehicles_pkey on vehicles v1_0  (cost=0.28..0.29 rows=1 width=41) (actual time=0.001..0.001 rows=1 loops=20)
+                           Index Cond: (id = te1_0.vehicle_id)
+                           Buffers: shared hit=60
+         ->  Memoize  (cost=0.15..0.18 rows=1 width=34) (actual time=0.001..0.001 rows=1 loops=20)
+               Cache Key: v1_0.operator_id
+               Cache Mode: logical
+               Hits: 2  Misses: 18  Evictions: 0  Overflows: 0  Memory Usage: 3kB
+               Buffers: shared hit=36
+               ->  Index Scan using bus_operators_pkey on bus_operators o2_0  (cost=0.14..0.17 rows=1 width=34) (actual time=0.000..0.000 rows=1 loops=18)
+                     Index Cond: (id = v1_0.operator_id)
+                     Buffers: shared hit=36
+ Planning:
+   Buffers: shared hit=413
+ Planning Time: 1.146 ms
+ Execution Time: 0.177 ms
+(59 rows)
+```
+
+### T1c — Không lọc — count
+
+```sql
+select count(te1_0.id) from trips te1_0 where te1_0.status='SCHEDULED' and te1_0.departure_time>'2026-11-26 08:00:00'
+```
+```
+                                                                                  QUERY PLAN                                                                                   
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Finalize Aggregate  (cost=5101.71..5101.72 rows=1 width=8) (actual time=6.012..6.802 rows=1 loops=1)
+   Buffers: shared hit=749
+   ->  Gather  (cost=5101.49..5101.70 rows=2 width=8) (actual time=5.980..6.800 rows=3 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=749
+         ->  Partial Aggregate  (cost=4101.49..4101.50 rows=1 width=8) (actual time=5.197..5.197 rows=1 loops=3)
+               Buffers: shared hit=749
+               ->  Parallel Index Only Scan using idx_trips_departure_id on trips te1_0  (cost=0.42..3950.22 rows=60507 width=8) (actual time=0.012..3.497 rows=64659 loops=3)
+                     Index Cond: (departure_time > '2026-11-26 08:00:00'::timestamp without time zone)
+                     Heap Fetches: 0
+                     Buffers: shared hit=749
+ Planning:
+   Buffers: shared hit=136
+ Planning Time: 0.178 ms
+ Execution Time: 6.829 ms
+(16 rows)
+```
+
+### T2 — Tuyến + ngày — trang
+
+```sql
+select te1_0.id,te1_0.route_id,te1_0.vehicle_id,te1_0.departure_time,te1_0.arrival_time,te1_0.price,te1_0.available_seats,te1_0.status,o1_0.name,d1_0.name,r1_0.estimated_duration_minutes,v1_0.vehicle_type,v1_0.seat_capacity,o2_0.name from trips te1_0 join routes r1_0 on r1_0.id=te1_0.route_id join locations o1_0 on o1_0.id=r1_0.origin_id join locations d1_0 on d1_0.id=r1_0.destination_id join vehicles v1_0 on v1_0.id=te1_0.vehicle_id join bus_operators o2_0 on o2_0.id=v1_0.operator_id where te1_0.status='SCHEDULED' and te1_0.departure_time>'2026-11-26 08:00:00' and r1_0.origin_id=12 and r1_0.destination_id=81 and te1_0.departure_time>='2026-11-30 00:00:00' and te1_0.departure_time<'2026-12-01 00:00:00' order by te1_0.departure_time,te1_0.id offset 0 rows fetch first 20 rows only
+```
+```
+                                                                                                                                            QUERY PLAN                                                                                                                                             
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=32.76..32.77 rows=3 width=158) (actual time=0.091..0.092 rows=12 loops=1)
+   Buffers: shared hit=89
+   ->  Sort  (cost=32.76..32.77 rows=3 width=158) (actual time=0.090..0.091 rows=12 loops=1)
+         Sort Key: te1_0.departure_time, te1_0.id
+         Sort Method: quicksort  Memory: 28kB
+         Buffers: shared hit=89
+         ->  Nested Loop  (cost=1.11..32.73 rows=3 width=158) (actual time=0.038..0.075 rows=12 loops=1)
+               Buffers: shared hit=83
+               ->  Nested Loop  (cost=0.97..32.22 rows=3 width=140) (actual time=0.035..0.068 rows=12 loops=1)
+                     Buffers: shared hit=59
+                     ->  Nested Loop  (cost=0.70..31.23 rows=3 width=107) (actual time=0.027..0.053 rows=12 loops=1)
+                           Buffers: shared hit=23
+                           ->  Nested Loop  (cost=0.28..14.71 rows=1 width=56) (actual time=0.018..0.021 rows=1 loops=1)
+                                 Buffers: shared hit=10
+                                 ->  Nested Loop  (cost=0.28..11.50 rows=1 width=42) (actual time=0.015..0.017 rows=1 loops=1)
+                                       Buffers: shared hit=8
+                                       ->  Index Scan using uk_routes_origin_destination on routes r1_0  (cost=0.28..8.29 rows=1 width=28) (actual time=0.008..0.008 rows=1 loops=1)
+                                             Index Cond: ((origin_id = 12) AND (destination_id = 81))
+                                             Buffers: shared hit=6
+                                       ->  Seq Scan on locations o1_0  (cost=0.00..3.20 rows=1 width=30) (actual time=0.007..0.008 rows=1 loops=1)
+                                             Filter: (id = 12)
+                                             Rows Removed by Filter: 95
+                                             Buffers: shared hit=2
+                                 ->  Seq Scan on locations d1_0  (cost=0.00..3.20 rows=1 width=30) (actual time=0.003..0.003 rows=1 loops=1)
+                                       Filter: (id = 81)
+                                       Rows Removed by Filter: 95
+                                       Buffers: shared hit=2
+                           ->  Index Scan using idx_trips_route_departure on trips te1_0  (cost=0.42..16.49 rows=3 width=59) (actual time=0.007..0.030 rows=12 loops=1)
+                                 Index Cond: ((route_id = r1_0.id) AND (departure_time > '2026-11-26 08:00:00'::timestamp without time zone) AND (departure_time >= '2026-11-30 00:00:00'::timestamp without time zone) AND (departure_time < '2026-12-01 00:00:00'::timestamp without time zone))
+                                 Buffers: shared hit=13
+                     ->  Index Scan using vehicles_pkey on vehicles v1_0  (cost=0.28..0.33 rows=1 width=41) (actual time=0.001..0.001 rows=1 loops=12)
+                           Index Cond: (id = te1_0.vehicle_id)
+                           Buffers: shared hit=36
+               ->  Index Scan using bus_operators_pkey on bus_operators o2_0  (cost=0.14..0.17 rows=1 width=34) (actual time=0.000..0.000 rows=1 loops=12)
+                     Index Cond: (id = v1_0.operator_id)
+                     Buffers: shared hit=24
+ Planning:
+   Buffers: shared hit=410
+ Planning Time: 0.633 ms
+ Execution Time: 0.127 ms
+(40 rows)
+```
+
+### T2c — Tuyến + ngày — count
+
+```sql
+select count(te1_0.id) from trips te1_0 join routes r1_0 on r1_0.id=te1_0.route_id where te1_0.status='SCHEDULED' and te1_0.departure_time>'2026-11-26 08:00:00' and r1_0.origin_id=12 and r1_0.destination_id=81 and te1_0.departure_time>='2026-11-30 00:00:00' and te1_0.departure_time<'2026-12-01 00:00:00'
+```
+```
+                                                                                                                                   QUERY PLAN                                                                                                                                    
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=24.82..24.83 rows=1 width=8) (actual time=0.045..0.046 rows=1 loops=1)
+   Buffers: shared hit=19
+   ->  Nested Loop  (cost=0.70..24.81 rows=3 width=8) (actual time=0.019..0.043 rows=12 loops=1)
+         Buffers: shared hit=19
+         ->  Index Scan using uk_routes_origin_destination on routes r1_0  (cost=0.28..8.29 rows=1 width=8) (actual time=0.009..0.009 rows=1 loops=1)
+               Index Cond: ((origin_id = 12) AND (destination_id = 81))
+               Buffers: shared hit=6
+         ->  Index Scan using idx_trips_route_departure on trips te1_0  (cost=0.42..16.49 rows=3 width=16) (actual time=0.009..0.032 rows=12 loops=1)
+               Index Cond: ((route_id = r1_0.id) AND (departure_time > '2026-11-26 08:00:00'::timestamp without time zone) AND (departure_time >= '2026-11-30 00:00:00'::timestamp without time zone) AND (departure_time < '2026-12-01 00:00:00'::timestamp without time zone))
+               Buffers: shared hit=13
+ Planning:
+   Buffers: shared hit=299
+ Planning Time: 0.319 ms
+ Execution Time: 0.072 ms
+(14 rows)
+```
+
+### T3 — Chỉ điểm đến — trang
+
+```sql
+select te1_0.id,te1_0.route_id,te1_0.vehicle_id,te1_0.departure_time,te1_0.arrival_time,te1_0.price,te1_0.available_seats,te1_0.status,o1_0.name,d1_0.name,r1_0.estimated_duration_minutes,v1_0.vehicle_type,v1_0.seat_capacity,o2_0.name from trips te1_0 join routes r1_0 on r1_0.id=te1_0.route_id join locations o1_0 on o1_0.id=r1_0.origin_id join locations d1_0 on d1_0.id=r1_0.destination_id join vehicles v1_0 on v1_0.id=te1_0.vehicle_id join bus_operators o2_0 on o2_0.id=v1_0.operator_id where te1_0.status='SCHEDULED' and te1_0.departure_time>'2026-11-26 08:00:00' and r1_0.destination_id=7 order by te1_0.departure_time,te1_0.id offset 0 rows fetch first 20 rows only
+```
+```
+                                                                                     QUERY PLAN                                                                                     
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=1.29..118.24 rows=20 width=158) (actual time=0.034..0.443 rows=20 loops=1)
+   Buffers: shared hit=1646
+   ->  Nested Loop  (cost=1.29..31034.60 rows=5307 width=158) (actual time=0.034..0.441 rows=20 loops=1)
+         Buffers: shared hit=1646
+         ->  Nested Loop  (cost=1.14..30896.70 rows=5307 width=140) (actual time=0.030..0.426 rows=20 loops=1)
+               Buffers: shared hit=1614
+               ->  Nested Loop  (cost=0.86..30541.28 rows=5307 width=107) (actual time=0.025..0.399 rows=20 loops=1)
+                     Buffers: shared hit=1554
+                     ->  Nested Loop  (cost=0.86..30471.74 rows=5307 width=93) (actual time=0.022..0.390 rows=20 loops=1)
+                           Buffers: shared hit=1552
+                           ->  Nested Loop  (cost=0.71..30321.40 rows=5307 width=79) (actual time=0.019..0.379 rows=20 loops=1)
+                                 Buffers: shared hit=1530
+                                 ->  Index Scan using idx_trips_departure_id on trips te1_0  (cost=0.42..26520.98 rows=145217 width=59) (actual time=0.012..0.122 rows=608 loops=1)
+                                       Index Cond: (departure_time > '2026-11-26 08:00:00'::timestamp without time zone)
+                                       Buffers: shared hit=453
+                                 ->  Memoize  (cost=0.29..0.31 rows=1 width=28) (actual time=0.000..0.000 rows=0 loops=608)
+                                       Cache Key: te1_0.route_id
+                                       Cache Mode: logical
+                                       Hits: 249  Misses: 359  Evictions: 0  Overflows: 0  Memory Usage: 26kB
+                                       Buffers: shared hit=1077
+                                       ->  Index Scan using routes_pkey on routes r1_0  (cost=0.28..0.30 rows=1 width=28) (actual time=0.000..0.000 rows=0 loops=359)
+                                             Index Cond: (id = te1_0.route_id)
+                                             Filter: (destination_id = 7)
+                                             Rows Removed by Filter: 1
+                                             Buffers: shared hit=1077
+                           ->  Memoize  (cost=0.15..0.90 rows=1 width=30) (actual time=0.000..0.000 rows=1 loops=20)
+                                 Cache Key: r1_0.origin_id
+                                 Cache Mode: logical
+                                 Hits: 9  Misses: 11  Evictions: 0  Overflows: 0  Memory Usage: 2kB
+                                 Buffers: shared hit=22
+                                 ->  Index Scan using locations_pkey on locations o1_0  (cost=0.14..0.89 rows=1 width=30) (actual time=0.000..0.000 rows=1 loops=11)
+                                       Index Cond: (id = r1_0.origin_id)
+                                       Buffers: shared hit=22
+                     ->  Materialize  (cost=0.00..3.21 rows=1 width=30) (actual time=0.000..0.000 rows=1 loops=20)
+                           Buffers: shared hit=2
+                           ->  Seq Scan on locations d1_0  (cost=0.00..3.20 rows=1 width=30) (actual time=0.002..0.004 rows=1 loops=1)
+                                 Filter: (id = 7)
+                                 Rows Removed by Filter: 95
+                                 Buffers: shared hit=2
+               ->  Memoize  (cost=0.29..0.30 rows=1 width=41) (actual time=0.001..0.001 rows=1 loops=20)
+                     Cache Key: te1_0.vehicle_id
+                     Cache Mode: logical
+                     Hits: 0  Misses: 20  Evictions: 0  Overflows: 0  Memory Usage: 3kB
+                     Buffers: shared hit=60
+                     ->  Index Scan using vehicles_pkey on vehicles v1_0  (cost=0.28..0.29 rows=1 width=41) (actual time=0.001..0.001 rows=1 loops=20)
+                           Index Cond: (id = te1_0.vehicle_id)
+                           Buffers: shared hit=60
+         ->  Memoize  (cost=0.15..0.18 rows=1 width=34) (actual time=0.001..0.001 rows=1 loops=20)
+               Cache Key: v1_0.operator_id
+               Cache Mode: logical
+               Hits: 4  Misses: 16  Evictions: 0  Overflows: 0  Memory Usage: 3kB
+               Buffers: shared hit=32
+               ->  Index Scan using bus_operators_pkey on bus_operators o2_0  (cost=0.14..0.17 rows=1 width=34) (actual time=0.001..0.001 rows=1 loops=16)
+                     Index Cond: (id = v1_0.operator_id)
+                     Buffers: shared hit=32
+ Planning:
+   Buffers: shared hit=417
+ Planning Time: 0.979 ms
+ Execution Time: 0.508 ms
+(59 rows)
+```
+
+### T3c — Chỉ điểm đến — count
+
+```sql
+select count(te1_0.id) from trips te1_0 join routes r1_0 on r1_0.id=te1_0.route_id where te1_0.status='SCHEDULED' and te1_0.departure_time>'2026-11-26 08:00:00' and r1_0.destination_id=7
+```
+```
+                                                                     QUERY PLAN                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------
+ Finalize Aggregate  (cost=8514.75..8514.76 rows=1 width=8) (actual time=9.165..10.236 rows=1 loops=1)
+   Buffers: shared hit=5751
+   ->  Gather  (cost=8514.53..8514.74 rows=2 width=8) (actual time=9.130..10.234 rows=3 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=5751
+         ->  Partial Aggregate  (cost=7514.53..7514.54 rows=1 width=8) (actual time=8.310..8.311 rows=1 loops=3)
+               Buffers: shared hit=5751
+               ->  Hash Join  (cost=13.80..7509.00 rows=2211 width=8) (actual time=0.058..8.250 rows=2112 loops=3)
+                     Hash Cond: (te1_0.route_id = r1_0.id)
+                     Buffers: shared hit=5751
+                     ->  Parallel Seq Scan on trips te1_0  (cost=0.00..7335.25 rows=60507 width=16) (actual time=0.006..6.172 rows=64659 loops=3)
+                           Filter: ((departure_time > '2026-11-26 08:00:00'::timestamp without time zone) AND ((status)::text = 'SCHEDULED'::text))
+                           Rows Removed by Filter: 27408
+                           Buffers: shared hit=5609
+                     ->  Hash  (cost=13.53..13.53 rows=22 width=8) (actual time=0.022..0.022 rows=22 loops=3)
+                           Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                           Buffers: shared hit=18
+                           ->  Seq Scan on routes r1_0  (cost=0.00..13.53 rows=22 width=8) (actual time=0.003..0.018 rows=22 loops=3)
+                                 Filter: (destination_id = 7)
+                                 Rows Removed by Filter: 580
+                                 Buffers: shared hit=18
+ Planning:
+   Buffers: shared hit=296
+ Planning Time: 0.341 ms
+ Execution Time: 10.263 ms
+(26 rows)
+```
+
+### Q6 — `countSeats` với hằng `'CONFIRMED'`
+
+```sql
+select coalesce(sum(be1_0.quantity),0) from bookings be1_0 where be1_0.trip_id=29856 and be1_0.status='CONFIRMED'
+```
+```
+                                                                       QUERY PLAN                                                                       
+--------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=8.61..8.62 rows=1 width=8) (actual time=0.029..0.029 rows=1 loops=1)
+   Buffers: shared hit=7
+   ->  Index Only Scan using idx_bookings_trip_confirmed on bookings be1_0  (cost=0.42..8.58 rows=9 width=4) (actual time=0.023..0.025 rows=28 loops=1)
+         Index Cond: (trip_id = 29856)
+         Heap Fetches: 0
+         Buffers: shared hit=7
+ Planning:
+   Buffers: shared hit=137
+ Planning Time: 0.189 ms
+ Execution Time: 0.042 ms
+(10 rows)
+```

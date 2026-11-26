@@ -11,8 +11,14 @@ import java.util.List;
 import java.util.Optional;
 
 public interface SpringDataBookingRepository extends JpaRepository<BookingEntity, Long> {
-    @Query("SELECT COALESCE(SUM(b.quantity), 0) FROM BookingEntity b WHERE b.tripId = :tripId AND b.status = :status")
-    long countSeats(@Param("tripId") Long tripId, @Param("status") BookingStatus status);
+    // Literal status, not a bind parameter: the SQL then carries status = 'CONFIRMED', so the partial
+    // index idx_bookings_trip_confirmed applies without relying on PostgreSQL choosing a custom plan.
+    @Query("""
+        SELECT COALESCE(SUM(b.quantity), 0) FROM BookingEntity b
+        WHERE b.tripId = :tripId
+          AND b.status = com.example.busbooking.domain.enums.BookingStatus.CONFIRMED
+        """)
+    long countSeats(@Param("tripId") Long tripId);
 
     @Query(value = """
         SELECT b FROM BookingEntity b
