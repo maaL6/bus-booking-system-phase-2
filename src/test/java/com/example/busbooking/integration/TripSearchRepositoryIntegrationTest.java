@@ -30,6 +30,11 @@ class TripSearchRepositoryIntegrationTest {
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 10, 20, 8, 0);
     private static final LocalDate DAY = LocalDate.of(2026, 10, 25);
     private static final PageRequest FIRST_PAGE = PageRequest.of(0, 20);
+    // The shared test database may hold bookable trips from other tests or earlier runs, so a search
+    // without an origin/destination filter is read in one big page and narrowed to this fixture's routes.
+    // Assumes the shared test database holds far fewer bookable trips than the page size, so the
+    // fixture's rows are always inside this page.
+    private static final PageRequest EVERYTHING = PageRequest.of(0, 100_000);
 
     @Autowired SpringDataTripRepository repository;
     @Autowired JdbcTemplate jdbc;
@@ -78,10 +83,11 @@ class TripSearchRepositoryIntegrationTest {
 
     @Test
     void noFilterReturnsOnlyBookableTripsOrderedByDepartureThenId() {
-        Page<TripSearchRow> page = repository.searchBookable(null, null, null, null, NOW, FIRST_PAGE);
+        Page<TripSearchRow> page = repository.searchBookable(null, null, null, null, NOW, EVERYTHING);
 
-        assertThat(ids(page)).containsExactly(tripAC, tripAB);
-        assertThat(page.getTotalElements()).isEqualTo(2);
+        // Only the two SCHEDULED future trips of the fixture; the cancelled and the past one are excluded.
+        assertThat(fixtureIds(page)).containsExactly(tripAC, tripAB);
+        assertThat(page.getTotalElements()).isGreaterThanOrEqualTo(2);
     }
 
     @Test
@@ -103,14 +109,13 @@ class TripSearchRepositoryIntegrationTest {
     @Test
     void dateOnlyFiltersWholeDay() {
         Page<TripSearchRow> day = repository.searchBookable(null, null,
-                DAY.atStartOfDay(), DAY.plusDays(1).atStartOfDay(), NOW, FIRST_PAGE);
+                DAY.atStartOfDay(), DAY.plusDays(1).atStartOfDay(), NOW, EVERYTHING);
         Page<TripSearchRow> nextDay = repository.searchBookable(null, null,
-                DAY.plusDays(1).atStartOfDay(), DAY.plusDays(2).atStartOfDay(), NOW, FIRST_PAGE);
+                DAY.plusDays(1).atStartOfDay(), DAY.plusDays(2).atStartOfDay(), NOW, EVERYTHING);
 
-        assertThat(ids(day)).containsExactly(tripAC, tripAB);
-        assertThat(day.getTotalElements()).isEqualTo(2);
-        assertThat(nextDay.getContent()).isEmpty();
-        assertThat(nextDay.getTotalElements()).isZero();
+        assertThat(fixtureIds(day)).containsExactly(tripAC, tripAB);
+        assertThat(day.getTotalElements()).isGreaterThanOrEqualTo(2);
+        assertThat(fixtureIds(nextDay)).isEmpty();
     }
 
     @Test
@@ -146,16 +151,25 @@ class TripSearchRepositoryIntegrationTest {
 
     @Test
     void totalElementsMatchesFilterNotPageSize() {
+        // The count query joins route only when an origin/destination filter is present. Without one the
+        // table may hold other trips, so the total is compared with the size of the full result instead.
+        Page<TripSearchRow> everything = repository.searchBookable(null, null, null, null, NOW, EVERYTHING);
         Page<TripSearchRow> page = repository.searchBookable(null, null, null, null, NOW, PageRequest.of(0, 1));
 
-        assertThat(ids(page)).containsExactly(tripAC);
-        assertThat(page.getTotalElements()).isEqualTo(2);
+        assertThat(page.getContent()).hasSize(1);
+        assertThat(everything.getTotalElements()).isEqualTo(everything.getContent().size());
+        assertThat(page.getTotalElements()).isEqualTo(everything.getTotalElements());
+        assertThat(page.getTotalElements()).isGreaterThanOrEqualTo(2);
 
-        Page<TripSearchRow> second = repository.searchBookable(null, null, null, null, NOW, PageRequest.of(1, 1));
+        // With the origin filter the fixture is the whole result, so paging is exact.
+        Page<TripSearchRow> first = repository.searchBookable(locationA, null, null, null, NOW, PageRequest.of(0, 1));
+        assertThat(ids(first)).containsExactly(tripAC);
+        assertThat(first.getTotalElements()).isEqualTo(2);
+
+        Page<TripSearchRow> second = repository.searchBookable(locationA, null, null, null, NOW, PageRequest.of(1, 1));
         assertThat(ids(second)).containsExactly(tripAB);
         assertThat(second.getTotalElements()).isEqualTo(2);
 
-        // The count query joins route only when an origin/destination filter is present.
         Page<TripSearchRow> byOrigin = repository.searchBookable(locationA, null, null, null, NOW, PageRequest.of(0, 1));
         assertThat(ids(byOrigin)).containsExactly(tripAC);
         assertThat(byOrigin.getTotalElements()).isEqualTo(2);
@@ -186,6 +200,13 @@ class TripSearchRepositoryIntegrationTest {
 
     private static List<Long> ids(Page<TripSearchRow> page) {
         return page.getContent().stream().map(TripSearchRow::id).toList();
+    }
+
+    /** Ids of the rows that belong to this test's own routes, in the order the query returned them. */
+    private List<Long> fixtureIds(Page<TripSearchRow> page) {
+        return page.getContent().stream()
+                .filter(row -> row.routeId().equals(routeAB) || row.routeId().equals(routeAC))
+                .map(TripSearchRow::id).toList();
     }
 
     private Long insertLocation(String name) {

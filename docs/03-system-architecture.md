@@ -40,7 +40,7 @@ flowchart TB
 | Security | `security`, `security/ratelimit` | Xác thực JWT, mã hóa mật khẩu, HMAC OTP, giới hạn tần suất và xử lý lỗi truy cập |
 | Notification | `notification` | Adapter gửi email xác minh qua SMTP |
 | Cross-cutting | `config`, `exception` | Cấu hình ứng dụng, OpenAPI, biểu diễn lỗi HTTP và xử lý exception tập trung |
-| Persistence schema | `src/main/resources/db/migration` | Các migration Flyway cho PostgreSQL (V1–V16 trong cây source được cung cấp) |
+| Persistence schema | `src/main/resources/db/migration` | Các migration Flyway cho PostgreSQL (V1–V18 trong cây source được cung cấp) |
 
 ### API layer
 
@@ -258,7 +258,7 @@ Việc ánh xạ lỗi sang HTTP 400/401/403/404/409 phải căn cứ vào handl
 
 ### Database
 
-Ứng dụng sử dụng **PostgreSQL**; phần `data` sử dụng **Spring Data JPA** cùng **JdbcTemplate** cho OTP/quản lý role; `email_verifications` không có JPA Entity riêng. `Flyway` lưu lịch sử thay đổi schema trong `src/main/resources/db/migration/` với các file V1–V16 theo cây source được cung cấp.
+Ứng dụng sử dụng **PostgreSQL**; phần `data` sử dụng **Spring Data JPA** cùng **JdbcTemplate** cho OTP/quản lý role; `email_verifications` không có JPA Entity riêng. `Flyway` lưu lịch sử thay đổi schema trong `src/main/resources/db/migration/` với các file V1–V18 theo cây source được cung cấp.
 
 Tài liệu thiết kế bảng, khóa ngoại, constraint và index: [`02-database-design.md`](02-database-design.md).
 

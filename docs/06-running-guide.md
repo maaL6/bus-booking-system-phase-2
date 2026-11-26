@@ -42,7 +42,7 @@ docker compose version
 
    | Nhóm | Biến tiêu biểu |
    |---|---|
-   | Database | `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`; timeout (ms): `DB_LOCK_TIMEOUT_MS` (mặc định `2000`, `lock_timeout`), `DB_STATEMENT_TIMEOUT_MS` (mặc định `3000`, `statement_timeout`), `DB_POOL_TIMEOUT_MS` (mặc định `3000`, thời gian chờ connection từ Hikari). Vượt các ngưỡng này API trả `503 SERVICE_BUSY`. Flyway dùng cùng connection nên chịu các giá trị này: V1–V16 chạy với `lock_timeout`/`statement_timeout` mặc định của connection; V17, V18 tự đặt `SET LOCAL statement_timeout = 0` (không giới hạn thời gian câu lệnh) và `SET LOCAL lock_timeout = '5s'` (vẫn giới hạn chờ khóa 5 giây) |
+   | Database | `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`; timeout (ms): `DB_LOCK_TIMEOUT_MS` (mặc định `2000`, `lock_timeout`), `DB_STATEMENT_TIMEOUT_MS` (mặc định `3000`, `statement_timeout`), `DB_POOL_TIMEOUT_MS` (mặc định `3000`, thời gian chờ connection từ Hikari). Vượt các ngưỡng này API trả `503 SERVICE_BUSY`. Flyway dùng cùng connection nên chịu các giá trị này: V1–V15 chạy với `lock_timeout`/`statement_timeout` mặc định của connection; V16, V17, V18 tự đặt `SET LOCAL lock_timeout = '5s'` (chờ khóa tối đa 5 giây), riêng V17 và V18 còn đặt `SET LOCAL statement_timeout = 0` (không giới hạn thời gian câu lệnh) |
    | JWT | `JWT_SECRET`, `JWT_EXPIRATION_MS`, `JWT_ISSUER` |
    | OTP | `EMAIL_OTP_SECRET` |
    | SMTP | `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_AUTH`, `SMTP_STARTTLS`; profile `dev` cố định host `localhost`, dùng `SPRING_MAIL_HOST` để override host |
@@ -81,6 +81,21 @@ docker compose logs -f
 Thoát chế độ xem log bằng `Ctrl+C` (không dừng container).
 
 **Bước 4.** Mở Swagger tại `http://localhost:8086/swagger-ui/index.html`, Mailpit UI tại `http://localhost:8026`; đối chiếu **cổng host trong `docker compose ps`** nếu môi trường đã đổi cổng. Việc backend trả HTTP không xác nhận luồng OTP hoạt động khi còn hạn chế SMTP nêu trên.
+
+**Bước 5.** Kiểm tra sức khỏe ứng dụng. Ba endpoint công khai (không cần token, không hiện chi tiết thành phần); mọi đường dẫn `/actuator/**` khác bị từ chối:
+
+| Endpoint | Ý nghĩa |
+|---|---|
+| `GET /actuator/health` | Trạng thái tổng hợp. |
+| `GET /actuator/health/liveness` | Tiến trình còn sống; không phụ thuộc database. |
+| `GET /actuator/health/readiness` | Sẵn sàng nhận request: gồm `readinessState` và kết nối database (`db`). Database lỗi hoặc cạn connection thì trả `503 {"status":"DOWN"}`. SMTP không nằm trong health, nên mail lỗi không làm ứng dụng bị loại khỏi vòng phục vụ. |
+
+```powershell
+curl http://localhost:8086/actuator/health/readiness
+docker inspect --format '{{.State.Health.Status}}' busbooking-backend
+```
+
+Image backend chạy bằng user không phải root (UID `10001`) và có `HEALTHCHECK` gọi readiness mỗi 10 giây (chờ khởi động 40 giây); `docker compose ps` hiển thị `healthy` khi readiness `UP`. Khi database lỗi hoặc cạn pool connection, probe của Docker (timeout 3 giây) thường hết giờ chờ chứ không kịp nhận `503`; kết quả vẫn như nhau: container chuyển `unhealthy` sau 5 lần thất bại liên tiếp.
 
 **Dừng hệ thống** (không xóa database volume):
 
@@ -200,7 +215,7 @@ Baseline hiệu năng GET Trip / POST Booking Pha 1 trên Kaggle CPU, script Loc
 | Hiện tượng | Kiểm tra / xử lý |
 |---|---|
 | `Connection refused` PostgreSQL | `docker compose ps` hoặc `docker ps`; kiểm tra đúng **cổng host**, database, user, password và network |
-| Flyway checksum mismatch / missing table | Đối chiếu migration **V1–V16** với lịch sử DB; **không tự ý sửa migration cũ, tắt validation hoặc chạy `flyway repair`** để che lỗi |
+| Flyway checksum mismatch / missing table | Đối chiếu migration **V1–V18** với lịch sử DB; **không tự ý sửa migration cũ, tắt validation hoặc chạy `flyway repair`** để che lỗi |
 | Backend không lên vì JWT/OTP secret | Kiểm tra hai secret Base64 khác nhau, tối thiểu 32 byte sau giải mã |
 | Không nhận OTP | Kiểm tra SMTP và Mailpit; profile `dev` cố định host `localhost`, cần `SPRING_MAIL_HOST` để override. Compose chưa chuyển biến này; backend local cần SMTP publish ra host |
 | Swagger trả 404 | Kiểm tra profile `dev`, `API_DOCS_ENABLED` và cổng publish backend |
