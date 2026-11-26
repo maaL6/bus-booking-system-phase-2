@@ -12,11 +12,10 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDateTime;
-import java.util.List;
 import java.util.Optional;
 
 public interface SpringDataTripRepository
-        extends JpaRepository<TripEntity, Long> {
+        extends JpaRepository<TripEntity, Long>, TripSearchRepository {
 
     @Query(value = """
         SELECT t FROM TripEntity t
@@ -38,81 +37,6 @@ public interface SpringDataTripRepository
     Page<TripEntity> findForAdmin(Long routeId, com.example.busbooking.domain.enums.TripStatus status,
                                   LocalDateTime start, LocalDateTime end,
                                   boolean skipRoute, boolean skipStatus, boolean skipDate, Pageable pageable);
-
-    default Page<TripEntity> searchBookable(
-            Long originId,
-            Long destinationId,
-            LocalDateTime departureDate,
-            LocalDateTime departureDateEnd,
-            LocalDateTime departsAfter,
-            Pageable pageable
-    ) {
-        if ((departureDate == null) != (departureDateEnd == null)) {
-            throw new IllegalArgumentException(
-                    "Departure date range must have both bounds"
-            );
-        }
-
-        return searchFiltered(
-                originId,
-                destinationId,
-                departureDate,
-                departureDateEnd,
-                departsAfter,
-                originId == null,
-                destinationId == null,
-                departureDate == null,
-                pageable
-        );
-    }
-
-    @Query(value = """
-        SELECT t
-        FROM TripEntity t
-        JOIN FETCH t.route r
-        JOIN FETCH r.origin
-        JOIN FETCH r.destination
-        JOIN FETCH t.vehicle v
-        JOIN FETCH v.operator
-        WHERE t.status = com.example.busbooking.domain.enums.TripStatus.SCHEDULED
-          AND t.departureTime > :departsAfter
-          AND (:skipOrigin = true OR r.origin.id = :originId)
-          AND (:skipDestination = true OR r.destination.id = :destinationId)
-          AND (
-              :skipDate = true
-              OR (
-                  t.departureTime >= :departureDate
-                  AND t.departureTime < :departureDateEnd
-              )
-          )
-        ORDER BY t.departureTime ASC, t.id ASC
-        """, countQuery = """
-        SELECT count(t)
-        FROM TripEntity t
-        JOIN t.route r
-        WHERE t.status = com.example.busbooking.domain.enums.TripStatus.SCHEDULED
-          AND t.departureTime > :departsAfter
-          AND (:skipOrigin = true OR r.origin.id = :originId)
-          AND (:skipDestination = true OR r.destination.id = :destinationId)
-          AND (
-              :skipDate = true
-              OR (
-                  t.departureTime >= :departureDate
-                  AND t.departureTime < :departureDateEnd
-              )
-          )
-        """)
-    Page<TripEntity> searchFiltered(
-            @Param("originId") Long originId,
-            @Param("destinationId") Long destinationId,
-            @Param("departureDate") LocalDateTime departureDate,
-            @Param("departureDateEnd") LocalDateTime departureDateEnd,
-            @Param("departsAfter") LocalDateTime departsAfter,
-            @Param("skipOrigin") boolean skipOrigin,
-            @Param("skipDestination") boolean skipDestination,
-            @Param("skipDate") boolean skipDate,
-            Pageable pageable
-    );
 
     @Query(value = """
         SELECT t

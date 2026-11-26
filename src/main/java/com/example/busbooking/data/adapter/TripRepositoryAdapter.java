@@ -4,6 +4,7 @@ import com.example.busbooking.business.port.repository.TripRepository;
 import com.example.busbooking.data.entity.TripEntity;
 import com.example.busbooking.data.mapper.TripPersistenceMapper;
 import com.example.busbooking.data.repository.SpringDataTripRepository;
+import com.example.busbooking.data.repository.TripSearchRow;
 import com.example.busbooking.domain.model.Trip;
 import com.example.busbooking.business.paging.PageQuery;
 import com.example.busbooking.business.paging.PageResult;
@@ -65,14 +66,16 @@ public class TripRepositoryAdapter implements TripRepository {
         Objects.requireNonNull(departsAfter, "departsAfter");
         Objects.requireNonNull(page, "page");
 
-        return toResult(springDataTripRepository.searchBookable(
+        Page<TripSearchRow> rows = springDataTripRepository.searchBookable(
                 originId,
                 destinationId,
                 departureDate == null ? null : departureDate.atStartOfDay(),
                 departureDate == null ? null : departureDate.plusDays(1).atStartOfDay(),
                 departsAfter,
                 PageRequest.of(page.page(), page.size())
-        ), page);
+        );
+        return new PageResult<>(rows.getContent().stream().map(tripPersistenceMapper::toDomain).toList(),
+                page, rows.getTotalElements());
     }
 
     private PageResult<Trip> toResult(Page<TripEntity> entities, PageQuery page) {
