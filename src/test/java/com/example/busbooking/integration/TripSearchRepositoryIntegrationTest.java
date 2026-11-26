@@ -157,8 +157,9 @@ class TripSearchRepositoryIntegrationTest {
         Page<TripSearchRow> page = repository.searchBookable(null, null, null, null, NOW, PageRequest.of(0, 1));
 
         assertThat(page.getContent()).hasSize(1);
-        assertThat(everything.getTotalElements()).isEqualTo(everything.getContent().size());
-        assertThat(page.getTotalElements()).isEqualTo(everything.getTotalElements());
+        // The one-row page is full, so Spring runs the count query; it must equal the rows the large page
+        // really returned (a large page is not full, so its own total is just its content size).
+        assertThat(page.getTotalElements()).isEqualTo(everything.getContent().size());
         assertThat(page.getTotalElements()).isGreaterThanOrEqualTo(2);
 
         // With the origin filter the fixture is the whole result, so paging is exact.

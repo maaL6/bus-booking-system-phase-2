@@ -1,6 +1,8 @@
 package com.example.busbooking.exception;
 
 import com.example.busbooking.domain.exception.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.*;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.*;
@@ -10,6 +12,8 @@ import java.util.*;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
     private final ApiErrorWriter errors;
     public GlobalExceptionHandler(ApiErrorWriter errors) { this.errors = errors; }
 
@@ -157,6 +161,8 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     public ResponseEntity<Object> unexpected(Exception error, WebRequest request) {
         if (DatabaseBusy.matches(error)) {
             // lock_timeout, statement_timeout or an exhausted pool: fail fast and let the client retry.
+            var servletRequest = ((ServletWebRequest) request).getRequest();
+            DatabaseBusy.warn(log, servletRequest.getMethod(), servletRequest.getRequestURI(), error);
             HttpHeaders headers = new HttpHeaders();
             headers.set(HttpHeaders.RETRY_AFTER, DatabaseBusy.RETRY_AFTER_SECONDS);
             return reply(request, DatabaseBusy.STATUS, DatabaseBusy.CODE, DatabaseBusy.MESSAGE, Map.of(), headers);

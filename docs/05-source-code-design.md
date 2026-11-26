@@ -236,7 +236,7 @@ Ví dụ ở mức thành phần, không thay thế đặc tả API:
 6. Có giá: service lưu Booking `CONFIRMED` với `unitPrice` là giá vừa trả về, trong cùng `@Transactional`; lỗi lưu làm rollback cả phần trừ ghế. Không có hàng nào được cập nhật: service mới đọc Trip (`findById`) để chọn lỗi — không thấy chuyến (404), chuyến khác `SCHEDULED` hoặc đã quá giờ đặt (400 `BUSINESS_ERROR`), còn lại là thiếu ghế (409 `INSUFFICIENT_SEATS`).
 7. Kết quả được ánh xạ thành `BookingResponse` và trả về client.
 
-Một lượt đặt vé thành công chỉ còn hai câu SQL nghiệp vụ: `UPDATE trips` và `INSERT INTO bookings` (trước đây là `SELECT ... FOR NO KEY UPDATE`, năm câu nạp route/location/vehicle/operator, `UPDATE` rồi `INSERT`).
+Một lượt đặt vé thành công không kèm `Idempotency-Key` chỉ còn hai câu SQL nghiệp vụ: `UPDATE trips` và `INSERT INTO bookings`; có `Idempotency-Key` là bốn câu: `INSERT` dòng khóa vào `booking_idempotency`, `UPDATE trips`, `INSERT INTO bookings`, rồi `UPDATE` dòng khóa để gắn booking (trước đây là `SELECT ... FOR NO KEY UPDATE`, năm câu nạp route/location/vehicle/operator, `UPDATE` rồi `INSERT`).
 
 Đồng thời: câu `UPDATE` có điều kiện giữ khóa hàng Trip đến khi commit, nên hai lượt đặt cùng chuyến xếp hàng và lượt sau đánh giá lại `available_seats >= ?` trên dữ liệu mới. `TripService.update/cancel` (quản trị) vẫn khóa Trip bằng `findByIdForUpdate`; câu `UPDATE` của đặt vé chờ khóa đó rồi đánh giá lại `status = 'SCHEDULED'`, còn hủy chuyến chạy sau một lượt đặt đã commit sẽ thấy booking `CONFIRMED` và bị từ chối. Vì vậy không có booking `CONFIRMED` nào nằm trên chuyến `CANCELLED`.
 
@@ -310,6 +310,10 @@ Mũi tên adapter trỏ đến port biểu thị **dependency inversion**: Busin
 | Business | `BookingServiceTest`, `TripServiceTest`, `OperatorServiceTest`, `RoleManagementServiceTest` |
 | Persistence | `AuthPersistenceIntegrationTest`, `TripRepositoryAdapterTest` |
 | Integration | `TripBookingIntegrationTest`, `CoreCatalogWorkflowIntegrationTest`, `AdminManagementIntegrationTest` |
+| Idempotency | `BookingIdempotencyIntegrationTest`: phát lại cùng khóa trả cùng booking, khóa dùng với request khác bị `422`, nhiều request đồng thời cùng khóa chỉ tạo một booking, kiểm tra khóa và trường hành khách |
+| Timeout DB | `DatabaseTimeoutIntegrationTest`: `lock_timeout`, `statement_timeout` và pool cạn đều trả `503 SERVICE_BUSY` nhanh, có ghi log WARN không lộ SQL |
+| Health | `HealthEndpointIntegrationTest`: health/liveness/readiness công khai và không lộ chi tiết thành phần, readiness gồm database, SMTP lỗi không làm health `DOWN`, các đường dẫn Actuator khác bị từ chối |
+| Truy vấn / migration | `TripSearchRepositoryIntegrationTest`: tìm chuyến theo điểm đi, điểm đến, ngày và thứ tự, `totalElements` đúng khi phân trang; `QueryIndexMigrationIntegrationTest`: V17 tạo đủ các index và các index từng phần chỉ phủ chuyến `SCHEDULED` / booking `CONFIRMED` |
 | Security / Notification | `JwtAuthenticationFilterTest`, `JwtServiceTest`, `AuthRequestRateLimiterTest`, `SmtpEmailVerificationSenderTest` |
 
 Bài kiểm thử tải trên Kaggle CPU được lưu riêng trong `load-tests/`, tránh nhầm với unit/integration test Maven.

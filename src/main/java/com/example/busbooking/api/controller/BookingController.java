@@ -4,6 +4,10 @@ import com.example.busbooking.api.dto.common.PageResponse;
 import com.example.busbooking.business.paging.PageQuery;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import com.example.busbooking.exception.ErrorResponse;
 import com.example.busbooking.api.dto.booking.*;
 import com.example.busbooking.api.mapper.BookingDtoMapper;
 import com.example.busbooking.business.service.BookingService;
@@ -32,9 +36,17 @@ public class BookingController {
     @Operation(summary = "Book seats on a trip",
             description = "With an Idempotency-Key, repeating the same request returns the booking created first "
                     + "(201, current status); reusing the key with a different request is rejected with 422.")
+    // Declaring any @ApiResponse replaces springdoc's generated default, so the success response is kept explicitly.
+    @ApiResponse(responseCode = "200", description = "OK",
+            content = @Content(schema = @Schema(implementation = BookingResponse.class)))
+    @ApiResponse(responseCode = "422", description = "IDEMPOTENCY_KEY_REUSED: the key was already used for a different request",
+            content = @Content(schema = @Schema(implementation = ErrorResponse.class)))
+    @ApiResponse(responseCode = "503", description = "SERVICE_BUSY: the database is busy; retry shortly (with the same Idempotency-Key)",
+            content = @Content(schema = @Schema(implementation = ErrorResponse.class)))
     public ResponseEntity<BookingResponse> create(@Valid @RequestBody BookingRequest request,
                                                    @Parameter(description = "Optional; 1-64 characters of letters, digits, '-' or '_'. "
-                                                           + "Scoped to the authenticated user.")
+                                                           + "Scoped to the authenticated user.",
+                                                           schema = @Schema(type = "string", pattern = "^[A-Za-z0-9_-]{1,64}$", maxLength = 64))
                                                    @RequestHeader(value = "Idempotency-Key", required = false)
                                                    String idempotencyKey,
                                                    Authentication authentication) {

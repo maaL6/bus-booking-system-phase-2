@@ -49,6 +49,8 @@ docker compose version
    | Docs / môi trường | `SPRING_PROFILES_ACTIVE`, `API_DOCS_ENABLED` |
    | Đặt vé | `BOOKING_TIME_ZONE` (mặc định `Asia/Ho_Chi_Minh`, phải khớp múi giờ của `departure_time` đã lưu), `BOOKING_CUTOFF_MINUTES` (mặc định `0`: bán đến giờ khởi hành) |
 
+   **Timeout database và Compose:** Compose chuyển ba biến `DB_LOCK_TIMEOUT_MS`, `DB_STATEMENT_TIMEOUT_MS`, `DB_POOL_TIMEOUT_MS` vào backend (mặc định `2000`/`3000`/`3000`), nên đặt chúng trong `.env` là có hiệu lực. Các timeout này được gửi tới PostgreSQL qua tham số `options` lúc khởi tạo kết nối của pgJDBC; bộ gom connection như PgBouncer ở chế độ transaction từ chối hoặc bỏ qua tham số này. Khi đi qua pooler, đặt timeout theo role hoặc database (`ALTER ROLE ... SET lock_timeout = '2s'`, tương tự `statement_timeout`).
+
    **Chú ý:** `.env.example` hiện ghi DB ở `5433/busbooking`, khác Compose (`5435/busbooking_dev_fresh`); dùng đúng URL của môi trường thực tế. Spring Boot chạy **trực tiếp bằng Maven không tự đọc `.env`**; Compose chỉ chuyển các biến đã khai báo trong `environment` vào backend, không tự chuyển mọi biến trong `.env`.
 
 > **Dữ liệu tạo trước bản sửa múi giờ:** trước đây cấu hình `hibernate.jdbc.time_zone=UTC` làm backend chạy ở múi giờ `Asia/Ho_Chi_Minh` (như Compose) lưu giờ chuyến/booking lệch −7 giờ so với giờ Việt Nam. Database dev tạo bằng API trước bản sửa nên được tạo lại: `docker compose down -v` rồi khởi động lại.
@@ -96,6 +98,10 @@ docker inspect --format '{{.State.Health.Status}}' busbooking-backend
 ```
 
 Image backend chạy bằng user không phải root (UID `10001`) và có `HEALTHCHECK` gọi readiness mỗi 10 giây (chờ khởi động 40 giây); `docker compose ps` hiển thị `healthy` khi readiness `UP`. Khi database lỗi hoặc cạn pool connection, probe của Docker (timeout 3 giây) thường hết giờ chờ chứ không kịp nhận `503`; kết quả vẫn như nhau: container chuyển `unhealthy` sau 5 lần thất bại liên tiếp.
+
+Readiness gồm kiểm tra database và dùng chung pool với ứng dụng: lúc cao điểm, khi pool cạn, mọi instance có thể báo not-ready cùng lúc. Thành phần dùng readiness ở đợt 2 (health check của gateway) cần ngưỡng thất bại dài hơn một đỉnh tải, hoặc một health check riêng.
+
+> **Migration V17 trên database đang chạy:** V17 dùng `CREATE INDEX` thường, chặn ghi vào `trips` và `bookings` trong lúc xây index (khoảng 0.5 giây trên bộ ~276k chuyến). Áp dụng vào lúc ít tải khi database đang phục vụ.
 
 **Dừng hệ thống** (không xóa database volume):
 

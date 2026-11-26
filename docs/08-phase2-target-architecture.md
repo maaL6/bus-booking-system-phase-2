@@ -1,6 +1,6 @@
 # 8. Sơ đồ kiến trúc mục tiêu Pha 2
 
-> **Trạng thái:** đợt 1 đã triển khai (index V17, projection tìm chuyến, giữ ghế nguyên tử, `Idempotency-Key`, validation, timeout DB, health endpoint, siết image Docker). Từ đợt 0 mới có bộ dữ liệu lớn và CI; chưa đo lại tải, chưa có Prometheus/Grafana. Đợt 2–5 chưa triển khai.
+> **Trạng thái:** đợt 1 đã triển khai (index V17, projection tìm chuyến, giữ ghế nguyên tử, `Idempotency-Key`, validation, timeout DB, health endpoint, siết image Docker). Từ đợt 0 mới có bộ dữ liệu lớn và CI; chưa đo lại tải, chưa có Prometheus/Grafana. Đợt 2–5 chưa triển khai. Chưa làm trong đợt 1: `/api/v2` và keyset pagination; phân trang danh sách admin danh mục; các mục Compose của 7.10.2 (bỏ `container_name`, giới hạn CPU/RAM, sửa SMTP profile dev, layered jar); `pg_stat_statements`; retry deadlock/lỗi tuần tự hóa; `CREATE INDEX CONCURRENTLY`; virtual threads; cổng quản trị riêng cho Actuator; job dọn `booking_idempotency`.
 > **Căn cứ:** [07-phase2-architecture-proposal.md](07-phase2-architecture-proposal.md). Tài liệu này chỉ minh họa bằng sơ đồ; lý do, rủi ro và cách đo xem tại tài liệu 07.
 
 Mỗi phần dưới đây gồm một sơ đồ nhỏ về **một vấn đề**, kèm so sánh ngắn **Pha 1 → Pha 2**.

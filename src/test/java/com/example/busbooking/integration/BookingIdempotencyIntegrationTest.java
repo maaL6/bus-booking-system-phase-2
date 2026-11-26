@@ -130,7 +130,8 @@ class BookingIdempotencyIntegrationTest {
 
     @Test
     void concurrentSameKeyCreatesExactlyOneBooking() throws Exception {
-        int threads = 8;
+        // Test pool is 5 connections; 4 threads keep one spare, so the leader can always commit within lock_timeout.
+        int threads = 4;
         String token = token(userId);
         ExecutorService pool = Executors.newFixedThreadPool(threads);
         try {

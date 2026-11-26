@@ -491,7 +491,9 @@
                         "description": "Optional; 1-64 characters of letters, digits, '-' or '_'. Scoped to the authenticated user.",
                         "required": false,
                         "schema": {
-                            "type": "string"
+                            "type": "string",
+                            "maxLength": 64,
+                            "pattern": "^[A-Za-z0-9_-]{1,64}$"
                         }
                     }
                 ],
@@ -512,6 +514,26 @@
                             "*/*": {
                                 "schema": {
                                     "$ref": "#/components/schemas/BookingResponse"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "IDEMPOTENCY_KEY_REUSED: the key was already used for a different request",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "SERVICE_BUSY: the database is busy; retry shortly (with the same Idempotency-Key)",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
                                 }
                             }
                         }

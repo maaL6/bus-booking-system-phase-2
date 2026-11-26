@@ -43,4 +43,11 @@ class QueryIndexMigrationIntegrationTest {
             assertThat(def).contains("WHERE").contains("SCHEDULED");
         }
     }
+
+    @Test
+    void confirmedBookingsIndexOnlyCoversConfirmedBookings() {
+        String def = jdbc.queryForObject(
+                "SELECT indexdef FROM pg_indexes WHERE indexname = ?", String.class, "idx_bookings_trip_confirmed");
+        assertThat(def).contains("CONFIRMED").contains("quantity");
+    }
 }

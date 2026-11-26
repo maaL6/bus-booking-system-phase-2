@@ -8,9 +8,12 @@ import jakarta.persistence.PersistenceContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.dao.QueryTimeoutException;
@@ -51,6 +54,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
+@ExtendWith(OutputCaptureExtension.class)
 class DatabaseTimeoutIntegrationTest {
 
     private static final String KEY = "timeout-key-1";
@@ -128,8 +132,10 @@ class DatabaseTimeoutIntegrationTest {
     private Long vehicleId;
     private Long tripId;
 
+    private static boolean warmedUp;
+
     @BeforeEach
-    void seed() {
+    void seed() throws Exception {
         userId = insertUser("user_" + fixture + "@example.com", "USER");
         adminId = insertUser("admin_" + fixture + "@example.com", "ADMIN");
         originId = insertLocation("Origin " + fixture);
@@ -151,6 +157,19 @@ class DatabaseTimeoutIntegrationTest {
                 INSERT INTO trips (route_id, vehicle_id, departure_time, arrival_time, price, available_seats, status)
                 VALUES (?, ?, ?, ?, ?, 4, 'SCHEDULED') RETURNING id
                 """, Long.class, routeId, vehicleId, departure, departure.plusHours(2), new BigDecimal("150000.00"));
+        warmUp();
+    }
+
+    /**
+     * Pays the one-off cold-start cost (MVC and security wiring, the JIT, the first pooled connections) once,
+     * so it cannot eat into the roughly 2 s of headroom the first timed test has over its timeout.
+     */
+    private void warmUp() throws Exception {
+        if (warmedUp) return;
+        mvc.perform(get("/api/trips")).andReturn();
+        mvc.perform(get("/api/users/me/bookings").header("Authorization", "Bearer " + jwt.issue(userId).value()))
+                .andReturn();
+        warmedUp = true;
     }
 
     @AfterEach
@@ -275,6 +294,42 @@ class DatabaseTimeoutIntegrationTest {
         assertThat(thrown.ms()).as("elapsed (ms)").isLessThan(STATEMENT_BOUND_MS);
     }
 
+    @Test
+    void busyAnsweredByTheHandlerIsLoggedWithoutSqlOrValues(CapturedOutput output) throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        Future<?> lock = holdInTransaction(release, "SELECT id FROM trips WHERE id = ? FOR UPDATE", tripId);
+
+        MockHttpServletResponse response = book(null);
+        release.countDown();
+        lock.get(10, TimeUnit.SECONDS);
+
+        assertServiceBusy(response);
+        assertBusyLogged(output.getAll(), "POST /api/bookings", "jakarta.persistence.PessimisticLockException");
+    }
+
+    @Test
+    void busyAnsweredByTheFilterBoundaryIsLoggedWithoutSqlOrValues(CapturedOutput output) throws Exception {
+        String token = jwt.issue(userId).value();
+        Timed<MockHttpServletResponse> response = withPoolExhausted(() -> mvc.perform(post("/api/bookings")
+                .header("Authorization", "Bearer " + token).contentType(APPLICATION_JSON).content(bookingBody()))
+                .andReturn().getResponse());
+
+        assertServiceBusy(response.value());
+        assertBusyLogged(output.getAll(), "POST /api/bookings",
+                "org.springframework.transaction.CannotCreateTransactionException");
+    }
+
+    /** Exactly one WARN for the request: method, path, exception class name; never SQL, values or messages. */
+    private void assertBusyLogged(String log, String requestLine, String exceptionClass) {
+        // MockMvc's own result printing also echoes the response body, so look at log-framework WARN lines only.
+        List<String> warnings = log.lines().filter(line -> line.contains(" WARN ")).toList();
+        List<String> busy = warnings.stream().filter(line -> line.contains("SERVICE_BUSY")).toList();
+        assertThat(busy).as("SERVICE_BUSY WARN lines in:%n%s", log).hasSize(1);
+        assertThat(busy.get(0)).contains(requestLine).contains(exceptionClass);
+        assertThat(String.join("\n", warnings)).doesNotContain("pg_sleep").doesNotContain("UPDATE")
+                .doesNotContain("SELECT").doesNotContain("INSERT").doesNotContain(fixture).doesNotContain("0901234567");
+    }
+
     /**
      * Holds every connection of the pool while {@code action} runs; only the action is timed, not the
      * opening of the held connections.
@@ -296,7 +351,7 @@ class DatabaseTimeoutIntegrationTest {
 
     /**
      * Runs {@code sql} in a transaction on another thread and keeps it open (uncommitted) until
-     * {@code release} fires or 5 seconds pass, then rolls it back. Returns once the statement has run.
+     * {@code release} fires or 10 seconds pass, then rolls it back. Returns once the statement has run.
      */
     private Future<?> holdInTransaction(CountDownLatch release, String sql, Object... args) throws Exception {
         CountDownLatch acquired = new CountDownLatch(1);
@@ -309,7 +364,9 @@ class DatabaseTimeoutIntegrationTest {
             }
             acquired.countDown();
             try {
-                release.await(5, TimeUnit.SECONDS);
+                // A generous cap, so a slow booking cannot outlive the lock and slip through as a 201; the tests
+                // release the holder as soon as their assertion has what it needs.
+                release.await(10, TimeUnit.SECONDS);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             }
