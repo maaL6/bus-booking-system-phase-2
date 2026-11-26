@@ -1,5 +1,6 @@
 package com.example.busbooking.exception;
 
+import org.slf4j.Logger;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.transaction.CannotCreateTransactionException;
@@ -20,6 +21,24 @@ public final class DatabaseBusy {
     // Checks only the exception itself (and, for the PersistenceException rule, its direct cause) on purpose:
     // walking the whole cause chain would be too broad and could turn unrelated wrapped errors into 503.
     public static boolean matches(Throwable error) {
+        return matchesItself(error) || matchesThroughCause(error);
+    }
+
+    /**
+     * One WARN line for a request answered with 503, so operators can see lock, statement and pool timeouts.
+     * Only the request method and path and exception class names are logged, never a message (which may carry
+     * SQL or values), parameters, headers or the body.
+     */
+    public static void warn(Logger log, String method, String path, Throwable error) {
+        if (!matchesItself(error) && matchesThroughCause(error)) {
+            log.warn("{}: {} {} failed with {} caused by {}", CODE, method, path,
+                    error.getClass().getName(), error.getCause().getClass().getName());
+        } else {
+            log.warn("{}: {} {} failed with {}", CODE, method, path, error.getClass().getName());
+        }
+    }
+
+    private static boolean matchesItself(Throwable error) {
         // Spring Data repositories (and their fragments) translate timeouts to Spring's
         // PessimisticLockingFailureException / QueryTimeoutException, and a pool timeout when a transaction
         // starts to CannotCreateTransactionException. Native SQL run directly on the EntityManager (seat
@@ -34,8 +53,11 @@ public final class DatabaseBusy {
                 || error instanceof CannotCreateTransactionException
                 || error instanceof jakarta.persistence.PessimisticLockException
                 || error instanceof jakarta.persistence.LockTimeoutException
-                || error instanceof jakarta.persistence.QueryTimeoutException
-                || error instanceof jakarta.persistence.PersistenceException
-                        && error.getCause() instanceof org.hibernate.QueryTimeoutException;
+                || error instanceof jakarta.persistence.QueryTimeoutException;
+    }
+
+    private static boolean matchesThroughCause(Throwable error) {
+        return error instanceof jakarta.persistence.PersistenceException
+                && error.getCause() instanceof org.hibernate.QueryTimeoutException;
     }
 }
