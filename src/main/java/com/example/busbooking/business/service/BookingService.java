@@ -12,6 +12,7 @@ import com.example.busbooking.domain.model.Trip;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.UUID;
 
 @Service
@@ -31,27 +32,30 @@ public class BookingService {
     public Booking create(Long userId, Long tripId, String passengerName,
                           String passengerPhone, int quantity) {
         if (quantity <= 0) throw new BusinessException("Quantity must be greater than zero");
-        Trip trip = tripRepository.findByIdForUpdate(tripId)
-                .orElseThrow(() -> new ResourceNotFoundException("Trip not found with id: " + tripId));
-        if (trip.getStatus() != TripStatus.SCHEDULED) {
-            throw new BusinessException("Trip is not available for booking");
-        }
-        // Trip status is not advanced automatically when a trip departs, so check the time too.
+        // Trip status is not advanced automatically when a trip departs, so the reservation checks the time too.
         var now = bookingWindow.now();
-        if (!bookingWindow.isOpen(trip.getDepartureTime(), now)) {
-            throw new BusinessException("Trip is no longer open for booking");
-        }
-        if (trip.getAvailableSeats() < quantity) {
-            throw new InsufficientSeatsException("Not enough available seats");
-        }
-        if (!tripRepository.updateAvailableSeats(tripId, -quantity)) {
-            throw new InsufficientSeatsException("Not enough available seats");
-        }
-        BigDecimal total = trip.getPrice().multiply(BigDecimal.valueOf(quantity));
+        BigDecimal unitPrice = tripRepository.reserveSeats(tripId, quantity,
+                        bookingWindow.earliestBookableDeparture(now))
+                .orElseThrow(() -> reservationFailure(tripId, now));
+        BigDecimal total = unitPrice.multiply(BigDecimal.valueOf(quantity));
         Booking booking = new Booking(null, "BK-" + UUID.randomUUID().toString().replace("-", "").substring(0, 20), userId, tripId,
-                passengerName, passengerPhone, quantity, trip.getPrice(), total,
+                passengerName, passengerPhone, quantity, unitPrice, total,
                 BookingStatus.CONFIRMED, now);
         return bookingRepository.save(booking);
+    }
+
+    /** Explains why the conditional reservation changed no row; the trip is read only on this path. */
+    private RuntimeException reservationFailure(Long tripId, LocalDateTime now) {
+        // Best-effort: this read may see a newer state than the failed UPDATE did; it changes no state.
+        Trip trip = tripRepository.findById(tripId).orElse(null);
+        if (trip == null) return new ResourceNotFoundException("Trip not found with id: " + tripId);
+        if (trip.getStatus() != TripStatus.SCHEDULED) {
+            return new BusinessException("Trip is not available for booking");
+        }
+        if (!bookingWindow.isOpen(trip.getDepartureTime(), now)) {
+            return new BusinessException("Trip is no longer open for booking");
+        }
+        return new InsufficientSeatsException("Not enough available seats");
     }
 
     @Transactional(readOnly = true)
@@ -80,14 +84,7 @@ public class BookingService {
         if (booking.getStatus() == BookingStatus.CANCELLED) {
             throw new BusinessException("Booking is already cancelled");
         }
-        Trip trip = tripRepository.findByIdForUpdate(booking.getTripId())
-                .orElseThrow(() -> new ResourceNotFoundException(
-                        "Trip not found with id: " + booking.getTripId()));
-        if (trip.getVehicle() == null
-                || trip.getAvailableSeats() + booking.getQuantity() > trip.getVehicle().seatCapacity()) {
-            throw new BusinessException("Unable to restore available seats");
-        }
-        if (!tripRepository.updateAvailableSeats(booking.getTripId(), booking.getQuantity())) {
+        if (!tripRepository.releaseSeats(booking.getTripId(), booking.getQuantity())) {
             throw new BusinessException("Unable to restore available seats");
         }
         return bookingRepository.updateStatus(bookingId, BookingStatus.CANCELLED);

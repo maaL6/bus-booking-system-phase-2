@@ -2,6 +2,7 @@ package com.example.busbooking.integration;
 
 import com.example.busbooking.api.dto.booking.BookingResponse;
 import com.example.busbooking.api.dto.trip.TripResponse;
+import com.example.busbooking.business.port.repository.TripRepository;
 import com.example.busbooking.business.service.BookingService;
 import com.example.busbooking.security.JwtService;
 import tools.jackson.databind.ObjectMapper;
@@ -15,6 +16,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -53,6 +56,8 @@ class TripBookingIntegrationTest {
     @Autowired JwtService jwt;
     @Autowired BookingService bookingService;
     @Autowired ObjectMapper json;
+    @Autowired TripRepository tripRepository;
+    @Autowired PlatformTransactionManager transactionManager;
 
     private final String fixture = "it_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
     private Long userId;
@@ -307,6 +312,79 @@ class TripBookingIntegrationTest {
                 .andExpect(jsonPath("$.bookedAt").value("2026-10-20T08:00:00"));
         assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, nextMinute))
                 .isEqualTo(3);
+    }
+
+    @Test
+    @Order(9)
+    void adminCancelRacingWithBookingNeverLeavesConfirmedBookingOnCancelledTrip() throws Exception {
+        String userToken = jwt.issue(userId).value();
+        String adminToken = jwt.issue(adminId).value();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 20; round++) {
+                // Booking does more work per request than cancel; staggering the cancel start lets
+                // both orders (booking first, cancel first) happen across the rounds.
+                long cancelDelayMillis = round % 5;
+                Long trip = insertTrip(NOW.plusDays(2).plusMinutes(round), 4, "SCHEDULED");
+                CountDownLatch start = new CountDownLatch(1);
+                Future<Integer> booking = pool.submit(() -> {
+                    start.await();
+                    return mvc.perform(post("/api/bookings").header("Authorization", "Bearer " + userToken)
+                                    .contentType(APPLICATION_JSON)
+                                    .content("""
+                                            {"tripId":%d,"passengerName":"Racer","passengerPhone":"0901234567","quantity":1}
+                                            """.formatted(trip)))
+                            .andReturn().getResponse().getStatus();
+                });
+                Future<Integer> cancel = pool.submit(() -> {
+                    start.await();
+                    Thread.sleep(cancelDelayMillis);
+                    return mvc.perform(delete("/api/admin/trips/" + trip)
+                                    .header("Authorization", "Bearer " + adminToken))
+                            .andReturn().getResponse().getStatus();
+                });
+                start.countDown();
+
+                assertThat(booking.get(20, TimeUnit.SECONDS)).as("booking status, round %d", round).isLessThan(500);
+                assertThat(cancel.get(20, TimeUnit.SECONDS)).as("cancel status, round %d", round).isLessThan(500);
+
+                String tripStatus = jdbc.queryForObject("SELECT status FROM trips WHERE id = ?", String.class, trip);
+                Integer seats = jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, trip);
+                Long confirmed = jdbc.queryForObject(
+                        "SELECT count(*) FROM bookings WHERE trip_id = ? AND status = 'CONFIRMED'", Long.class, trip);
+                if ("CANCELLED".equals(tripStatus)) {
+                    assertThat(confirmed).as("confirmed bookings on cancelled trip, round %d", round).isZero();
+                    assertThat(seats).as("seats of cancelled trip, round %d", round).isEqualTo(4);
+                } else {
+                    assertThat(tripStatus).as("trip status, round %d", round).isEqualTo("SCHEDULED");
+                    assertThat(seats).as("seats of scheduled trip, round %d", round).isEqualTo(4 - confirmed.intValue());
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @Order(10)
+    void releaseSeatsNeverExceedsVehicleCapacity() {
+        // Seeded trip: 4 available seats on a vehicle with seat_capacity 10.
+        TransactionTemplate tx = new TransactionTemplate(transactionManager);
+
+        Boolean released2 = tx.execute(status -> tripRepository.releaseSeats(tripId, 2));
+        assertThat(released2).isTrue();
+        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
+                .isEqualTo(6);
+
+        Boolean released5 = tx.execute(status -> tripRepository.releaseSeats(tripId, 5));
+        assertThat(released5).isFalse();
+        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
+                .isEqualTo(6);
+
+        Boolean released4 = tx.execute(status -> tripRepository.releaseSeats(tripId, 4));
+        assertThat(released4).isTrue();
+        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
+                .isEqualTo(10);
     }
 
     private java.util.List<Long> tripIds(MvcResult result) throws Exception {

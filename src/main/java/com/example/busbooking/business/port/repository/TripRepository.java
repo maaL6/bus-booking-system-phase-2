@@ -4,6 +4,7 @@ import com.example.busbooking.business.paging.PageQuery;
 import com.example.busbooking.business.paging.PageResult;
 import com.example.busbooking.domain.model.Trip;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -32,5 +33,9 @@ public interface TripRepository {
 
     Optional<Trip> findByIdForUpdate(Long tripId);
 
-    boolean updateAvailableSeats(Long tripId, int seatDelta);
+    /** Trừ ghế nếu chuyến SCHEDULED, đủ ghế và khởi hành sau departsAfter. Trả giá vé khi giữ được. */
+    Optional<BigDecimal> reserveSeats(Long tripId, int quantity, LocalDateTime departsAfter);
+
+    /** Cộng trả ghế nếu không vượt sức chứa của xe. */
+    boolean releaseSeats(Long tripId, int quantity);
 }
