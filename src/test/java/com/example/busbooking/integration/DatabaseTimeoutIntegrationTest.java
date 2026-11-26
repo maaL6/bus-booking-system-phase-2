@@ -2,6 +2,7 @@ package com.example.busbooking.integration;
 
 import com.example.busbooking.exception.DatabaseBusy;
 import com.example.busbooking.security.JwtService;
+import com.zaxxer.hikari.HikariDataSource;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import org.junit.jupiter.api.AfterEach;
@@ -41,7 +42,6 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -54,6 +54,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 class DatabaseTimeoutIntegrationTest {
 
     private static final String KEY = "timeout-key-1";
+
+    // Each bound leaves about 2 s of slack over the timeout the call waits for (test profile defaults:
+    // lock_timeout 2 s, statement_timeout 3 s, Hikari connection-timeout 3 s), far below a hang.
+    private static final long LOCK_WAIT_BOUND_MS = 4_000;
+    private static final long STATEMENT_BOUND_MS = 5_000;
+    private static final long POOL_WAIT_BOUND_MS = 5_000;
 
     @TestBean
     Clock clock;
@@ -174,14 +180,12 @@ class DatabaseTimeoutIntegrationTest {
         CountDownLatch release = new CountDownLatch(1);
         Future<?> lock = holdInTransaction(release, "SELECT id FROM trips WHERE id = ? FOR UPDATE", tripId);
 
-        long started = System.nanoTime();
-        MockHttpServletResponse response = book(null);
-        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        Timed<MockHttpServletResponse> response = timed(() -> book(null));
         release.countDown();
         lock.get(10, TimeUnit.SECONDS);
 
-        assertServiceBusy(response);
-        assertThat(elapsedMs).as("response time (ms)").isLessThan(4000);
+        assertServiceBusy(response.value());
+        assertThat(response.ms()).as("response time (ms)").isLessThan(LOCK_WAIT_BOUND_MS);
         assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
                 .isEqualTo(4);
         assertThat(bookingsOfTrip()).isZero();
@@ -193,15 +197,14 @@ class DatabaseTimeoutIntegrationTest {
         CountDownLatch release = new CountDownLatch(1);
         Future<?> lock = holdInTransaction(release, "SELECT id FROM trips WHERE id = ? FOR UPDATE", tripId);
 
-        long started = System.nanoTime();
-        MockHttpServletResponse response = mvc.perform(delete("/api/admin/trips/" + tripId)
-                .header("Authorization", "Bearer " + jwt.issue(adminId).value())).andReturn().getResponse();
-        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        String token = jwt.issue(adminId).value();
+        Timed<MockHttpServletResponse> response = timed(() -> mvc.perform(delete("/api/admin/trips/" + tripId)
+                .header("Authorization", "Bearer " + token)).andReturn().getResponse());
         release.countDown();
         lock.get(10, TimeUnit.SECONDS);
 
-        assertServiceBusy(response);
-        assertThat(elapsedMs).as("response time (ms)").isLessThan(4000);
+        assertServiceBusy(response.value());
+        assertThat(response.ms()).as("response time (ms)").isLessThan(LOCK_WAIT_BOUND_MS);
         assertThat(jdbc.queryForObject("SELECT status FROM trips WHERE id = ?", String.class, tripId))
                 .isEqualTo("SCHEDULED");
     }
@@ -213,14 +216,12 @@ class DatabaseTimeoutIntegrationTest {
                 INSERT INTO booking_idempotency (user_id, idem_key, request_hash) VALUES (?, ?, ?)
                 """, userId, KEY, "0".repeat(64));
 
-        long started = System.nanoTime();
-        MockHttpServletResponse response = book(KEY);
-        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        Timed<MockHttpServletResponse> response = timed(() -> book(KEY));
         release.countDown();
         first.get(10, TimeUnit.SECONDS);
 
-        assertServiceBusy(response);
-        assertThat(elapsedMs).as("response time (ms)").isLessThan(4000);
+        assertServiceBusy(response.value());
+        assertThat(response.ms()).as("response time (ms)").isLessThan(LOCK_WAIT_BOUND_MS);
         assertThat(bookingsOfTrip()).isZero();
         assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
                 .isEqualTo(4);
@@ -229,20 +230,20 @@ class DatabaseTimeoutIntegrationTest {
     }
 
     @Test
-    void slowStatementIsCancelledNotHung() {
-        long started = System.nanoTime();
-        assertThatThrownBy(slowQuery::sleepFiveSeconds).isInstanceOf(QueryTimeoutException.class);
-        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).as("elapsed (ms)").isLessThan(4000);
+    void slowStatementIsCancelledNotHung() throws Exception {
+        Timed<Throwable> thrown = timed(() -> catchThrowable(slowQuery::sleepFiveSeconds));
+
+        assertThat(thrown.value()).isInstanceOf(QueryTimeoutException.class);
+        assertThat(thrown.ms()).as("elapsed (ms)").isLessThan(STATEMENT_BOUND_MS);
     }
 
     @Test
     void exhaustedPoolFailsFastWith503() throws Exception {
-        long started = System.nanoTime();
-        MockHttpServletResponse response = withPoolExhausted(() -> mvc.perform(get("/api/trips")).andReturn().getResponse());
-        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        Timed<MockHttpServletResponse> response =
+                withPoolExhausted(() -> mvc.perform(get("/api/trips")).andReturn().getResponse());
 
-        assertServiceBusy(response);
-        assertThat(elapsedMs).as("response time (ms)").isLessThan(5000);
+        assertServiceBusy(response.value());
+        assertThat(response.ms()).as("response time (ms)").isLessThan(POOL_WAIT_BOUND_MS);
     }
 
     @Test
@@ -250,42 +251,42 @@ class DatabaseTimeoutIntegrationTest {
         // The JWT filter loads the user from the database before the request reaches a controller,
         // so a busy pool must be answered at the filter boundary too: 503, never 401 or 500.
         String token = jwt.issue(userId).value();
-        long started = System.nanoTime();
-        MockHttpServletResponse response = withPoolExhausted(() -> mvc.perform(post("/api/bookings")
+        Timed<MockHttpServletResponse> response = withPoolExhausted(() -> mvc.perform(post("/api/bookings")
                 .header("Authorization", "Bearer " + token).contentType(APPLICATION_JSON).content(bookingBody()))
                 .andReturn().getResponse());
-        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
 
-        assertServiceBusy(response);
-        assertThat(response.getContentAsString())
+        assertServiceBusy(response.value());
+        assertThat(response.value().getContentAsString())
                 .contains("\"status\":503").contains("\"path\":\"/api/bookings\"").contains("\"timestamp\"");
-        assertThat(elapsedMs).as("response time (ms)").isLessThan(4000);
+        assertThat(response.ms()).as("response time (ms)").isLessThan(POOL_WAIT_BOUND_MS);
         assertThat(bookingsOfTrip()).isZero();
         assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
                 .isEqualTo(4);
     }
 
     @Test
-    void slowStatementOnRawEntityManagerIsReportedAsBusy() {
+    void slowStatementOnRawEntityManagerIsReportedAsBusy() throws Exception {
         // Adapters such as TripRepositoryAdapter run native SQL on the EntityManager without
         // @Repository exception translation; their timeouts must still count as "database busy".
-        long started = System.nanoTime();
-        Throwable thrown = catchThrowable(rawSlowQuery::sleepFiveSeconds);
-        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        Timed<Throwable> thrown = timed(() -> catchThrowable(rawSlowQuery::sleepFiveSeconds));
 
-        assertThat(thrown).isNotNull();
-        assertThat(DatabaseBusy.matches(thrown)).as("busy: %s", thrown).isTrue();
-        assertThat(elapsedMs).as("elapsed (ms)").isLessThan(4000);
+        assertThat(thrown.value()).isNotNull();
+        assertThat(DatabaseBusy.matches(thrown.value())).as("busy: %s", thrown.value()).isTrue();
+        assertThat(thrown.ms()).as("elapsed (ms)").isLessThan(STATEMENT_BOUND_MS);
     }
 
-    /** Holds every connection of the test pool (maximum-pool-size 5) while {@code action} runs. */
-    private <T> T withPoolExhausted(Callable<T> action) throws Exception {
+    /**
+     * Holds every connection of the pool while {@code action} runs; only the action is timed, not the
+     * opening of the held connections.
+     */
+    private <T> Timed<T> withPoolExhausted(Callable<T> action) throws Exception {
+        int poolSize = dataSource.unwrap(HikariDataSource.class).getMaximumPoolSize();
         List<Connection> held = new ArrayList<>();
         try {
-            for (int i = 0; i < 5; i++) {
+            for (int i = 0; i < poolSize; i++) {
                 held.add(dataSource.getConnection());
             }
-            return action.call();
+            return timed(action);
         } finally {
             for (Connection connection : held) {
                 connection.close();
@@ -323,6 +324,15 @@ class DatabaseTimeoutIntegrationTest {
                 .contentType(APPLICATION_JSON).content(bookingBody());
         if (key != null) request.header("Idempotency-Key", key);
         return mvc.perform(request).andReturn().getResponse();
+    }
+
+    private record Timed<T>(T value, long ms) { }
+
+    /** Runs {@code action} and measures only its own duration. */
+    private static <T> Timed<T> timed(Callable<T> action) throws Exception {
+        long started = System.nanoTime();
+        T value = action.call();
+        return new Timed<>(value, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
     }
 
     private String bookingBody() {

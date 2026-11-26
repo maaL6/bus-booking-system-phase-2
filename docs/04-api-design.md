@@ -314,7 +314,7 @@ Biển số được chuẩn hóa, là duy nhất; sức chứa phải hợp l�
 | 409 | Trùng định danh; `TRIP_CONFLICT` khi cập nhật/hủy Trip trái điều kiện; `INSUFFICIENT_SEATS` khi hết ghế; `ACCOUNT_NOT_ELIGIBLE` khi nâng role không đủ điều kiện |
 | 422 | `IDEMPOTENCY_KEY_REUSED` khi `Idempotency-Key` đã dùng cho một request đặt vé khác |
 | 429 | Vượt rate limit xác thực hoặc OTP |
-| 503 | Email delivery tạm không khả dụng; `SERVICE_BUSY` (`"Service is busy; retry shortly"`, header `Retry-After: 1`) khi chờ khóa quá `lock_timeout`, câu lệnh chạy quá `statement_timeout` hoặc hết connection trong pool quá `connection-timeout`; client có thể thử lại sau 1 giây (với POST Booking nên gửi lại cùng `Idempotency-Key`) |
+| 503 | Email delivery tạm không khả dụng; `SERVICE_BUSY` (`"Service is busy; retry shortly"`, header `Retry-After: 1`) khi xung đột khóa (chờ quá `lock_timeout` hoặc deadlock), câu lệnh chạy quá `statement_timeout` hoặc hết connection trong pool quá `connection-timeout`; transaction đã bị rollback nên thử lại an toàn, client có thể thử lại sau 1 giây (với POST Booking nên gửi lại cùng `Idempotency-Key`) |
 
 Kết quả lỗi phải được chuẩn hóa bởi exception/security boundary, không để lộ password hash, OTP, JWT hoặc thông tin nội bộ vào response. CORS chỉ cho phép origin theo cấu hình hiện tại; thông số triển khai kiểm tra tại `SecurityConfig`.
 

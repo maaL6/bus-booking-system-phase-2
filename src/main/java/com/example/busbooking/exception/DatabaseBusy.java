@@ -17,6 +17,8 @@ public final class DatabaseBusy {
 
     private DatabaseBusy() { }
 
+    // Checks only the exception itself (and, for the PersistenceException rule, its direct cause) on purpose:
+    // walking the whole cause chain would be too broad and could turn unrelated wrapped errors into 503.
     public static boolean matches(Throwable error) {
         // Spring Data repositories (and their fragments) translate timeouts to Spring's
         // PessimisticLockingFailureException / QueryTimeoutException, and a pool timeout when a transaction
