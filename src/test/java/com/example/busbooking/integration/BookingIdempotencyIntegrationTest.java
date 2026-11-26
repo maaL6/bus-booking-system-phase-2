@@ -10,6 +10,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -89,11 +90,7 @@ class BookingIdempotencyIntegrationTest {
                 INSERT INTO vehicles (operator_id, license_plate, vehicle_type, seat_capacity, status)
                 VALUES (?, ?, 'SLEEPER', 10, 'ACTIVE') RETURNING id
                 """, Long.class, operatorId, ("I-" + fixture.substring(5)).toUpperCase());
-        LocalDateTime departure = LocalDateTime.of(2026, 10, 25, 8, 0);
-        tripId = jdbc.queryForObject("""
-                INSERT INTO trips (route_id, vehicle_id, departure_time, arrival_time, price, available_seats, status)
-                VALUES (?, ?, ?, ?, ?, 4, 'SCHEDULED') RETURNING id
-                """, Long.class, routeId, vehicleId, departure, departure.plusHours(2), new BigDecimal("150000.00"));
+        tripId = insertTrip(LocalDateTime.of(2026, 10, 25, 8, 0));
     }
 
     @AfterEach
@@ -254,6 +251,85 @@ class BookingIdempotencyIntegrationTest {
                 .andExpect(jsonPath("$.passengerPhone").value("+84901234567"));
     }
 
+    @Test
+    void concurrentSameKeyWhereFirstFailsLetsTheOtherBook() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 10; round++) {
+                // Fresh 4-seat trip and key per round; the latch lets either request reach the INSERT first.
+                Long trip = insertTrip(LocalDateTime.of(2026, 10, 26, 8, 0).plusMinutes(round));
+                String key = "race-fail-" + round;
+                MvcResult[] results = race(pool, key, bodyFor(trip, 5), bodyFor(trip, 1));
+                MockHttpServletResponse tooMany = results[0].getResponse();
+                MockHttpServletResponse one = results[1].getResponse();
+
+                assertThat(tooMany.getStatus()).as("quantity 5 status, round %d", round).isIn(409, 422);
+                assertThat(json.readTree(tooMany.getContentAsString()).get("error").asString())
+                        .as("quantity 5 error, round %d", round)
+                        .isEqualTo(tooMany.getStatus() == 409 ? "INSUFFICIENT_SEATS" : "IDEMPOTENCY_KEY_REUSED");
+                assertThat(one.getStatus()).as("quantity 1 status, round %d", round).isEqualTo(201);
+                BookingResponse booked = json.readValue(one.getContentAsString(), BookingResponse.class);
+
+                assertThat(jdbc.queryForList("""
+                        SELECT id FROM bookings WHERE trip_id = ? AND status = 'CONFIRMED' AND quantity = 1
+                        """, Long.class, trip)).as("confirmed bookings, round %d", round).containsExactly(booked.id());
+                assertThat(jdbc.queryForObject("SELECT count(*) FROM bookings WHERE trip_id = ?", Long.class, trip))
+                        .as("bookings, round %d", round).isEqualTo(1L);
+                assertThat(seatsOf(trip)).as("seats, round %d", round).isEqualTo(3);
+                assertThat(jdbc.queryForList("""
+                        SELECT booking_id FROM booking_idempotency WHERE user_id = ? AND idem_key = ?
+                        """, Long.class, userId, key)).as("idempotency row, round %d", round)
+                        .containsExactly(booked.id());
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void concurrentSameKeyDifferentPayloadBooksExactlyOne() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            MvcResult[] results = race(pool, KEY, body(1), body(2));
+            int[] quantities = {1, 2};
+            int winner = -1;
+            for (int i = 0; i < 2; i++) {
+                MockHttpServletResponse response = results[i].getResponse();
+                assertThat(response.getStatus()).as("quantity %d status", quantities[i]).isIn(201, 422);
+                if (response.getStatus() == 201) {
+                    assertThat(winner).as("more than one 201").isEqualTo(-1);
+                    winner = i;
+                } else {
+                    assertThat(json.readTree(response.getContentAsString()).get("error").asString())
+                            .isEqualTo("IDEMPOTENCY_KEY_REUSED");
+                }
+            }
+            assertThat(winner).as("one request must get 201").isNotEqualTo(-1);
+            assertThat(bookingsOfTrip()).isEqualTo(1L);
+            assertThat(availableSeats()).isEqualTo(4 - quantities[winner]);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    /** Sends two bookings for {@code userId} with the same key, released together; results in argument order. */
+    private MvcResult[] race(ExecutorService pool, String key, String firstBody, String secondBody) throws Exception {
+        String token = token(userId);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<MvcResult>> futures = new ArrayList<>();
+        for (String body : List.of(firstBody, secondBody)) {
+            futures.add(pool.submit(() -> {
+                start.await();
+                return mvc.perform(post("/api/bookings").header("Authorization", "Bearer " + token)
+                                .header("Idempotency-Key", key)
+                                .contentType(APPLICATION_JSON).content(body))
+                        .andReturn();
+            }));
+        }
+        start.countDown();
+        return new MvcResult[]{futures.get(0).get(30, TimeUnit.SECONDS), futures.get(1).get(30, TimeUnit.SECONDS)};
+    }
+
     private ResultActions book(Long user, String key, String body) throws Exception {
         var request = post("/api/bookings").header("Authorization", "Bearer " + token(user))
                 .contentType(APPLICATION_JSON).content(body);
@@ -267,9 +343,13 @@ class BookingIdempotencyIntegrationTest {
     }
 
     private String body(int quantity) {
+        return bodyFor(tripId, quantity);
+    }
+
+    private String bodyFor(Long trip, int quantity) {
         return """
                 {"tripId":%d,"passengerName":"Nguyen Van A","passengerPhone":"0901234567","quantity":%d}
-                """.formatted(tripId, quantity);
+                """.formatted(trip, quantity);
     }
 
     private String token(Long user) {
@@ -277,7 +357,18 @@ class BookingIdempotencyIntegrationTest {
     }
 
     private Integer availableSeats() {
-        return jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId);
+        return seatsOf(tripId);
+    }
+
+    private Integer seatsOf(Long trip) {
+        return jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, trip);
+    }
+
+    private Long insertTrip(LocalDateTime departure) {
+        return jdbc.queryForObject("""
+                INSERT INTO trips (route_id, vehicle_id, departure_time, arrival_time, price, available_seats, status)
+                VALUES (?, ?, ?, ?, ?, 4, 'SCHEDULED') RETURNING id
+                """, Long.class, routeId, vehicleId, departure, departure.plusHours(2), new BigDecimal("150000.00"));
     }
 
     private Long bookingsOfTrip() {
