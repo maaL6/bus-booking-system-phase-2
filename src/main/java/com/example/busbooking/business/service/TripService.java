@@ -58,7 +58,8 @@ public class TripService {
         Vehicle vehicle = validate(command);
         int availableSeats = current.getAvailableSeats();
         if (!current.getVehicleId().equals(command.vehicleId())) {
-            // Booking creation/cancellation takes this same trip lock before changing seats/status.
+            // Booking creation/cancellation change seats through a conditional UPDATE on this row, which
+            // waits for this lock and re-evaluates its conditions against the committed row.
             long confirmedSeats = bookingRepository.countConfirmedSeats(tripId);
             if (confirmedSeats > vehicle.seatCapacity()) {
                 throw new TripConflictException("Vehicle capacity is smaller than confirmed booked seats");

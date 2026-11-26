@@ -123,14 +123,16 @@ public class TripRepositoryAdapter implements TripRepository {
         return prices.stream().findFirst().map(BigDecimal.class::cast);
     }
 
+    // Correlated subquery, not UPDATE ... FROM vehicles: if an admin changes the trip's vehicle while this
+    // statement waits for the row lock, PostgreSQL's recheck re-reads the trip but would reuse the old joined
+    // vehicle row; the subquery is evaluated against the rechecked trip row instead.
     @Override
     public boolean releaseSeats(Long tripId, int quantity) {
         return entityManager.createNativeQuery("""
                 UPDATE trips t
                    SET available_seats = t.available_seats + :qty
-                  FROM vehicles v
-                 WHERE t.id = :tripId AND v.id = t.vehicle_id
-                   AND t.available_seats + :qty <= v.seat_capacity
+                 WHERE t.id = :tripId
+                   AND t.available_seats + :qty <= (SELECT v.seat_capacity FROM vehicles v WHERE v.id = t.vehicle_id)
                 """)
                 .setParameter("qty", quantity)
                 .setParameter("tripId", tripId)

@@ -240,7 +240,7 @@ Một lượt đặt vé thành công chỉ còn hai câu SQL nghiệp vụ: `UP
 
 Đồng thời: câu `UPDATE` có điều kiện giữ khóa hàng Trip đến khi commit, nên hai lượt đặt cùng chuyến xếp hàng và lượt sau đánh giá lại `available_seats >= ?` trên dữ liệu mới. `TripService.update/cancel` (quản trị) vẫn khóa Trip bằng `findByIdForUpdate`; câu `UPDATE` của đặt vé chờ khóa đó rồi đánh giá lại `status = 'SCHEDULED'`, còn hủy chuyến chạy sau một lượt đặt đã commit sẽ thấy booking `CONFIRMED` và bị từ chối. Vì vậy không có booking `CONFIRMED` nào nằm trên chuyến `CANCELLED`.
 
-Hủy Booking khóa Booking (`findByIdForUpdate`), kiểm tra quyền và trạng thái, rồi gọi `TripRepository.releaseSeats`: một câu `UPDATE trips t ... FROM vehicles v` chỉ cộng trả ghế khi không vượt `seat_capacity` của xe; không cập nhật được thì báo `Unable to restore available seats`. Sau đó cập nhật trạng thái Booking trong cùng giao dịch.
+Hủy Booking khóa Booking (`findByIdForUpdate`), kiểm tra quyền và trạng thái, rồi gọi `TripRepository.releaseSeats`: một câu `UPDATE trips t ... WHERE t.available_seats + ? <= (SELECT v.seat_capacity FROM vehicles v WHERE v.id = t.vehicle_id)` chỉ cộng trả ghế khi không vượt `seat_capacity` của xe (subquery tương quan được đánh giá lại trên hàng Trip mới nhất nếu quản trị vừa đổi xe trong lúc câu lệnh chờ khóa); không cập nhật được thì báo `Unable to restore available seats`. Sau đó cập nhật trạng thái Booking trong cùng giao dịch.
 
 Hai câu `UPDATE` native đi thẳng xuống bảng, bỏ qua persistence context của Hibernate; luồng đặt/hủy vé không nạp `TripEntity` trước chúng nên không có trạng thái cũ bị đọc hoặc flush đè. `TripBookingIntegrationTest` có test cạnh tranh ghế cuối, rollback khi lưu Booking lỗi và test hủy chuyến chạy song song với đặt vé.
 

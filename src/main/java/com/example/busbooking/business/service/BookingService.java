@@ -46,6 +46,7 @@ public class BookingService {
 
     /** Explains why the conditional reservation changed no row; the trip is read only on this path. */
     private RuntimeException reservationFailure(Long tripId, LocalDateTime now) {
+        // Best-effort: this read may see a newer state than the failed UPDATE did; it changes no state.
         Trip trip = tripRepository.findById(tripId).orElse(null);
         if (trip == null) return new ResourceNotFoundException("Trip not found with id: " + tripId);
         if (trip.getStatus() != TripStatus.SCHEDULED) {

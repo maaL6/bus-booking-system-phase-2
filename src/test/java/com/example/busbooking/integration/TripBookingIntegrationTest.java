@@ -2,6 +2,7 @@ package com.example.busbooking.integration;
 
 import com.example.busbooking.api.dto.booking.BookingResponse;
 import com.example.busbooking.api.dto.trip.TripResponse;
+import com.example.busbooking.business.port.repository.TripRepository;
 import com.example.busbooking.business.service.BookingService;
 import com.example.busbooking.security.JwtService;
 import tools.jackson.databind.ObjectMapper;
@@ -15,6 +16,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -53,6 +56,8 @@ class TripBookingIntegrationTest {
     @Autowired JwtService jwt;
     @Autowired BookingService bookingService;
     @Autowired ObjectMapper json;
+    @Autowired TripRepository tripRepository;
+    @Autowired PlatformTransactionManager transactionManager;
 
     private final String fixture = "it_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
     private Long userId;
@@ -358,6 +363,28 @@ class TripBookingIntegrationTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    @Order(10)
+    void releaseSeatsNeverExceedsVehicleCapacity() {
+        // Seeded trip: 4 available seats on a vehicle with seat_capacity 10.
+        TransactionTemplate tx = new TransactionTemplate(transactionManager);
+
+        Boolean released2 = tx.execute(status -> tripRepository.releaseSeats(tripId, 2));
+        assertThat(released2).isTrue();
+        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
+                .isEqualTo(6);
+
+        Boolean released5 = tx.execute(status -> tripRepository.releaseSeats(tripId, 5));
+        assertThat(released5).isFalse();
+        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
+                .isEqualTo(6);
+
+        Boolean released4 = tx.execute(status -> tripRepository.releaseSeats(tripId, 4));
+        assertThat(released4).isTrue();
+        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
+                .isEqualTo(10);
     }
 
     private java.util.List<Long> tripIds(MvcResult result) throws Exception {
