@@ -12,6 +12,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -95,8 +96,44 @@ public class TripRepositoryAdapter implements TripRepository {
                 .map(tripPersistenceMapper::toDomain);
     }
 
+    /*
+     * The two native UPDATEs below change trips rows without going through the persistence context.
+     * Callers must not hold a managed TripEntity for the same trip in the transaction: the booking flow
+     * only loads the trip (findById) after a failed reservation, to classify the error, and never
+     * flushes it back.
+     *
+     * A concurrent admin update/cancel holds the row lock (findByIdForUpdate); these statements wait
+     * for it and then re-evaluate their WHERE clause against the committed row (READ COMMITTED).
+     */
+
     @Override
-    public boolean updateAvailableSeats(Long tripId, int seatDelta) {
-        return springDataTripRepository.updateAvailableSeats(tripId, seatDelta) == 1;
+    public Optional<BigDecimal> reserveSeats(Long tripId, int quantity, LocalDateTime departsAfter) {
+        Objects.requireNonNull(departsAfter, "departsAfter");
+        List<?> prices = entityManager.createNativeQuery("""
+                UPDATE trips
+                   SET available_seats = available_seats - :qty
+                 WHERE id = :tripId AND status = 'SCHEDULED'
+                   AND available_seats >= :qty AND departure_time > :departsAfter
+                RETURNING price
+                """)
+                .setParameter("qty", quantity)
+                .setParameter("tripId", tripId)
+                .setParameter("departsAfter", departsAfter)
+                .getResultList();
+        return prices.stream().findFirst().map(BigDecimal.class::cast);
+    }
+
+    @Override
+    public boolean releaseSeats(Long tripId, int quantity) {
+        return entityManager.createNativeQuery("""
+                UPDATE trips t
+                   SET available_seats = t.available_seats + :qty
+                  FROM vehicles v
+                 WHERE t.id = :tripId AND v.id = t.vehicle_id
+                   AND t.available_seats + :qty <= v.seat_capacity
+                """)
+                .setParameter("qty", quantity)
+                .setParameter("tripId", tripId)
+                .executeUpdate() == 1;
     }
 }

@@ -231,12 +231,18 @@ Ví dụ ở mức thành phần, không thay thế đặc tả API:
 1. Client gửi `POST /api/bookings` với JWT và payload đặt vé.
 2. Spring Security xử lý xác thực và quyền truy cập vào endpoint.
 3. `BookingController` tiếp nhận DTO, sau đó chuyển yêu cầu đến `BookingService`.
-4. `BookingService` kiểm tra điều kiện chuyến xe, số lượng vé và quyền nghiệp vụ cần thiết.
-5. Service gọi repository port, adapter sử dụng Spring Data JPA và persistence mapper để đọc/ghi dữ liệu.
-6. Trong `@Transactional`, service khóa Trip bằng `PESSIMISTIC_WRITE`, giảm ghế bằng update có điều kiện không âm rồi lưu Booking; lỗi lưu làm rollback cả phần giảm ghế.
+4. `BookingService` kiểm tra số lượng vé, lấy `now` từ `BookingWindow` rồi gọi `TripRepository.reserveSeats(tripId, quantity, earliestBookableDeparture(now))`.
+5. `TripRepositoryAdapter` chạy một câu `UPDATE trips ... WHERE id = ? AND status = 'SCHEDULED' AND available_seats >= ? AND departure_time > ? RETURNING price` bằng `EntityManager.createNativeQuery`: trừ ghế và trả giá vé trong cùng một câu, không đọc trước rồi khóa hàng Trip.
+6. Có giá: service lưu Booking `CONFIRMED` với `unitPrice` là giá vừa trả về, trong cùng `@Transactional`; lỗi lưu làm rollback cả phần trừ ghế. Không có hàng nào được cập nhật: service mới đọc Trip (`findById`) để chọn lỗi — không thấy chuyến (404), chuyến khác `SCHEDULED` hoặc đã quá giờ đặt (400 `BUSINESS_ERROR`), còn lại là thiếu ghế (409 `INSUFFICIENT_SEATS`).
 7. Kết quả được ánh xạ thành `BookingResponse` và trả về client.
 
-Đối với các yêu cầu đồng thời, code kết hợp transaction, khóa bi quan và cập nhật ghế có điều kiện. Hủy Booking khóa Booking rồi Trip, kiểm tra capacity, hoàn ghế rồi cập nhật trạng thái trong cùng giao dịch. `TripBookingIntegrationTest` có test cạnh tranh ghế cuối và rollback; kết quả pass hiện tại chưa xác minh.
+Một lượt đặt vé thành công chỉ còn hai câu SQL nghiệp vụ: `UPDATE trips` và `INSERT INTO bookings` (trước đây là `SELECT ... FOR NO KEY UPDATE`, năm câu nạp route/location/vehicle/operator, `UPDATE` rồi `INSERT`).
+
+Đồng thời: câu `UPDATE` có điều kiện giữ khóa hàng Trip đến khi commit, nên hai lượt đặt cùng chuyến xếp hàng và lượt sau đánh giá lại `available_seats >= ?` trên dữ liệu mới. `TripService.update/cancel` (quản trị) vẫn khóa Trip bằng `findByIdForUpdate`; câu `UPDATE` của đặt vé chờ khóa đó rồi đánh giá lại `status = 'SCHEDULED'`, còn hủy chuyến chạy sau một lượt đặt đã commit sẽ thấy booking `CONFIRMED` và bị từ chối. Vì vậy không có booking `CONFIRMED` nào nằm trên chuyến `CANCELLED`.
+
+Hủy Booking khóa Booking (`findByIdForUpdate`), kiểm tra quyền và trạng thái, rồi gọi `TripRepository.releaseSeats`: một câu `UPDATE trips t ... FROM vehicles v` chỉ cộng trả ghế khi không vượt `seat_capacity` của xe; không cập nhật được thì báo `Unable to restore available seats`. Sau đó cập nhật trạng thái Booking trong cùng giao dịch.
+
+Hai câu `UPDATE` native đi thẳng xuống bảng, bỏ qua persistence context của Hibernate; luồng đặt/hủy vé không nạp `TripEntity` trước chúng nên không có trạng thái cũ bị đọc hoặc flush đè. `TripBookingIntegrationTest` có test cạnh tranh ghế cuối, rollback khi lưu Booking lỗi và test hủy chuyến chạy song song với đặt vé.
 
 ## 5.10. Quy tắc phụ thuộc và tổ chức kiểm thử
 

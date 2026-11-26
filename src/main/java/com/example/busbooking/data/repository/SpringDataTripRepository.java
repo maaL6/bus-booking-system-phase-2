@@ -7,7 +7,6 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
-import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -62,17 +61,5 @@ public interface SpringDataTripRepository
         """)
     Optional<TripEntity> findByIdForUpdate(
             @Param("tripId") Long tripId
-    );
-
-    @Modifying
-    @Query(value = """
-        UPDATE TripEntity t
-        SET t.availableSeats = t.availableSeats + :seatDelta
-        WHERE t.id = :tripId
-          AND t.availableSeats + :seatDelta >= 0
-        """)
-    int updateAvailableSeats(
-            @Param("tripId") Long tripId,
-            @Param("seatDelta") int seatDelta
     );
 }
