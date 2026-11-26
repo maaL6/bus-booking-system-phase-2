@@ -1,6 +1,6 @@
 # 7. Đề xuất cải tiến kiến trúc Pha 2
 
-> **Trạng thái:** bản đề xuất, chưa triển khai.
+> **Trạng thái:** đợt 1 đã triển khai (index V17, projection tìm chuyến, giữ ghế nguyên tử, `Idempotency-Key`, validation, timeout DB, health endpoint, siết image Docker). Từ đợt 0 mới có bộ dữ liệu lớn và CI; chưa đo lại tải, chưa có Prometheus/Grafana. Đợt 2–5 chưa triển khai.
 > **Căn cứ:** đọc mã nguồn tại commit `fd6b5f3` và số liệu baseline trong `load-tests/`. Chưa chạy ứng dụng và chưa đo lại, nên mọi mức cải thiện nêu ở đây là giả thuyết, cần kiểm chứng theo mục 7.14.
 > **Quy ước đường dẫn:** mã Java tính từ `src/main/java/com/example/busbooking/`, migration tính từ `src/main/resources/db/migration/`.
 > **Phiên bản:** dự án dùng Spring Boot 4.0.8 (`pom.xml:11`). Tên artifact và thuộc tính cấu hình trong tài liệu theo Spring Cloud 2025.1 / Spring Cloud Gateway 5, cần đối chiếu lại với BOM khi triển khai.

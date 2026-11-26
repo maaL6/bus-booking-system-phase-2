@@ -193,7 +193,7 @@ Tạo thành công: `201 Created`, response chứa thông tin Booking (mã Booki
 - Request lỗi nghiệp vụ (ví dụ `409 INSUFFICIENT_SEATS`) không giữ khóa; gửi lại cùng khóa được xử lý từ đầu.
 - Không có header: hành vi như trước, mỗi request tạo một Booking. CORS cho phép header này.
 
-**Tính nhất quán:** `BookingService` dùng `@Transactional`; tạo Booking khóa Trip bằng `PESSIMISTIC_WRITE`, giảm ghế bằng update có điều kiện không âm rồi lưu Booking. Hủy khóa Booking rồi Trip, kiểm tra capacity, hoàn ghế rồi đổi trạng thái. Hết ghế trả `409 INSUFFICIENT_SEATS`; Trip không `SCHEDULED`, đã khởi hành/trong cutoff, hủy lặp hoặc không thể hoàn ghế trả `400 BUSINESS_ERROR`. Không coi mọi `409` là sự cố hạ tầng.
+**Tính nhất quán:** `BookingService` dùng `@Transactional`. Tạo Booking không khóa và không nạp Trip: `TripRepository.reserveSeats` là một câu `UPDATE` có điều kiện (`status = 'SCHEDULED'`, `available_seats >= ?`, giờ khởi hành sau mốc đóng bán) trả về giá vé, rồi lưu Booking; Trip chỉ được đọc sau khi `UPDATE` không đổi hàng nào, để phân loại lỗi. Hủy khóa Booking (`findByIdForUpdate`), hoàn ghế bằng `TripRepository.releaseSeats` (một câu `UPDATE` có điều kiện, không vượt `seat_capacity` của xe) rồi đổi trạng thái; cũng không khóa hay nạp Trip. Chỉ quản trị cập nhật/hủy chuyến (`TripService.update/cancel`) còn khóa hàng Trip bằng `PESSIMISTIC_WRITE`; câu `UPDATE` của đặt/hủy vé chờ khóa đó rồi đánh giá lại điều kiện. Hết ghế trả `409 INSUFFICIENT_SEATS`; Trip không `SCHEDULED`, đã khởi hành/trong cutoff, hủy lặp hoặc không thể hoàn ghế trả `400 BUSINESS_ERROR`. Không coi mọi `409` là sự cố hạ tầng.
 
 ### 4.3.5. Role Management
 

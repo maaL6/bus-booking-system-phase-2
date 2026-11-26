@@ -76,6 +76,8 @@ public class SecurityConfig {
                     access.requestMatchers(HttpMethod.DELETE, "/api/bookings/{id}").hasAnyRole("USER", "ADMIN", "SUPER_ADMIN");
                     access.requestMatchers("/api/admin/users/{userId}/role").hasRole("SUPER_ADMIN");
                     access.requestMatchers("/api/admin/**").hasAnyRole("ADMIN", "SUPER_ADMIN");
+                    // Only health is exposed (management.endpoints.web.exposure.include); the rest stays denied.
+                    access.requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll();
                     if (docsEnabled) {
                         access.requestMatchers(HttpMethod.GET, "/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs", "/v3/api-docs/**").permitAll();
                     }

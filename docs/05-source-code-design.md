@@ -242,7 +242,7 @@ Một lượt đặt vé thành công chỉ còn hai câu SQL nghiệp vụ: `UP
 
 Hủy Booking khóa Booking (`findByIdForUpdate`), kiểm tra quyền và trạng thái, rồi gọi `TripRepository.releaseSeats`: một câu `UPDATE trips t ... WHERE t.available_seats + ? <= (SELECT v.seat_capacity FROM vehicles v WHERE v.id = t.vehicle_id)` chỉ cộng trả ghế khi không vượt `seat_capacity` của xe (subquery tương quan được đánh giá lại trên hàng Trip mới nhất nếu quản trị vừa đổi xe trong lúc câu lệnh chờ khóa); không cập nhật được thì báo `Unable to restore available seats`. Sau đó cập nhật trạng thái Booking trong cùng giao dịch.
 
-Hai câu `UPDATE` native đi thẳng xuống bảng, bỏ qua persistence context của Hibernate; luồng đặt/hủy vé không nạp `TripEntity` trước chúng nên không có trạng thái cũ bị đọc hoặc flush đè. `TripBookingIntegrationTest` có test cạnh tranh ghế cuối, rollback khi lưu Booking lỗi và test hủy chuyến chạy song song với đặt vé.
+Hai câu `UPDATE` native đi thẳng xuống bảng, bỏ qua persistence context của Hibernate; luồng đặt/hủy vé không nạp `TripEntity` trước chúng nên không có trạng thái cũ bị đọc hoặc flush đè. `TripBookingIntegrationTest` có test cạnh tranh ghế cuối, rollback khi lưu Booking lỗi, test hủy chuyến chạy song song với đặt vé và test hoàn ghế không vượt sức chứa của xe (`releaseSeatsNeverExceedsVehicleCapacity`).
 
 ## 5.10. Quy tắc phụ thuộc và tổ chức kiểm thử
 
