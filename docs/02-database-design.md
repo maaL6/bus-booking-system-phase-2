@@ -255,7 +255,7 @@ Giữ `unit_price` và `total_amount` trong booking để không làm thay đổ
 | `booking_id` | BIGINT | FK → `bookings.id`; ghi sau khi tạo booking, trong cùng transaction |
 | `created_at` | TIMESTAMPTZ | `DEFAULT now()` |
 
-Dòng được chèn bằng `INSERT ... ON CONFLICT (user_id, idem_key) DO NOTHING` **trong cùng transaction** với booking, trước khi giữ ghế. Request thứ hai cùng khóa chờ dòng chưa commit của request đầu: request đầu commit thì request sau đọc dòng đó và trả lại booking cũ (hoặc 422 nếu `request_hash` khác); request đầu rollback (lỗi nghiệp vụ, ví dụ hết ghế) thì dòng biến mất và request sau được xử lý từ đầu. Khóa có phạm vi theo người dùng nên hai người dùng có thể dùng cùng một giá trị. Chưa có job dọn dòng cũ.
+Dòng được chèn bằng `INSERT ... ON CONFLICT (user_id, idem_key) DO NOTHING` **trong cùng transaction** với booking, trước khi giữ ghế. Request thứ hai cùng khóa chờ dòng chưa commit của request đầu, tối đa `lock_timeout` (mặc định 2 giây; quá ngưỡng thì request thứ hai nhận `503 SERVICE_BUSY` và nên thử lại với cùng khóa): request đầu commit thì request sau đọc dòng đó và trả lại booking cũ (hoặc 422 nếu `request_hash` khác); request đầu rollback (lỗi nghiệp vụ, ví dụ hết ghế) thì dòng biến mất và request sau được xử lý từ đầu. Khóa có phạm vi theo người dùng nên hai người dùng có thể dùng cùng một giá trị. Chưa có job dọn dòng cũ.
 
 ## 2.4. Ràng buộc toàn vẹn
 
@@ -292,7 +292,7 @@ Các khóa `PRIMARY KEY`/`UNIQUE` tạo hoặc dựa trên index tương ứng t
 | `idx_trips_route_departure` `(route_id, departure_time) WHERE status = 'SCHEDULED'` | Tìm chuyến theo điểm đi + điểm đến (+ ngày): trang và `count` | Thay Parallel Seq Scan trên `trips` bằng Index Scan theo tuyến: ~6,8 ms → ~0,14 ms |
 | `idx_trips_departure_id` `(departure_time, id) WHERE status = 'SCHEDULED'` | Tìm chuyến không lọc: `ORDER BY departure_time, id LIMIT n` | Đọc thẳng theo thứ tự index, bỏ sort trên ~194k chuyến: ~58 ms → ~0,2 ms |
 | `idx_trips_vehicle_id` `(vehicle_id)` | Kiểm tra xe còn chuyến (`hasAnyTrips`, `hasOperationalTrips`) | Với xe không có chuyến, Seq Scan toàn bảng (9–15 ms) → Index Scan (~0,03 ms) |
-| `idx_bookings_user_booked` `(user_id, booked_at DESC, id DESC)` | Lịch sử booking của user: trang và `count` | Bỏ Seq Scan + sort trên ~1M booking: ~13 ms → ~0,02 ms (trang), ~0,13 ms (`count`) |
+| `idx_bookings_user_booked` `(user_id, booked_at DESC, id DESC)` | Lịch sử booking của user: trang và `count` | Bỏ Seq Scan + sort trên ~1M booking: ~13 ms → ~0,02 ms (trang), ~0,11 ms (`count`) |
 | `idx_bookings_trip_confirmed` `(trip_id) INCLUDE (quantity) WHERE status = 'CONFIRMED'` | `countSeats` (tổng ghế đã xác nhận của một chuyến) | Index Only Scan thay Seq Scan: ~19 ms → ~0,04 ms |
 
 `idx_routes_destination_id` bị loại: bảng `routes` chỉ ~600 dòng, không plan nào dùng index này. Hai index bộ phận trên `trips` chỉ dùng được khi câu SQL chứa `status = 'SCHEDULED'` dạng hằng (truy vấn tìm chuyến hiện đã như vậy). `count` của tìm chuyến không lọc vẫn Seq Scan vì phải đếm gần hết chuyến sắp chạy.

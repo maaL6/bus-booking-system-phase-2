@@ -188,7 +188,7 @@ Tạo thành công: `201 Created`, response chứa thông tin Booking (mã Booki
 
 - Hợp lệ khi khớp `^[A-Za-z0-9_-]{1,64}$`. Có header nhưng không khớp (kể cả rỗng) trả `400 VALIDATION_ERROR`, `details = {"Idempotency-Key": "Must be 1-64 characters of letters, digits, '-' or '_'"}`.
 - Khóa có phạm vi theo người dùng đã xác thực; hai người dùng dùng cùng giá trị là hai khóa khác nhau.
-- Gửi lại cùng khóa với cùng `tripId`, `passengerName`, `passengerPhone`, `quantity`: trả `201` với Booking đã tạo lần đầu, trạng thái là trạng thái hiện tại (có thể `CANCELLED`), không giữ thêm ghế. Request đồng thời cùng khóa chờ request đầu kết thúc rồi nhận cùng Booking.
+- Gửi lại cùng khóa với cùng `tripId`, `passengerName`, `passengerPhone`, `quantity`: trả `201` với Booking đã tạo lần đầu, trạng thái là trạng thái hiện tại (có thể `CANCELLED`), không giữ thêm ghế. Request đồng thời cùng khóa chờ request đầu kết thúc rồi nhận cùng Booking; thời gian chờ bị chặn bởi `lock_timeout` (mặc định 2 giây), quá ngưỡng này request thứ hai nhận `503 SERVICE_BUSY` và nên thử lại với cùng khóa.
 - Cùng khóa nhưng khác nội dung: `422 IDEMPOTENCY_KEY_REUSED`, thông điệp `"Idempotency-Key was already used with a different request"`.
 - Request lỗi nghiệp vụ (ví dụ `409 INSUFFICIENT_SEATS`) không giữ khóa; gửi lại cùng khóa được xử lý từ đầu.
 - Không có header: hành vi như trước, mỗi request tạo một Booking. CORS cho phép header này.
