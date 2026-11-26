@@ -4,7 +4,7 @@
 
 BusBooking sử dụng **PostgreSQL** để quản lý tài khoản, phân quyền, xác thực email, nhà xe, địa điểm, phương tiện, tuyến đường, chuyến xe và đặt vé. **Flyway** quản lý thay đổi schema thông qua các migration SQL trong source code.
 
-Thiết kế tách các thực thể theo trách nhiệm để hạn chế trùng lặp dữ liệu; sử dụng khóa chính (PK), khóa ngoại (FK), ràng buộc duy nhất (UNIQUE) và các điều kiện kiểm tra (CHECK). Cấu trúc chính có **9 bảng**:
+Thiết kế tách các thực thể theo trách nhiệm để hạn chế trùng lặp dữ liệu; sử dụng khóa chính (PK), khóa ngoại (FK), ràng buộc duy nhất (UNIQUE) và các điều kiện kiểm tra (CHECK). Cấu trúc chính có **10 bảng**:
 
 | Bảng | Vai trò |
 |---|---|
@@ -17,8 +17,9 @@ Thiết kế tách các thực thể theo trách nhiệm để hạn chế trùn
 | `routes` | Tuyến đường giữa hai địa điểm |
 | `trips` | Lịch khởi hành cụ thể của một tuyến |
 | `bookings` | Đơn đặt vé của người dùng |
+| `booking_idempotency` | `Idempotency-Key` đã dùng khi tạo booking, theo từng người dùng |
 
-> **Nguồn chính xác của schema:** Các file Flyway migration trong `src/main/resources/db/migration/`, được cấu hình bằng `spring.flyway.locations`. Source hiện có 17 migration liên tục V1–V17; V16 bỏ bốn index tăng tốc của V14/V15 và giữ các ràng buộc toàn vẹn; V17 thêm lại các index truy vấn được chọn theo `EXPLAIN`. Trạng thái database đang chạy chưa được truy vấn để xác minh.
+> **Nguồn chính xác của schema:** Các file Flyway migration trong `src/main/resources/db/migration/`, được cấu hình bằng `spring.flyway.locations`. Source hiện có 18 migration liên tục V1–V18; V16 bỏ bốn index tăng tốc của V14/V15 và giữ các ràng buộc toàn vẹn; V17 thêm lại các index truy vấn được chọn theo `EXPLAIN`; V18 tạo bảng `booking_idempotency`. Trạng thái database đang chạy chưa được truy vấn để xác minh.
 
 ## 2.2. Sơ đồ quan hệ (ERD)
 
@@ -33,6 +34,8 @@ erDiagram
     VEHICLES ||--o{ TRIPS : serves
     USERS ||--o{ BOOKINGS : makes
     TRIPS ||--o{ BOOKINGS : receives
+    USERS ||--o{ BOOKING_IDEMPOTENCY : sends
+    BOOKINGS ||--o{ BOOKING_IDEMPOTENCY : "created by"
 
     ROLES {
         bigint id PK
@@ -111,6 +114,13 @@ erDiagram
         decimal total_amount
         varchar status
         timestamp booked_at
+    }
+    BOOKING_IDEMPOTENCY {
+        bigint user_id PK,FK
+        varchar idem_key PK
+        char request_hash
+        bigint booking_id FK
+        timestamptz created_at
     }
 ```
 
@@ -235,12 +245,24 @@ Khi xác minh thành công, challenge được xóa và `users.email_verified` �
 
 Giữ `unit_price` và `total_amount` trong booking để không làm thay đổi lịch sử thanh toán khi giá của chuyến thay đổi.
 
+**`booking_idempotency`** (V18)
+
+| Trường | Kiểu | Ý nghĩa |
+|---|---|---|
+| `user_id` | BIGINT | PK (cùng `idem_key`), FK → `users.id` |
+| `idem_key` | VARCHAR(64) | Giá trị header `Idempotency-Key` (`^[A-Za-z0-9_-]{1,64}$`) |
+| `request_hash` | CHAR(64) | SHA-256 (hex thường) của `tripId`, `passengerName`, `passengerPhone`, `quantity` nối bằng `\n` |
+| `booking_id` | BIGINT | FK → `bookings.id`; ghi sau khi tạo booking, trong cùng transaction |
+| `created_at` | TIMESTAMPTZ | `DEFAULT now()` |
+
+Dòng được chèn bằng `INSERT ... ON CONFLICT (user_id, idem_key) DO NOTHING` **trong cùng transaction** với booking, trước khi giữ ghế. Request thứ hai cùng khóa chờ dòng chưa commit của request đầu: request đầu commit thì request sau đọc dòng đó và trả lại booking cũ (hoặc 422 nếu `request_hash` khác); request đầu rollback (lỗi nghiệp vụ, ví dụ hết ghế) thì dòng biến mất và request sau được xử lý từ đầu. Khóa có phạm vi theo người dùng nên hai người dùng có thể dùng cùng một giá trị. Chưa có job dọn dòng cũ.
+
 ## 2.4. Ràng buộc toàn vẹn
 
 | Nhóm | Quy tắc đáng chú ý |
 |---|---|
 | Khóa chính/ngoại | Liên kết đúng các bảng như ERD; `email_verifications.user_id` đồng thời là PK và FK |
-| Duy nhất | `roles.name`, `users.email`, `vehicles.license_plate`, `bookings.booking_code` |
+| Duy nhất | `roles.name`, `users.email`, `vehicles.license_plate`, `bookings.booking_code`, `booking_idempotency (user_id, idem_key)` |
 | Một SUPER_ADMIN | Theo tài liệu migration V11, `uk_users_single_super_admin` giới hạn tối đa một tài khoản thuộc vai trò này, kể cả tài khoản `INACTIVE` |
 | Nhà xe (V13) | Tên/email được kiểm soát trùng sau chuẩn hóa |
 | Địa điểm (V12) | Bộ ba `(name, province, address)` duy nhất theo so sánh không phân biệt hoa/thường |
@@ -277,7 +299,7 @@ Các khóa `PRIMARY KEY`/`UNIQUE` tạo hoặc dựa trên index tương ứng t
 
 ## 2.6. Migration và vận hành schema
 
-Schema được quản lý bởi **Flyway** khi ứng dụng khởi động, với 17 file V1–V17 trong source. Các mốc thay đổi đáng chú ý đã đối chiếu migration là:
+Schema được quản lý bởi **Flyway** khi ứng dụng khởi động, với 18 file V1–V18 trong source. Các mốc thay đổi đáng chú ý đã đối chiếu migration là:
 
 | Migration | Nội dung đối chiếu từ migration SQL |
 |---|---|
@@ -288,6 +310,7 @@ Schema được quản lý bởi **Flyway** khi ứng dụng khởi động, v�
 | V14 | Ràng buộc duy nhất tuyến theo cặp điểm đi/đến có hướng |
 | V15, V16 | V15 chuẩn hóa/kiểm soát biển số và thêm hai index tăng tốc; V16 bỏ bốn index tăng tốc của V14/V15, giữ toàn bộ ràng buộc toàn vẹn |
 | V17 | Thêm năm index truy vấn chọn theo `EXPLAIN` trên dữ liệu lớn (xem mục 2.5); không thêm lại `idx_routes_destination_id` |
+| V18 | Tạo `booking_idempotency` cho header `Idempotency-Key` của `POST /api/bookings` (xem mục 2.3.3) |
 
 Không sửa nội dung migration đã áp dụng trên database đang sử dụng. Nếu cần thay đổi schema, tạo migration mới và kiểm tra tương thích với dữ liệu cũ.
 

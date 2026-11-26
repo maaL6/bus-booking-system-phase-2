@@ -236,7 +236,7 @@ class TripBookingIntegrationTest {
     @Order(6)
     void bookingSaveFailureRollsBackSeatReservation() {
         assertThatThrownBy(() -> bookingService.create(
-                userId, tripId, " ", "0901234567", 1))
+                userId, tripId, " ", "0901234567", 1, null))
                 .isInstanceOf(DataIntegrityViolationException.class);
 
         assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))

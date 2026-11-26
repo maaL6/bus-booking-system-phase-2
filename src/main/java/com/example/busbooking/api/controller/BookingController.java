@@ -3,6 +3,7 @@ package com.example.busbooking.api.controller;
 import com.example.busbooking.api.dto.common.PageResponse;
 import com.example.busbooking.business.paging.PageQuery;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import com.example.busbooking.api.dto.booking.*;
 import com.example.busbooking.api.mapper.BookingDtoMapper;
 import com.example.busbooking.business.service.BookingService;
@@ -28,11 +29,19 @@ public class BookingController {
     }
 
     @PostMapping("/bookings")
+    @Operation(summary = "Book seats on a trip",
+            description = "With an Idempotency-Key, repeating the same request returns the booking created first "
+                    + "(201, current status); reusing the key with a different request is rejected with 422.")
     public ResponseEntity<BookingResponse> create(@Valid @RequestBody BookingRequest request,
+                                                   @Parameter(description = "Optional; 1-64 characters of letters, digits, '-' or '_'. "
+                                                           + "Scoped to the authenticated user.")
+                                                   @RequestHeader(value = "Idempotency-Key", required = false)
+                                                   String idempotencyKey,
                                                    Authentication authentication) {
         Long userId = userId(authentication);
         return ResponseEntity.status(201).body(mapper.toResponse(bookingService.create(
-                userId, request.tripId(), request.passengerName(), request.passengerPhone(), request.quantity())));
+                userId, request.tripId(), request.passengerName(), request.passengerPhone(), request.quantity(),
+                idempotencyKey)));
     }
 
     @GetMapping("/bookings/{bookingId}")

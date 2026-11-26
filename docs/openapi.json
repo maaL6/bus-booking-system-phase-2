@@ -481,7 +481,20 @@
                 "tags": [
                     "booking-controller"
                 ],
+                "summary": "Book seats on a trip",
+                "description": "With an Idempotency-Key, repeating the same request returns the booking created first (201, current status); reusing the key with a different request is rejected with 422.",
                 "operationId": "create",
+                "parameters": [
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "description": "Optional; 1-64 characters of letters, digits, '-' or '_'. Scoped to the authenticated user.",
+                        "required": false,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -2227,15 +2240,18 @@
                     },
                     "passengerName": {
                         "type": "string",
+                        "maxLength": 100,
                         "minLength": 1
                     },
                     "passengerPhone": {
                         "type": "string",
-                        "minLength": 1
+                        "minLength": 1,
+                        "pattern": "^\\+?[0-9]{8,15}$"
                     },
                     "quantity": {
                         "type": "integer",
                         "format": "int32",
+                        "maximum": 100,
                         "minimum": 1
                     }
                 },
