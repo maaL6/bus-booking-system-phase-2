@@ -18,7 +18,7 @@ Thiết kế tách các thực thể theo trách nhiệm để hạn chế trùn
 | `trips` | Lịch khởi hành cụ thể của một tuyến |
 | `bookings` | Đơn đặt vé của người dùng |
 
-> **Nguồn chính xác của schema:** Các file Flyway migration trong `src/main/resources/db/migration/`, được cấu hình bằng `spring.flyway.locations`. Source hiện có 16 migration liên tục V1–V16; V16 bỏ bốn index tăng tốc của V14/V15 và giữ các ràng buộc toàn vẹn. Trạng thái database đang chạy chưa được truy vấn để xác minh.
+> **Nguồn chính xác của schema:** Các file Flyway migration trong `src/main/resources/db/migration/`, được cấu hình bằng `spring.flyway.locations`. Source hiện có 17 migration liên tục V1–V17; V16 bỏ bốn index tăng tốc của V14/V15 và giữ các ràng buộc toàn vẹn; V17 thêm lại các index truy vấn được chọn theo `EXPLAIN`. Trạng thái database đang chạy chưa được truy vấn để xác minh.
 
 ## 2.2. Sơ đồ quan hệ (ERD)
 
@@ -263,11 +263,21 @@ Các khóa `PRIMARY KEY`/`UNIQUE` tạo hoặc dựa trên index tương ứng t
 | Lịch sử đặt vé | `bookings.user_id` |
 | Danh sách booking của chuyến | `bookings.trip_id` |
 
-**Phân biệt thiết kế với triển khai:** Sau V16, các index `idx_routes_destination_id`, `idx_trips_route_id`, `idx_vehicles_operator_id`, `idx_trips_vehicle_id` đã được bỏ theo migration; PK/UNIQUE và các unique index nghiệp vụ được giữ. Không có migration tạo composite index `(route_id, departure_time)`; đây chỉ là lựa chọn tối ưu dự kiến. Trạng thái `pg_indexes` của database đang chạy chưa xác minh.
+**Index truy vấn (V17).** V16 đã bỏ `idx_routes_destination_id`, `idx_trips_route_id`, `idx_vehicles_operator_id`, `idx_trips_vehicle_id`. V17 thêm lại index theo kết quả `EXPLAIN (ANALYZE, BUFFERS)` trên bộ dữ liệu lớn (~276k chuyến, ~1M booking); một ứng viên chỉ được giữ khi xuất hiện trong plan của một truy vấn ứng dụng và làm `Execution Time` giảm. Bằng chứng: `load-tests/results/phase2_indexes/explain-v17.md`.
+
+| Index | Truy vấn phục vụ | Lý do |
+|---|---|---|
+| `idx_trips_route_departure` `(route_id, departure_time) WHERE status = 'SCHEDULED'` | Tìm chuyến theo điểm đi + điểm đến (+ ngày): trang và `count` | Thay Parallel Seq Scan trên `trips` bằng Index Scan theo tuyến: ~6,8 ms → ~0,14 ms |
+| `idx_trips_departure_id` `(departure_time, id) WHERE status = 'SCHEDULED'` | Tìm chuyến không lọc: `ORDER BY departure_time, id LIMIT n` | Đọc thẳng theo thứ tự index, bỏ sort trên ~194k chuyến: ~58 ms → ~0,2 ms |
+| `idx_trips_vehicle_id` `(vehicle_id)` | Kiểm tra xe còn chuyến (`hasAnyTrips`, `hasOperationalTrips`) | Với xe không có chuyến, Seq Scan toàn bảng (9–15 ms) → Index Scan (~0,03 ms) |
+| `idx_bookings_user_booked` `(user_id, booked_at DESC, id DESC)` | Lịch sử booking của user: trang và `count` | Bỏ Seq Scan + sort trên ~1M booking: ~13 ms → ~0,02 ms (trang), ~0,13 ms (`count`) |
+| `idx_bookings_trip_confirmed` `(trip_id) INCLUDE (quantity) WHERE status = 'CONFIRMED'` | `countSeats` (tổng ghế đã xác nhận của một chuyến) | Index Only Scan thay Seq Scan: ~19 ms → ~0,04 ms |
+
+`idx_routes_destination_id` bị loại: bảng `routes` chỉ ~600 dòng, không plan nào dùng index này. Hai index bộ phận trên `trips` chỉ dùng được khi câu SQL chứa `status = 'SCHEDULED'` dạng hằng (truy vấn tìm chuyến hiện đã như vậy). `count` của tìm chuyến không lọc vẫn Seq Scan vì phải đếm gần hết chuyến sắp chạy.
 
 ## 2.6. Migration và vận hành schema
 
-Schema được quản lý bởi **Flyway** khi ứng dụng khởi động, với 16 file V1–V16 trong source. Các mốc thay đổi đáng chú ý đã đối chiếu migration là:
+Schema được quản lý bởi **Flyway** khi ứng dụng khởi động, với 17 file V1–V17 trong source. Các mốc thay đổi đáng chú ý đã đối chiếu migration là:
 
 | Migration | Nội dung đối chiếu từ migration SQL |
 |---|---|
@@ -277,6 +287,7 @@ Schema được quản lý bởi **Flyway** khi ứng dụng khởi động, v�
 | V13 | Chuẩn hóa và kiểm soát trùng nhà xe |
 | V14 | Ràng buộc duy nhất tuyến theo cặp điểm đi/đến có hướng |
 | V15, V16 | V15 chuẩn hóa/kiểm soát biển số và thêm hai index tăng tốc; V16 bỏ bốn index tăng tốc của V14/V15, giữ toàn bộ ràng buộc toàn vẹn |
+| V17 | Thêm năm index truy vấn chọn theo `EXPLAIN` trên dữ liệu lớn (xem mục 2.5); không thêm lại `idx_routes_destination_id` |
 
 Không sửa nội dung migration đã áp dụng trên database đang sử dụng. Nếu cần thay đổi schema, tạo migration mới và kiểm tra tương thích với dữ liệu cũ.
 
