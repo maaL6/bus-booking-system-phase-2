@@ -1,10 +1,7 @@
 package com.example.busbooking.exception;
 
 import com.example.busbooking.domain.exception.*;
-import org.springframework.dao.PessimisticLockingFailureException;
-import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.*;
-import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.context.request.*;
@@ -156,20 +153,14 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return reply(request, 409, "INSUFFICIENT_SEATS", error.getMessage(), Map.of(), new HttpHeaders());
     }
 
-    // lock_timeout, statement_timeout or an exhausted connection pool: fail fast and let the client retry.
-    // Spring Data repositories translate timeouts to PessimisticLockingFailureException / QueryTimeoutException;
-    // native statements run directly on the EntityManager (seat reservation, idempotency insert) surface the
-    // untranslated jakarta.persistence.PessimisticLockException. Other data errors stay 500.
-    @ExceptionHandler({PessimisticLockingFailureException.class, QueryTimeoutException.class,
-            CannotCreateTransactionException.class, jakarta.persistence.PessimisticLockException.class})
-    public ResponseEntity<Object> serviceBusy(WebRequest request) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.set(HttpHeaders.RETRY_AFTER, "1");
-        return reply(request, 503, "SERVICE_BUSY", "Service is busy; retry shortly", Map.of(), headers);
-    }
-
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<Object> unexpected(WebRequest request) {
+    public ResponseEntity<Object> unexpected(Exception error, WebRequest request) {
+        if (DatabaseBusy.matches(error)) {
+            // lock_timeout, statement_timeout or an exhausted pool: fail fast and let the client retry.
+            HttpHeaders headers = new HttpHeaders();
+            headers.set(HttpHeaders.RETRY_AFTER, DatabaseBusy.RETRY_AFTER_SECONDS);
+            return reply(request, DatabaseBusy.STATUS, DatabaseBusy.CODE, DatabaseBusy.MESSAGE, Map.of(), headers);
+        }
         // Do not serialize SQL, credentials, rejected values or exception messages.
         return reply(request, 500, "INTERNAL_ERROR", "An internal error occurred", Map.of(), new HttpHeaders());
     }

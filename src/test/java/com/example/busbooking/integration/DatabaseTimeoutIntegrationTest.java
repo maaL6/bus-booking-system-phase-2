@@ -1,5 +1,6 @@
 package com.example.busbooking.integration;
 
+import com.example.busbooking.exception.DatabaseBusy;
 import com.example.busbooking.security.JwtService;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
@@ -32,6 +33,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -40,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -76,11 +79,27 @@ class DatabaseTimeoutIntegrationTest {
         }
     }
 
+    /** Test-only bean: the same statement on a plain bean, without @Repository translation. */
+    static class RawSlowQuery {
+        @PersistenceContext
+        private EntityManager entityManager;
+
+        @Transactional
+        public Object sleepFiveSeconds() {
+            return entityManager.createNativeQuery("SELECT pg_sleep(5)").getSingleResult();
+        }
+    }
+
     @TestConfiguration
     static class SlowQueryConfig {
         @Bean
         SlowQuery slowQuery() {
             return new SlowQuery();
+        }
+
+        @Bean
+        RawSlowQuery rawSlowQuery() {
+            return new RawSlowQuery();
         }
     }
 
@@ -90,6 +109,7 @@ class DatabaseTimeoutIntegrationTest {
     @Autowired PlatformTransactionManager transactionManager;
     @Autowired DataSource dataSource;
     @Autowired SlowQuery slowQuery;
+    @Autowired RawSlowQuery rawSlowQuery;
 
     private final String fixture = "dbto_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
     private final ExecutorService holder = Executors.newSingleThreadExecutor();
@@ -217,25 +237,60 @@ class DatabaseTimeoutIntegrationTest {
 
     @Test
     void exhaustedPoolFailsFastWith503() throws Exception {
-        // The test profile caps the pool at 5 connections; take them all so the request has to wait.
+        long started = System.nanoTime();
+        MockHttpServletResponse response = withPoolExhausted(() -> mvc.perform(get("/api/trips")).andReturn().getResponse());
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+        assertServiceBusy(response);
+        assertThat(elapsedMs).as("response time (ms)").isLessThan(5000);
+    }
+
+    @Test
+    void authenticatedBookingWithExhaustedPoolFailsFastWith503() throws Exception {
+        // The JWT filter loads the user from the database before the request reaches a controller,
+        // so a busy pool must be answered at the filter boundary too: 503, never 401 or 500.
+        String token = jwt.issue(userId).value();
+        long started = System.nanoTime();
+        MockHttpServletResponse response = withPoolExhausted(() -> mvc.perform(post("/api/bookings")
+                .header("Authorization", "Bearer " + token).contentType(APPLICATION_JSON).content(bookingBody()))
+                .andReturn().getResponse());
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+        assertServiceBusy(response);
+        assertThat(response.getContentAsString())
+                .contains("\"status\":503").contains("\"path\":\"/api/bookings\"").contains("\"timestamp\"");
+        assertThat(elapsedMs).as("response time (ms)").isLessThan(4000);
+        assertThat(bookingsOfTrip()).isZero();
+        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
+                .isEqualTo(4);
+    }
+
+    @Test
+    void slowStatementOnRawEntityManagerIsReportedAsBusy() {
+        // Adapters such as TripRepositoryAdapter run native SQL on the EntityManager without
+        // @Repository exception translation; their timeouts must still count as "database busy".
+        long started = System.nanoTime();
+        Throwable thrown = catchThrowable(rawSlowQuery::sleepFiveSeconds);
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+        assertThat(thrown).isNotNull();
+        assertThat(DatabaseBusy.matches(thrown)).as("busy: %s", thrown).isTrue();
+        assertThat(elapsedMs).as("elapsed (ms)").isLessThan(4000);
+    }
+
+    /** Holds every connection of the test pool (maximum-pool-size 5) while {@code action} runs. */
+    private <T> T withPoolExhausted(Callable<T> action) throws Exception {
         List<Connection> held = new ArrayList<>();
-        MockHttpServletResponse response;
-        long elapsedMs;
         try {
             for (int i = 0; i < 5; i++) {
                 held.add(dataSource.getConnection());
             }
-            long started = System.nanoTime();
-            response = mvc.perform(get("/api/trips")).andReturn().getResponse();
-            elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            return action.call();
         } finally {
             for (Connection connection : held) {
                 connection.close();
             }
         }
-
-        assertServiceBusy(response);
-        assertThat(elapsedMs).as("response time (ms)").isLessThan(5000);
     }
 
     /**
@@ -265,11 +320,15 @@ class DatabaseTimeoutIntegrationTest {
 
     private MockHttpServletResponse book(String key) throws Exception {
         var request = post("/api/bookings").header("Authorization", "Bearer " + jwt.issue(userId).value())
-                .contentType(APPLICATION_JSON).content("""
-                        {"tripId":%d,"passengerName":"Nguyen Van A","passengerPhone":"0901234567","quantity":1}
-                        """.formatted(tripId));
+                .contentType(APPLICATION_JSON).content(bookingBody());
         if (key != null) request.header("Idempotency-Key", key);
         return mvc.perform(request).andReturn().getResponse();
+    }
+
+    private String bookingBody() {
+        return """
+                {"tripId":%d,"passengerName":"Nguyen Van A","passengerPhone":"0901234567","quantity":1}
+                """.formatted(tripId);
     }
 
     private void assertServiceBusy(MockHttpServletResponse response) throws Exception {
