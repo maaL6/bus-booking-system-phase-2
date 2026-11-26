@@ -154,7 +154,13 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     }
 
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<Object> unexpected(WebRequest request) {
+    public ResponseEntity<Object> unexpected(Exception error, WebRequest request) {
+        if (DatabaseBusy.matches(error)) {
+            // lock_timeout, statement_timeout or an exhausted pool: fail fast and let the client retry.
+            HttpHeaders headers = new HttpHeaders();
+            headers.set(HttpHeaders.RETRY_AFTER, DatabaseBusy.RETRY_AFTER_SECONDS);
+            return reply(request, DatabaseBusy.STATUS, DatabaseBusy.CODE, DatabaseBusy.MESSAGE, Map.of(), headers);
+        }
         // Do not serialize SQL, credentials, rejected values or exception messages.
         return reply(request, 500, "INTERNAL_ERROR", "An internal error occurred", Map.of(), new HttpHeaders());
     }

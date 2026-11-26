@@ -42,7 +42,7 @@ docker compose version
 
    | Nhóm | Biến tiêu biểu |
    |---|---|
-   | Database | `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` |
+   | Database | `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`; timeout (ms): `DB_LOCK_TIMEOUT_MS` (mặc định `2000`, `lock_timeout`), `DB_STATEMENT_TIMEOUT_MS` (mặc định `3000`, `statement_timeout`), `DB_POOL_TIMEOUT_MS` (mặc định `3000`, thời gian chờ connection từ Hikari). Vượt các ngưỡng này API trả `503 SERVICE_BUSY`. Flyway dùng cùng connection nên chịu các giá trị này: V1–V16 chạy với `lock_timeout`/`statement_timeout` mặc định của connection; V17, V18 tự đặt `SET LOCAL statement_timeout = 0` (không giới hạn thời gian câu lệnh) và `SET LOCAL lock_timeout = '5s'` (vẫn giới hạn chờ khóa 5 giây) |
    | JWT | `JWT_SECRET`, `JWT_EXPIRATION_MS`, `JWT_ISSUER` |
    | OTP | `EMAIL_OTP_SECRET` |
    | SMTP | `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_AUTH`, `SMTP_STARTTLS`; profile `dev` cố định host `localhost`, dùng `SPRING_MAIL_HOST` để override host |
