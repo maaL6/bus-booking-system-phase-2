@@ -32,6 +32,8 @@ class TripSearchRepositoryIntegrationTest {
     private static final PageRequest FIRST_PAGE = PageRequest.of(0, 20);
     // The shared test database may hold bookable trips from other tests or earlier runs, so a search
     // without an origin/destination filter is read in one big page and narrowed to this fixture's routes.
+    // Assumes the shared test database holds far fewer bookable trips than the page size, so the
+    // fixture's rows are always inside this page.
     private static final PageRequest EVERYTHING = PageRequest.of(0, 100_000);
 
     @Autowired SpringDataTripRepository repository;

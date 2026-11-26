@@ -95,7 +95,7 @@ curl http://localhost:8086/actuator/health/readiness
 docker inspect --format '{{.State.Health.Status}}' busbooking-backend
 ```
 
-Image backend chạy bằng user không phải root (UID `10001`) và có `HEALTHCHECK` gọi readiness mỗi 10 giây (chờ khởi động 40 giây); `docker compose ps` hiển thị `healthy` khi readiness `UP`.
+Image backend chạy bằng user không phải root (UID `10001`) và có `HEALTHCHECK` gọi readiness mỗi 10 giây (chờ khởi động 40 giây); `docker compose ps` hiển thị `healthy` khi readiness `UP`. Khi database lỗi hoặc cạn pool connection, probe của Docker (timeout 3 giây) thường hết giờ chờ chứ không kịp nhận `503`; kết quả vẫn như nhau: container chuyển `unhealthy` sau 5 lần thất bại liên tiếp.
 
 **Dừng hệ thống** (không xóa database volume):
 
