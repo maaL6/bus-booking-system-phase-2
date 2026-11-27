@@ -25,7 +25,9 @@ python3 tests/security/pr-regression/run.py --case profile-read --verify "$out/p
 
 The fixture launcher stops its JVM and removes its own containers and volumes.
 Ctrl-C requests cleanup and a receipt on an interrupted run. Inspect `cleanup.processes`
-and `cleanup.containers` in the receipt to verify cleanup. The receipt records build
+and `cleanup.containers` in the receipt to verify cleanup. The `--verify` command
+requires a ready backend, completed cleanup and a PASS row with matched identity
+and `no-store` for each requested case. The receipt records build
 readiness, commit SHAs, case status, reason, identity-match result and normalized
 Cache-Control directive names. It omits credentials, raw header values, raw JSON and
 seed identifiers. A matched identity without `no-store` is `REGRESSION`. A wrong

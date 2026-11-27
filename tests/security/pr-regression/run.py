@@ -23,7 +23,6 @@ from traffic import exchange
 
 CACHE_DIRECTIVES = {"no-store", "no-cache", "private", "public", "must-revalidate",
                     "proxy-revalidate", "max-age", "s-maxage", "immutable"}
-STATUSES = {"PASS", "REGRESSION", "MISSING_EVIDENCE", "EXECUTION_ERROR"}
 SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -153,14 +152,25 @@ def check_response(journey, case, identity, directive):
                    cache_control=sorted(approved_names))
 
 
-def verify(document, requested):
-    rows = document["cases"]
-    ids = [item["caseId"] for item in rows]
-    if (not ids or ids != requested or any(item["status"] not in STATUSES for item in rows) or
-            not document["cleanup"].get("processes") or not document["cleanup"].get("containers") or
-            document["cleanup"].get("error")):
+def verify(document, requested, directive):
+    if not isinstance(document, dict) or document.get("status") != "PASS":
         return 1
-    return int(any(item["status"] != "PASS" for item in rows))
+    fixture = document.get("fixture")
+    cleanup = document.get("cleanup")
+    rows = document.get("cases")
+    if (not isinstance(fixture, dict) or fixture.get("backendReady") is not True or
+            not isinstance(cleanup, dict) or cleanup.get("processes") is not True or
+            cleanup.get("containers") is not True or cleanup.get("error") or
+            not isinstance(rows, list) or not requested or len(rows) != len(requested)):
+        return 1
+    for row, case_id in zip(rows, requested, strict=True):
+        if (not isinstance(row, dict) or row.get("caseId") != case_id or
+                row.get("status") != "PASS" or row.get("reason") != "CACHE_NO_STORE_PRESENT" or
+                row.get("identityMatches") is not True or
+                not isinstance(row.get("cacheControl"), list) or directive not in row["cacheControl"] or
+                any(not isinstance(name, str) or name not in CACHE_DIRECTIVES for name in row["cacheControl"])):
+            return 1
+    return 0
 
 
 def abort(*_arguments):
@@ -180,9 +190,16 @@ def main():
     args = parser.parse_args()
     requested = [args.case] if args.case else list(by_id)
     if args.verify:
-        document = json.loads(args.verify.read_text())
+        try:
+            document = json.loads(args.verify.read_text())
+        except (OSError, ValueError):
+            print("Unable to read the receipt", file=sys.stderr)
+            return 1
+        if verify(document, requested, manifest["requireCacheDirective"]):
+            print("Receipt does not satisfy the requested PASS contract", file=sys.stderr)
+            return 1
         print(json.dumps(document, indent=2))
-        return verify(document, requested)
+        return 0
 
     args.out.mkdir(parents=True, exist_ok=False)
     evidence = {"criterionId": manifest["criterionId"], "fixture": {"backendReady": False},
@@ -217,8 +234,10 @@ def main():
                     evidence["cleanup"]["error"] = "FIXTURE_CLEANUP_ERROR"
             except Exception:
                 evidence["cleanup"]["error"] = "FIXTURE_CLEANUP_ERROR"
-    status = verify(evidence, requested)
-    evidence["status"] = "PASS" if status == 0 else "FAIL"
+    evidence["status"] = "PASS"
+    status = verify(evidence, requested, manifest["requireCacheDirective"])
+    if status:
+        evidence["status"] = "FAIL"
     result_path = args.out / "receipt.json"
     result_path.write_text(json.dumps(evidence, indent=2) + "\n")
     for case in evidence["cases"]:

@@ -28,8 +28,14 @@ jobs:
           distribution: temurin
           java-version: '21.0.13'
 
+      - name: Test receipt verification controls
+        run: python3 -m unittest discover -s tests/security/pr-regression -p test_verify.py
+
       - name: Run both cache controls against the merge checkout
         run: python3 tests/security/pr-regression/run.py --out "$RUNNER_TEMP/bus-booking-pr-regression"
+
+      - name: Verify the generated PASS receipt
+        run: python3 tests/security/pr-regression/run.py --verify "$RUNNER_TEMP/bus-booking-pr-regression/receipt.json"
 
       - name: Upload the filtered receipt
         if: always()
