@@ -1,0 +1,22 @@
+{
+  "criterionId": "SEC-A06-03",
+  "requireCacheDirective": "no-store",
+  "cases": [
+    {
+      "caseId": "profile-read",
+      "method": "GET",
+      "route": "/api/users/me",
+      "status": 200,
+      "mediaType": "application/json",
+      "identity": {"id": "userId", "email": "userEmail"}
+    },
+    {
+      "caseId": "booking-read-owner",
+      "method": "GET",
+      "route": "/api/bookings/{bookingId}",
+      "status": 200,
+      "mediaType": "application/json",
+      "identity": {"id": "bookingId", "bookingCode": "bookingCode", "tripId": "tripId"}
+    }
+  ]
+}
