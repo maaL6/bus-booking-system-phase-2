@@ -32,7 +32,7 @@ public class UserController {
     @GetMapping
     @Operation(summary = "Read your own profile")
     public ResponseEntity<UserResponse> profile(@AuthenticationPrincipal AuthenticatedPrincipal principal) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(mapper.user(users.getProfile(principal.userId())));
+        return ResponseEntity.ok().cacheControl(CacheControl.noCache()).body(mapper.user(users.getProfile(principal.userId())));
     }
 
     @PutMapping
