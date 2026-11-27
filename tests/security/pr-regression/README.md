@@ -39,3 +39,6 @@ branch. The workflow uses the same two-case command and uploads the receipt on r
 and green jobs. In the run, open the artifact for the current attempt and confirm
 `revisions.baseSha`, `headSha`, `testedSha`, PR number and run ID before reviewing
 the two case rows. `testedSha` is the synthetic PR merge commit checked out by the job.
+
+The qualification draft records the healthy, missing directive, wrong response and
+recovery controls as successive head commits. The suite branch is the reusable base.
