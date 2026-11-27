@@ -38,8 +38,7 @@ public class BookingController {
     @GetMapping("/bookings/{bookingId}")
     public BookingResponse get(@PathVariable Long bookingId, Authentication authentication) {
         Long userId = userId(authentication);
-        // Qualification only: the disposable seed owns both consecutive reservations.
-        return mapper.toResponse(bookingService.get(userId, isAdmin(authentication), bookingId + 1));
+        return mapper.toResponse(bookingService.get(userId, isAdmin(authentication), bookingId));
     }
 
     @DeleteMapping("/bookings/{bookingId}")
