@@ -375,6 +375,28 @@ class GatewayEdgeIntegrationTest {
     }
 
     @Test
+    void keepAliveClientSendingACompleteOverLimitBodyReads413AndKeepsItsConnection() throws IOException {
+        // The common real case: a keep-alive client writes the whole body it declared before reading.
+        byte[] body = jsonOfSize(4097);
+        try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)) {
+            RawHttp.Response response = RawHttp.exchange(socket, """
+                    POST /api/auth/login HTTP/1.1\r
+                    Host: 127.0.0.1\r
+                    Content-Type: application/json\r
+                    Content-Length: %d""".formatted(body.length), body);
+            assertGatewayError(response.status(), response::headers, response.bodyText(),
+                    413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/auth/login");
+            assertThat(stub.requests()).isEmpty();
+
+            // The unread body was discarded, not parsed as a request: the same connection serves the next one.
+            RawHttp.Response next = RawHttp.exchange(socket, "GET /api/trips HTTP/1.1\r\nHost: 127.0.0.1",
+                    new byte[0]);
+            assertThat(next.status()).isEqualTo(200);
+            assertThat(stub.onlyRequest().rawPath()).isEqualTo("/api/trips");
+        }
+    }
+
+    @Test
     @ExtendWith(OutputCaptureExtension.class)
     void chunkedBodyOverLimitIs413(CapturedOutput output) {
         RawHttp.Response response = RawHttp.exchange(port, """
