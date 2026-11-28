@@ -74,7 +74,7 @@ jobs:
           retention-days: 7
 
   # The gateway is a separate Maven project (gateway/pom.xml); its tests use a stub backend and
-  # need no database.
+  # need no database. The rate-limit tests start redis:7.4 with Testcontainers (Docker on the runner).
   gateway:
     name: Gateway build & test
     runs-on: ubuntu-latest
