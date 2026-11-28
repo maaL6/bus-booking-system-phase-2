@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertAll;
 
 import com.example.busbooking.gateway.support.GatewayHttp;
+import com.example.busbooking.gateway.support.RawHttp;
 import com.example.busbooking.gateway.support.StubBackend;
 import com.example.busbooking.gateway.support.StubBackend.RecordedRequest;
 import java.net.http.HttpRequest;
@@ -64,7 +65,7 @@ class GatewayRoutingIntegrationTest {
     void everyOpenApiOperationIsRouted() {
         assertThat(routeIds(routeLocator)).as("loaded routes").isEqualTo(ROUTE_IDS);
 
-        JsonNode paths = JSON.readTree(Path.of("..", "docs", "openapi.json").toFile()).get("paths");
+        JsonNode paths = openApiPaths();
         List<Executable> checks = new ArrayList<>();
         for (Map.Entry<String, JsonNode> pathEntry : paths.properties()) {
             if (pathEntry.getKey().equals("/error")) {
@@ -151,6 +152,53 @@ class GatewayRoutingIntegrationTest {
     }
 
     @Test
+    void unsupportedMethodsAre404OnEveryRoute() {
+        // One representative path per route.
+        Map<String, String> routePaths = Map.of(
+                "catalog-read", "/api/trips/1", "auth-register", "/api/auth/register", "auth-login", "/api/auth/login",
+                "auth-verify-email", "/api/auth/verify-email",
+                "auth-resend-verification", "/api/auth/resend-verification", "self-read", "/api/users/me/bookings",
+                "self-update", "/api/users/me", "booking-create", "/api/bookings",
+                "booking-read-cancel", "/api/bookings/1", "admin", "/api/admin/trips/1");
+        assertThat(routePaths.keySet()).isEqualTo(ROUTE_IDS);
+        for (String path : routePaths.values()) {
+            for (String method : List.of("TRACE", "OPTIONS", "CONNECT")) {
+                RawHttp.Response response = RawHttp.bodyless(port, method, path);
+                assertNotFound(response.status(), response::headers, response.bodyText(), path);
+            }
+        }
+        // HEAD on GET routes: same 404 status and headers, no body.
+        for (String path : List.of("/api/trips", "/api/locations", "/api/auth/me", "/api/bookings/1", "/api/admin/trips")) {
+            RawHttp.Response head = RawHttp.bodyless(port, "HEAD", path);
+            assertThat(head.status()).as("HEAD %s", path).isEqualTo(404);
+            assertThat(head.body()).isEmpty();
+        }
+
+        // The admin route accepts exactly the methods the admin API uses in docs/openapi.json.
+        Set<String> adminMethods = new HashSet<>();
+        for (Map.Entry<String, JsonNode> pathEntry : openApiPaths().properties()) {
+            if (pathEntry.getKey().startsWith("/api/admin/")) {
+                pathEntry.getValue().propertyNames().forEach(m -> adminMethods.add(m.toUpperCase(Locale.ROOT)));
+            }
+        }
+        assertThat(adminMethods).isNotEmpty();
+        for (String method : List.of("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE")) {
+            if (!adminMethods.contains(method)) {
+                RawHttp.Response response = RawHttp.bodyless(port, method, "/api/admin/trips/1");
+                assertThat(response.status()).as("%s /api/admin/trips/1", method).isEqualTo(404);
+            }
+        }
+        assertThat(stub.requests()).isEmpty();
+
+        // A method-override header changes nothing: routed as the real method, header not forwarded.
+        HttpResponse<String> overridden = http.send(http.request("/api/locations")
+                .header("X-HTTP-Method-Override", "POST").GET().build());
+        assertThat(overridden.statusCode()).isEqualTo(200);
+        assertThat(stub.onlyRequest().method()).isEqualTo("GET");
+        assertThat(stub.onlyRequest().headers("X-HTTP-Method-Override")).isEmpty();
+    }
+
+    @Test
     void backendActuatorIsNotRouted() {
         for (String path : List.of("/actuator/health/readiness", "/actuator/health/liveness", "/actuator/info")) {
             HttpResponse<String> response = http.get(path);
@@ -210,6 +258,10 @@ class GatewayRoutingIntegrationTest {
         assertThat(management.get("/actuator/health/liveness").statusCode()).isEqualTo(200);
         assertThat(management.get("/actuator/health/readiness").statusCode()).isEqualTo(200);
         assertThat(stub.requests()).isEmpty();
+    }
+
+    static JsonNode openApiPaths() {
+        return JSON.readTree(Path.of("..", "docs", "openapi.json").toFile()).get("paths");
     }
 
     static Set<String> routeIds(RouteLocator locator) {

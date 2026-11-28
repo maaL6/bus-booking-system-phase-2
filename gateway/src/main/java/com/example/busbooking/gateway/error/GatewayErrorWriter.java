@@ -37,6 +37,9 @@ public class GatewayErrorWriter {
         ServerHttpResponse response = exchange.getResponse();
         response.setStatusCode(HttpStatusCode.valueOf(status));
         HttpHeaders headers = response.getHeaders();
+        // Drop anything copied from a backend response that failed before being committed (Set-Cookie,
+        // Content-Encoding, ETag, Location...). EdgeHeadersFilter re-adds its headers just before commit.
+        headers.clear();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.setCacheControl("no-store");
         headers.setContentLength(bytes.length);

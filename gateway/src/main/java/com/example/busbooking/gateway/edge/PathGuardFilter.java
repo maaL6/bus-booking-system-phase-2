@@ -13,15 +13,18 @@ import reactor.core.publisher.Mono;
 
 /**
  * Rejects with 400 any request whose raw (undecoded) path could be read differently by the gateway
- * and the backend: dot segments, empty segments, matrix parameters, backslashes and their
- * percent-encoded forms, and encoded NUL. Runs before routing; the query string is not inspected.
+ * and the backend: {@code .} and {@code ..} segments (and any {@code ..}), empty segments, matrix
+ * parameters, backslashes, their percent-encoded forms, encoded NUL, and any {@code %25} (an encoded
+ * percent sign, which would let a second decoding produce one of the above). Runs before routing; the
+ * query string is not inspected.
  */
 @Component
 public class PathGuardFilter implements WebFilter, Ordered {
 
     public static final int ORDER = EdgeHeadersFilter.ORDER + 1;
 
-    private static final List<String> FORBIDDEN = List.of("..", "//", ";", "\\", "%2e", "%2f", "%5c", "%00", "%3b");
+    private static final List<String> FORBIDDEN = List.of("..", "//", ";", "\\", "%2e", "%2f", "%5c", "%00", "%3b",
+            "%25");
 
     @Override
     public int getOrder() {
@@ -39,6 +42,6 @@ public class PathGuardFilter implements WebFilter, Ordered {
 
     static boolean isSuspicious(String rawPath) {
         String lower = rawPath.toLowerCase(Locale.ROOT);
-        return FORBIDDEN.stream().anyMatch(lower::contains);
+        return FORBIDDEN.stream().anyMatch(lower::contains) || lower.endsWith("/.") || lower.contains("/./");
     }
 }

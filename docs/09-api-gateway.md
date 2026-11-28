@@ -21,23 +21,37 @@ ID route là hợp đồng: các bước sau (kiểm JWT, rate limit) gắn filt
 
 | ID | Phương thức và đường dẫn | Body tối đa | Bắt buộc JSON | Timeout phản hồi |
 |---|---|---|---|---|
-| `catalog-read` | `GET /api/trips`, `/api/trips/{id}`, `/api/locations` | — | — | 3 s |
+| `catalog-read` | `GET /api/trips`, `/api/trips/{id}`, `/api/locations` | 0 | — | 3 s |
 | `auth-register` | `POST /api/auth/register` | 4 KB | có | 10 s |
 | `auth-login` | `POST /api/auth/login` | 4 KB | có | 10 s |
 | `auth-verify-email` | `POST /api/auth/verify-email` | 4 KB | có | 10 s |
 | `auth-resend-verification` | `POST /api/auth/resend-verification` | 4 KB | có | 10 s |
-| `self-read` | `GET /api/auth/me`, `/api/users/me`, `/api/users/me/bookings` | — | — | 3 s |
+| `self-read` | `GET /api/auth/me`, `/api/users/me`, `/api/users/me/bookings` | 0 | — | 3 s |
 | `self-update` | `PUT /api/users/me` | 4 KB | có | 3 s |
 | `booking-create` | `POST /api/bookings` | 4 KB | có | 5 s |
-| `booking-read-cancel` | `GET`, `DELETE /api/bookings/{id}` | — | — | 5 s |
-| `admin` | mọi phương thức `/api/admin/**` | 16 KB | có, với `POST`/`PUT`/`PATCH` | 5 s |
+| `booking-read-cancel` | `GET`, `DELETE /api/bookings/{id}` | 0 | — | 5 s |
+| `admin` | `GET`, `POST`, `PUT`, `DELETE /api/admin/**` | 16 KB | có, với `POST`/`PUT` | 5 s |
 | `docs` | `GET /swagger-ui/**`, `/swagger-ui.html`, `/v3/api-docs`, `/v3/api-docs/**` | — | — | 5 s |
 
 - Route `docs` **chỉ tồn tại** khi `GATEWAY_DOCS_ENABLED=true` (khai báo trong `GatewayApplication`, không nằm trong `application.yaml`). Mặc định nó không có, nên các đường dẫn tài liệu trả `404`.
 - Mười route còn lại khai báo trong `gateway/src/main/resources/application.yaml` dưới `spring.cloud.gateway.server.webflux.routes`. Khóa cũ `spring.cloud.gateway.routes` bị bỏ qua mà không báo lỗi, vì vậy test `everyOpenApiOperationIsRouted` kiểm cả hai chiều: tập ID route nạp được đúng bằng bảng trên, và mọi operation trong `docs/openapi.json` đều tới được backend. Thêm endpoint vào OpenAPI mà quên thêm route thì build hỏng.
+- Body tối đa `0`: request trên các route này không được mang body. Có `Content-Length` lớn hơn 0 hoặc body chunked thì trả `413`; không có `Content-Length` hoặc `Content-Length: 0` thì đi qua bình thường.
+- Route `admin` chỉ nhận đúng các phương thức mà API quản trị dùng trong `docs/openapi.json` (`GET`, `POST`, `PUT`, `DELETE`). Mọi route đều có điều kiện phương thức, nên `HEAD`, `OPTIONS`, `TRACE`, `CONNECT` (và `PATCH`) trả `404` ở biên trên mọi đường dẫn.
 - Đường dẫn khớp chính xác: không khớp dấu `/` thừa ở cuối (`/api/trips/` trả `404`).
-- Timeout kết nối tới backend: 1 s cho mọi route. Timeout phản hồi tính đến lúc nhận header phản hồi từ backend.
 - `/actuator/**` của backend không được định tuyến.
+
+**Timeout và kết nối:**
+
+| Giới hạn | Giá trị | Thuộc tính |
+|---|---|---|
+| Kết nối tới backend | 1 s | `spring.cloud.gateway.server.webflux.httpclient.connect-timeout` |
+| Chờ header phản hồi của backend | theo bảng trên; 10 s cho route không khai báo | `metadata.response-timeout` của route, dự phòng `...httpclient.response-timeout` |
+| Khoảng lặng tối đa khi đọc phản hồi backend (header hoặc body) | 30 s | `gateway.upstream-read-idle-timeout` |
+| Kết nối tới backend để rảnh trong pool | 15 s (thấp hơn thời gian giữ kết nối keep-alive rảnh của Tomcat ở backend) | `...httpclient.pool.max-idle-time` |
+| Tuổi tối đa của một kết nối trong pool | 5 phút | `...httpclient.pool.max-life-time` |
+| Kết nối client rảnh (kể cả client gửi header nhỏ giọt) | 30 s | `server.netty.idle-timeout` |
+
+Nếu backend đã gửi header rồi ngừng gửi body quá 30 s, phản hồi đã bắt đầu nên không thể trả lỗi JSON: gateway đóng cả kết nối tới backend lẫn kết nối tới client. Client thấy status và header của backend (thường là `200`), sau đó kết nối bị đóng trước khi nhận đủ số byte của `Content-Length` (hoặc trước chunk kết thúc), tức là phải coi phản hồi là hỏng. Gateway ghi một dòng access log WARN với `reason=UPSTREAM_TIMEOUT`.
 
 ## 9.3. Quy tắc header
 
@@ -45,7 +59,8 @@ ID route là hợp đồng: các bước sau (kiểm JWT, rate limit) gắn filt
 
 | Header | Xử lý |
 |---|---|
-| `Forwarded`, mọi `X-Forwarded-*`, `X-Real-IP`, `X-Request-Id` do client gửi | Xóa |
+| `Forwarded`, `X-Forwarded`, mọi `X-Forwarded-*`, mọi `X-Original-*`, `X-Real-IP`, `X-Client-IP`, `True-Client-IP`, `X-Cluster-Client-IP`, `Via`, `X-Request-Id` do client gửi | Xóa |
+| `X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override` | Xóa: backend phải xử lý đúng phương thức mà gateway đã định tuyến |
 | `X-Forwarded-For` | Ghi lại đúng một giá trị: địa chỉ TCP thật của kết nối client (không đọc từ header nào) |
 | `X-Forwarded-Proto` | Ghi lại scheme thật của kết nối (`http` hoặc `https`) |
 | `X-Request-Id` | UUID mới cho mỗi request |
@@ -63,7 +78,7 @@ Hai filter forwarded có sẵn của Spring Cloud Gateway bị tắt (`forwarded
 
 Các header trên áp cho **mọi** phản hồi rời gateway, kể cả `404`, `400` và các lỗi khác do gateway sinh.
 
-**Chặn đường dẫn đáng ngờ.** `PathGuardFilter` chạy trước định tuyến, xét đường dẫn thô (chưa giải mã, không gồm query string) và trả `400` nếu chứa `..`, `//`, `;`, `\`, hoặc `%2e`, `%2f`, `%5c`, `%00`, `%3b` (không phân biệt hoa thường).
+**Chặn đường dẫn đáng ngờ.** `PathGuardFilter` chạy trước định tuyến, xét đường dẫn thô (chưa giải mã, không gồm query string) và trả `400` nếu chứa `..`, một đoạn chỉ gồm `.` (`/api/trips/.`, `/./`), `//`, `;`, `\`, hoặc `%2e`, `%2f`, `%5c`, `%00`, `%3b`, `%25` (không phân biệt hoa thường). `%25` (dấu `%` đã mã hóa) bị chặn để một lần giải mã thứ hai ở phía sau không thể sinh ra các dạng trên.
 
 Một số request bị từ chối trước khi tới các filter của gateway: Reactor Netty từ chối dấu `\` trong đường dẫn, `Host` sai cú pháp, dòng request hoặc header quá dài; Spring từ chối đường dẫn mà `java.net.URI` không chấp nhận (ví dụ `|`, `{`, `^`, mã `%` sai). Hai tầng này vốn trả lỗi không có body; `LowLevelErrorResponder` thay các phản hồi đó bằng body JSON chuẩn, giữ nguyên status (`400`, hoặc `414`/`431` khi quá dài) và thêm các header ở trên.
 
@@ -84,12 +99,14 @@ Kèm `Content-Type: application/json` và `Cache-Control: no-store`.
 | Body vượt hạn mức | 413 | `PAYLOAD_TOO_LARGE` | `Request body is too large` | |
 | Sai `Content-Type` | 415 | `UNSUPPORTED_MEDIA_TYPE` | `Request cannot be processed` | |
 | Backend không kết nối được | 503 | `UPSTREAM_UNAVAILABLE` | `Service is temporarily unavailable` | `Retry-After: 1` |
+| Backend đóng kết nối hoặc trả dữ liệu hỏng sau khi đã kết nối | 502 | `UPSTREAM_ERROR` | `Service returned an invalid response` | |
 | Backend quá timeout | 504 | `UPSTREAM_TIMEOUT` | `Service did not respond in time` | |
 | Lỗi khác trong gateway | 500 | `INTERNAL_ERROR` | `An internal error occurred` | |
 
 - Body vượt hạn mức: nếu `Content-Length` khai báo lớn hơn hạn mức, gateway từ chối trước khi đọc body và không gọi backend. Nếu body không khai báo độ dài (chunked), gateway đếm byte khi chuyển tiếp và cắt ngay khi vượt; backend có thể đã thấy kết nối nhưng không bao giờ nhận trọn một request.
 - `Content-Type` phải là `application/json` (cho phép tham số như `charset`) với `POST`, `PUT`, `PATCH`; `GET` và `DELETE` không cần.
-- Backend đóng kết nối giữa chừng (trước khi trả phản hồi) được tính là lỗi khác (`500`).
+- `502` khác `500`: `502 UPSTREAM_ERROR` nghĩa là gateway mất backend giữa chừng (backend đóng kết nối trước hoặc trong khi trả header, ví dụ khi backend khởi động lại). Không kèm `Retry-After`, vì request có thể đã được backend xử lý. Lỗi này ghi một dòng WARN gồm request ID và tên lớp exception, không có stack trace. `500 INTERNAL_ERROR` chỉ dành cho lỗi thật bên trong gateway và được ghi ERROR kèm stack trace.
+- Nếu backend đã gửi header (kể cả `Set-Cookie`, `Content-Encoding`, `ETag`, `Location`) rồi mới hỏng trước byte body đầu tiên, lỗi gateway thay toàn bộ header đó; client chỉ nhận body JSON chuẩn cùng các header của gateway.
 - `message` cố định theo mã lỗi; body lỗi không bao giờ chứa địa chỉ backend, tên exception hay stack trace.
 - Phản hồi của backend, kể cả lỗi như `503 SERVICE_BUSY` kèm `Retry-After`, đi qua nguyên vẹn. Gateway không retry request nào.
 
@@ -102,8 +119,10 @@ INFO  ... AccessLogFilter : requestId=9f0c... method=GET path=/api/trips route=c
 WARN  ... AccessLogFilter : requestId=1b7e... method=GET path=/api/unknown route=- status=404 durationMs=1 reason=NOT_FOUND
 ```
 
-- `path` không gồm query string; không ghi header hay body (token, `Idempotency-Key` không xuất hiện trong log).
-- Request bị gateway từ chối hoặc gặp lỗi do gateway sinh ghi ở mức WARN, kèm `reason` là mã `error`.
+- `path` không gồm query string; không ghi header hay body (token, `Idempotency-Key` không xuất hiện trong log). Mọi ký tự ngoài ASCII nhìn thấy được (0x21–0x7E) được ghi dạng `%XX` và `path` bị cắt ở 200 ký tự (thêm `...`), nên client không thể chèn dòng log giả.
+- Request bị gateway từ chối hoặc gặp lỗi do gateway sinh ghi ở mức WARN, kèm `reason` là mã `error`. Phản hồi đã bắt đầu rồi mới hỏng (ví dụ body backend bị treo) cũng ghi WARN, với status đã gửi và `reason` tương ứng.
+- Client ngắt kết nối trước khi nhận xong phản hồi: ghi INFO với `status=499 reason=CLIENT_ABORT`.
+- Để giảm nhiễu, `application.yaml` hạ logger `reactor.netty.http.client.HttpClientConnect` (WARN kèm stack trace cho mỗi request upstream bị hủy, ví dụ body chunked vượt hạn mức) và `org.hibernate.validator.internal.metadata.aggregated.CascadingMetaDataBuilder` (cảnh báo `HV000271` lúc khởi động) xuống ERROR.
 - `requestId` trùng với `X-Request-Id` gửi backend và trả cho client, dùng để nối log hai tầng.
 
 ## 9.6. Biến môi trường

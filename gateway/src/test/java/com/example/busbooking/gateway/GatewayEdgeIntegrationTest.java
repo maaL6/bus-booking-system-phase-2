@@ -15,13 +15,18 @@ import com.example.busbooking.gateway.support.StubBackend.StubResponse;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.Socket;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.Random;
 import java.util.UUID;
 import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -67,10 +72,27 @@ class GatewayEdgeIntegrationTest {
                 .header("X-Forwarded-Port", "443")
                 .header("X-Forwarded-Prefix", "/evil")
                 .header("X-Request-Id", "client-id")
+                .header("X-Client-IP", "6.6.6.6")
+                .header("True-Client-IP", "6.6.6.6")
+                .header("X-Cluster-Client-IP", "6.6.6.6")
+                .header("X-Original-Forwarded-For", "6.6.6.6")
+                .header("X-Original-URL", "/api/admin/users")
+                .header("X-Original-Host", "evil")
+                .header("X-Forwarded", "for=6.6.6.6")
+                .header("Via", "1.1 evil")
+                .header("X-HTTP-Method-Override", "DELETE")
+                .header("X-HTTP-Method", "DELETE")
+                .header("X-Method-Override", "DELETE")
                 .GET().build());
 
         assertThat(response.statusCode()).isEqualTo(200);
         RecordedRequest received = stub.onlyRequest();
+        assertThat(received.method()).isEqualTo("GET");
+        for (String dropped : List.of("X-Client-IP", "True-Client-IP", "X-Cluster-Client-IP",
+                "X-Original-Forwarded-For", "X-Original-URL", "X-Original-Host", "X-Forwarded", "Via",
+                "X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override")) {
+            assertThat(received.headers(dropped)).as(dropped).isEmpty();
+        }
         assertThat(received.headers("X-Forwarded-For")).containsExactly("127.0.0.1");
         assertThat(received.headers("X-Forwarded-Proto")).containsExactly("http");
         assertThat(received.headers("Forwarded")).isEmpty();
@@ -139,6 +161,31 @@ class GatewayEdgeIntegrationTest {
         assertThat(new String(notRequested.body(), StandardCharsets.UTF_8)).isEqualTo(large);
     }
 
+    @Test
+    void alreadyGzippedBackendResponseIsNotCompressedTwice() throws IOException {
+        StringBuilder json = new StringBuilder("{\"items\":\"");
+        Random random = new Random(42);
+        for (int i = 0; i < 6000; i++) {
+            json.append((char) ('a' + random.nextInt(26)));
+        }
+        String original = json.append("\"}").toString();
+        ByteArrayOutputStream gzipped = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(gzipped)) {
+            gzip.write(original.getBytes(StandardCharsets.UTF_8));
+        }
+        assertThat(gzipped.size()).as("compressed body still over the 1 KB threshold").isGreaterThan(1024);
+        stub.respond("GET", "/api/trips", new StubResponse(200, Map.of("Content-Type", List.of("application/json"),
+                "Content-Encoding", List.of("gzip")), gzipped.toByteArray(), Duration.ZERO));
+
+        HttpResponse<byte[]> response = http.sendForBytes(http.request("/api/trips")
+                .header("Accept-Encoding", "gzip").GET().build());
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.headers().allValues("Content-Encoding")).containsExactly("gzip");
+        assertThat(response.body()).isEqualTo(gzipped.toByteArray());
+        assertThat(gunzip(response.body())).isEqualTo(original);
+    }
+
     // Review Focus 3
     @Test
     void backendCacheControlPassesThroughUntouched() {
@@ -171,6 +218,7 @@ class GatewayEdgeIntegrationTest {
     @ValueSource(strings = {"/api/trips/../admin/users", "/api/trips/%2e%2e/admin", "/api//trips", "/api/trips%2f1",
             "/api/trips%2F1", "/api/trips;x=1", "/api/trips%3bx=1", "/api/trips%5c1", "/api/trips/%00",
             "/api/trips/%2E%2E/admin", "/api/trips%3B", "/api/trips%5C1", "/api/admin/..",
+            "/api/trips/.", "/api/trips/./1", "/./api/trips", "/api/trips%252e%252e", "/api/%25",
             "/api/trips/.."})
     void suspiciousPathsAre400BeforeRouting(String rawPath) {
         RawHttp.Response response = RawHttp.get(port, rawPath);
@@ -220,6 +268,62 @@ class GatewayEdgeIntegrationTest {
     }
 
     @Test
+    void pipelinedRejectedRequestsAreAttributedInOrder() throws IOException {
+        byte[] raw;
+        try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)) {
+            socket.setSoTimeout(10_000);
+            socket.getOutputStream().write(("GET /api/trips|first HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+                    + "GET /api/trips|second HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            raw = socket.getInputStream().readAllBytes();
+        }
+        String text = new String(raw, StandardCharsets.ISO_8859_1);
+        int first = text.indexOf("\"path\":\"/api/trips|first\"");
+        int second = text.indexOf("\"path\":\"/api/trips|second\"");
+        assertThat(first).as("first response").isNotNegative();
+        assertThat(second).as("second response").isGreaterThan(first);
+    }
+
+    @Test
+    void bodiesOnBodylessRoutesAre413() {
+        RawHttp.Response declared = RawHttp.exchange(port, """
+                GET /api/trips HTTP/1.1\r
+                Host: 127.0.0.1\r
+                Content-Length: 5""", "hello".getBytes(StandardCharsets.US_ASCII));
+        assertGatewayError(declared.status(), declared::headers, declared.bodyText(),
+                413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/trips");
+
+        RawHttp.Response chunkedDelete = RawHttp.exchange(port, """
+                DELETE /api/bookings/1 HTTP/1.1\r
+                Host: 127.0.0.1\r
+                Transfer-Encoding: chunked""", chunked("x".repeat(100).getBytes(StandardCharsets.US_ASCII), 50));
+        assertGatewayError(chunkedDelete.status(), chunkedDelete::headers, chunkedDelete.bodyText(),
+                413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/bookings/1");
+
+        RawHttp.Response selfRead = RawHttp.exchange(port, """
+                GET /api/users/me HTTP/1.1\r
+                Host: 127.0.0.1\r
+                Content-Length: 2""", "{}".getBytes(StandardCharsets.US_ASCII));
+        assertThat(selfRead.status()).isEqualTo(413);
+
+        Awaitility.await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2))
+                .untilAsserted(() -> assertThat(stub.requests()).isEmpty());
+    }
+
+    @Test
+    void bodylessRequestsOnBodylessRoutesStillPass() {
+        assertThat(RawHttp.exchange(port, """
+                GET /api/trips HTTP/1.1\r
+                Host: 127.0.0.1\r
+                Content-Length: 0""", new byte[0]).status()).isEqualTo(200);
+        assertThat(RawHttp.get(port, "/api/users/me").status()).isEqualTo(200);
+        assertThat(RawHttp.exchange(port, "DELETE /api/bookings/1 HTTP/1.1\r\nHost: 127.0.0.1", new byte[0])
+                .status()).isEqualTo(200);
+        assertThat(stub.requests()).hasSize(3);
+    }
+
+    @Test
     void declaredBodyOverLimitIs413() {
         RawHttp.Response response = RawHttp.exchange(port, """
                 POST /api/auth/login HTTP/1.1\r
@@ -233,7 +337,8 @@ class GatewayEdgeIntegrationTest {
     }
 
     @Test
-    void chunkedBodyOverLimitIs413() {
+    @ExtendWith(OutputCaptureExtension.class)
+    void chunkedBodyOverLimitIs413(CapturedOutput output) {
         RawHttp.Response response = RawHttp.exchange(port, """
                 POST /api/auth/login HTTP/1.1\r
                 Host: 127.0.0.1\r
@@ -245,6 +350,8 @@ class GatewayEdgeIntegrationTest {
         // The backend may have seen the start of the body, but never a complete request.
         Awaitility.await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2))
                 .untilAsserted(() -> assertThat(stub.requests()).isEmpty());
+        // The aborted upstream request is expected: no library WARN or stack trace for it.
+        assertThat(output.getAll()).doesNotContain("HttpClientConnect", "\tat ");
     }
 
     @Test
