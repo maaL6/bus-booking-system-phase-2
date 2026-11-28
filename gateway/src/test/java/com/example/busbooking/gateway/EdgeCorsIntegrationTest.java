@@ -11,6 +11,10 @@ import com.example.busbooking.gateway.error.GatewayErrorWriter;
 import com.example.busbooking.gateway.support.GatewayHttp;
 import com.example.busbooking.gateway.support.StubBackend;
 import com.example.busbooking.gateway.support.StubBackend.StubResponse;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Clock;
@@ -19,6 +23,7 @@ import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.awaitility.Awaitility;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -28,6 +33,7 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.NestedTestConfiguration;
 import tools.jackson.databind.json.JsonMapper;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
@@ -140,14 +146,65 @@ class EdgeCorsIntegrationTest {
         assertGatewayError(tooLarge.statusCode(), headers(tooLarge), tooLarge.body(),
                 413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/auth/login");
         assertCorsHeadersOfAllowedOrigin(tooLarge);
-
-        stub.stop();
-        HttpResponse<String> unavailable = http.send(http.request("/api/trips").header("Origin", ALLOWED).GET().build());
-        assertGatewayError(unavailable.statusCode(), headers(unavailable), unavailable.body(),
-                503, "UPSTREAM_UNAVAILABLE", "Service is temporarily unavailable", "/api/trips");
-        assertThat(unavailable.headers().allValues("Retry-After")).containsExactly("1");
-        assertCorsHeadersOfAllowedOrigin(unavailable);
         assertThat(stub.requests()).isEmpty();
+    }
+
+    /** A gateway whose backend address has nothing listening: every routed request is a 503. */
+    @Nested
+    @NestedTestConfiguration(NestedTestConfiguration.EnclosingConfiguration.OVERRIDE)
+    @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+            "management.server.port=0",
+            "gateway.cors.allowed-origins=https://app.example"})
+    class BackendDown {
+
+        static final Socket reservedPort = reservePort();
+
+        @DynamicPropertySource
+        static void deadBackend(DynamicPropertyRegistry registry) {
+            registry.add("gateway.backend-uri", () -> "http://127.0.0.1:" + reservedPort.getLocalPort());
+        }
+
+        @LocalServerPort int downPort;
+
+        @Test
+        void unavailableBackendErrorForAllowedOriginKeepsCorsHeaders() {
+            GatewayHttp down = new GatewayHttp(downPort);
+            HttpResponse<String> unavailable = down.send(down.request("/api/trips").header("Origin", ALLOWED).GET().build());
+
+            assertGatewayError(unavailable.statusCode(), headers(unavailable), unavailable.body(),
+                    503, "UPSTREAM_UNAVAILABLE", "Service is temporarily unavailable", "/api/trips");
+            assertThat(unavailable.headers().allValues("Retry-After")).containsExactly("1");
+            assertCorsHeadersOfAllowedOrigin(unavailable);
+        }
+
+        /** Bound but never listening, so connections to it are refused. */
+        private static Socket reservePort() {
+            try {
+                Socket socket = new Socket();
+                socket.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+                return socket;
+            }
+            catch (IOException ex) {
+                throw new IllegalStateException(ex);
+            }
+        }
+    }
+
+    /** The backend sends its own CORS headers, then drops the connection before the body: a pre-commit 502. */
+    @Test
+    void upstreamErrorAfterBackendCorsHeadersHasOnlyTheGatewaysAllowOrigin() {
+        stub.respond("GET", "/api/trips/3", StubResponse.json(200, "{\"never\":\"sent\"}")
+                .withHeader("Access-Control-Allow-Origin", "*")
+                .withHeader("Access-Control-Expose-Headers", "X-Backend-Secret")
+                .droppedAfterHeaders());
+
+        HttpResponse<String> response = http.send(http.request("/api/trips/3").header("Origin", ALLOWED).GET().build());
+
+        assertGatewayError(response.statusCode(), headers(response), response.body(),
+                502, "UPSTREAM_ERROR", "Service returned an invalid response", "/api/trips/3");
+        assertCorsHeadersOfAllowedOrigin(response);
+        assertThat(response.headers().allValues("Access-Control-Expose-Headers"))
+                .singleElement().satisfies(value -> assertThat(value).doesNotContain("X-Backend-Secret"));
     }
 
     @Test

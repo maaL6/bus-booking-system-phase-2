@@ -5,7 +5,6 @@ import com.example.busbooking.gateway.edge.PathGuardFilter;
 import com.example.busbooking.gateway.error.GatewayErrorWriter;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Locale;
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.filter.headers.HttpHeadersFilter;
@@ -32,10 +31,12 @@ import reactor.core.publisher.Mono;
  * so a CORS rejection carries the request id and security headers and is access-logged. A path-guard
  * 400 is produced before this filter runs and therefore carries no CORS headers.
  *
- * <p>{@link GatewayErrorWriter} clears all response headers before writing a gateway-generated error.
- * The CORS headers of an accepted request are therefore re-applied just before commit, so that a
- * browser on an allowed origin can also read gateway errors (404, 413, 502/503/504...). The CORS
- * rejection itself carries none.
+ * <p>CORS headers are written onto the response before routing. {@link GatewayErrorWriter} keeps
+ * {@code Access-Control-*} and {@code Vary} when it replaces a response with a gateway-generated
+ * error, so a browser on an allowed origin can also read gateway errors (404, 413, 502/503/504...).
+ * Because backend {@code Access-Control-*} headers are stripped before they are merged into the
+ * response, the client sees exactly one {@code Access-Control-Allow-Origin}, the gateway's, even when
+ * the backend sent its own and then failed. The CORS rejection itself carries none.
  */
 @Configuration(proxyBeanMethods = false)
 public class EdgeCorsConfig {
@@ -43,7 +44,6 @@ public class EdgeCorsConfig {
     public static final int ORDER = PathGuardFilter.ORDER + 1;
 
     static final String REJECTED_ATTRIBUTE = "edge.corsRejected";
-    static final String HEADERS_ATTRIBUTE = "edge.corsHeaders";
 
     @Bean
     public EdgeCorsWebFilter edgeCorsWebFilter(@Value("${gateway.cors.allowed-origins:}") String allowedOrigins,
@@ -69,24 +69,39 @@ public class EdgeCorsConfig {
 
     /** Drops CORS headers from backend responses; only the gateway answers CORS. */
     @Bean
-    public HttpHeadersFilter upstreamCorsHeadersFilter() {
-        return new HttpHeadersFilter() {
-            @Override
-            public HttpHeaders filter(HttpHeaders input, ServerWebExchange exchange) {
-                HttpHeaders headers = HttpHeaders.copyOf(input);
-                for (String name : List.copyOf(headers.headerNames())) {
-                    if (name.toLowerCase(Locale.ROOT).startsWith("access-control-")) {
-                        headers.remove(name);
-                    }
-                }
-                return headers;
-            }
+    public UpstreamCorsHeadersFilter upstreamCorsHeadersFilter() {
+        return new UpstreamCorsHeadersFilter();
+    }
 
-            @Override
-            public boolean supports(Type type) {
-                return type == Type.RESPONSE;
+    /**
+     * Response {@link HttpHeadersFilter} removing every {@code Access-Control-*} header the backend sent.
+     * It runs inside the upstream call span (see {@code UpstreamFailureMarker}), so it must never throw.
+     */
+    public static class UpstreamCorsHeadersFilter implements HttpHeadersFilter, Ordered {
+
+        @Override
+        public int getOrder() {
+            return Ordered.LOWEST_PRECEDENCE;
+        }
+
+        @Override
+        public HttpHeaders filter(@Nullable HttpHeaders input, ServerWebExchange exchange) {
+            if (input == null) {
+                return HttpHeaders.EMPTY;
             }
-        };
+            HttpHeaders headers = HttpHeaders.copyOf(input);
+            for (String name : List.copyOf(headers.headerNames())) {
+                if (name != null && name.regionMatches(true, 0, "Access-Control-", 0, "Access-Control-".length())) {
+                    headers.remove(name);
+                }
+            }
+            return headers;
+        }
+
+        @Override
+        public boolean supports(Type type) {
+            return type == Type.RESPONSE;
+        }
     }
 
     /** {@link CorsWebFilter} whose rejections are the standard gateway error. */
@@ -106,37 +121,11 @@ public class EdgeCorsConfig {
 
         @Override
         public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
-            exchange.getResponse().beforeCommit(() -> {
-                restoreCorsHeaders(exchange);
-                return Mono.empty();
-            });
             return super.filter(exchange, chain).then(Mono.defer(() ->
                     exchange.getAttribute(REJECTED_ATTRIBUTE) != null
                             ? writer.write(exchange, 403, "FORBIDDEN", "Cross-origin request is not allowed")
                             : Mono.empty()));
         }
-    }
-
-    /**
-     * Puts back the CORS headers recorded for an accepted request: {@code Access-Control-*} replaced
-     * (so exactly one value each), {@code Vary} values added only where missing.
-     */
-    static void restoreCorsHeaders(ServerWebExchange exchange) {
-        HttpHeaders recorded = exchange.getAttribute(HEADERS_ATTRIBUTE);
-        if (recorded == null || exchange.getAttribute(REJECTED_ATTRIBUTE) != null) {
-            return;
-        }
-        HttpHeaders headers = exchange.getResponse().getHeaders();
-        recorded.forEach((name, values) -> {
-            if (name.equalsIgnoreCase(HttpHeaders.VARY)) {
-                List<String> present = headers.getOrEmpty(HttpHeaders.VARY);
-                values.stream().filter(value -> !present.contains(value))
-                        .forEach(value -> headers.add(HttpHeaders.VARY, value));
-            }
-            else {
-                headers.put(name, values);
-            }
-        });
     }
 
     /**
@@ -160,19 +149,8 @@ public class EdgeCorsConfig {
             boolean valid = super.process(config, exchange);
             if (!valid) {
                 exchange.getAttributes().put(REJECTED_ATTRIBUTE, Boolean.TRUE);
-                return false;
             }
-            HttpHeaders recorded = new HttpHeaders();
-            exchange.getResponse().getHeaders().forEach((name, values) -> {
-                String lower = name.toLowerCase(Locale.ROOT);
-                if (lower.startsWith("access-control-") || lower.equals("vary")) {
-                    recorded.put(name, List.copyOf(values));
-                }
-            });
-            if (!recorded.isEmpty()) {
-                exchange.getAttributes().put(HEADERS_ATTRIBUTE, recorded);
-            }
-            return true;
+            return valid;
         }
     }
 }

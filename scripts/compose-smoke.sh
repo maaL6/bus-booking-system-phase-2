@@ -55,13 +55,37 @@ redact() {
     done
 }
 
+# Runs a command with a time limit in seconds, without GNU timeout (absent on macOS). The watcher
+# polls once a second and ends with the command, so it never outlives it by more than a second.
+run_bounded() {
+    local limit=$1 pid watcher status=0
+    shift
+    "$@" &
+    pid=$!
+    (
+        i=0
+        while [[ $i -lt $limit ]]; do
+            sleep 1
+            kill -0 "$pid" 2>/dev/null || exit 0
+            i=$((i + 1))
+        done
+        echo "      timed out after ${limit}s: $1" >&2
+        kill -TERM "$pid" 2>/dev/null
+    ) &
+    watcher=$!
+    wait "$pid" || status=$?
+    wait "$watcher" 2>/dev/null || true
+    return "$status"
+}
+
 cleanup() {
     local status=$?
     set +e
     if $STARTED; then
         if [[ $status -ne 0 || $FAILURES -ne 0 ]]; then
             echo "---- last gateway, backend and postgres log lines ----"
-            compose logs --no-color --tail 60 gateway backend postgres 2>&1 | redact
+            run_bounded 30 compose logs --no-color --tail 60 gateway backend postgres >"$WORK_DIR/logs.txt" 2>&1
+            redact <"$WORK_DIR/logs.txt"
         fi
         echo "Tearing down project $PROJECT"
         compose down -v --remove-orphans --timeout 10 >/dev/null 2>&1
@@ -99,18 +123,33 @@ service_address() {
     docker inspect -f "{{(index .NetworkSettings.Networks \"$network_name\").IPAddress}}" "$(compose ps -q "$1")"
 }
 
-# Runs curl in a throwaway container attached to this project's edge network.
+# Runs curl in a throwaway container attached to this project's edge network. The image is pulled
+# once up front; --pull never keeps a probe from pulling (or hanging) on its own.
 edge_curl() {
-    docker run --rm --network "$EDGE_NETWORK" "$CURL_IMAGE" "$@"
+    if [[ -z "${EDGE_NETWORK:-}" ]]; then
+        echo "      edge network of project $PROJECT not found" >&2
+        return 125
+    fi
+    docker run --rm --pull never --network "$EDGE_NETWORK" "$CURL_IMAGE" "$@"
+}
+
+# docker run itself failed (125: docker error, 126/127: command could not run), as opposed to curl.
+docker_run_failed() {
+    [[ $1 -eq 125 || $1 -eq 126 || $1 -eq 127 ]]
 }
 
 # True when no TCP connection to the URL could be made from the edge network (no name, no route,
-# refused or timed out). time_connect stays 0 unless a connection was established.
+# refused or timed out): curl prints time_connect 0.000000 unless a connection was established. Any
+# other outcome, including a failure of the probe container itself, is a failure.
 edge_cannot_connect() {
-    local connect_time
+    local connect_time code=0
     connect_time="$(edge_curl -s -o /dev/null -w '%{time_connect}' --connect-timeout 3 --max-time 5 "$1" \
-        </dev/null || true)"
-    if [[ -z "$connect_time" || "$connect_time" == 0.000000 || "$connect_time" == 0 ]]; then
+        </dev/null)" || code=$?
+    if docker_run_failed "$code" || [[ -z "$connect_time" ]]; then
+        echo "      $1: the probe container did not run (exit $code)"
+        return 1
+    fi
+    if [[ "$connect_time" == 0.000000 || "$connect_time" == 0 ]]; then
         return 0
     fi
     echo "      $1 from the edge network: connected (time_connect=$connect_time)"
@@ -190,6 +229,12 @@ unset DB_LOCK_TIMEOUT_MS DB_STATEMENT_TIMEOUT_MS DB_POOL_TIMEOUT_MS
 unset COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME
 
 echo "Project $PROJECT"
+
+# The probe image is pulled once, with a bounded wait, so a registry problem fails clearly here.
+if ! run_bounded 120 docker pull -q "$CURL_IMAGE" >/dev/null; then
+    echo "Could not pull $CURL_IMAGE within 120 s; the network checks need it." >&2
+    exit 1
+fi
 
 # 1. The stack builds, starts and becomes healthy.
 STARTED=true
@@ -276,10 +321,11 @@ $limit_ok && pass "6 10 logins -> 401, the 11th -> 429 despite a new X-Forwarded
 
 # 7. Another client (a container on the edge network) is not limited by the host's quota: the
 #    backend sees each client's own address, forwarded by the gateway.
+code=0
 status="$(edge_curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Content-Type: application/json' \
-    --data "$LOGIN_BODY" "http://gateway:8080/api/auth/login" || true)"
+    --data "$LOGIN_BODY" "http://gateway:8080/api/auth/login")" || code=$?
 [[ "$status" == 401 ]] && pass "7 login from another client right after -> 401 (not 429)" \
-    || fail "7 login from another client" "got $status"
+    || fail "7 login from another client" "got '$status', exit $code"
 
 # 8. The gateway runs as UID 10001 on a read-only root filesystem.
 gateway_container="$(compose ps -q gateway)"
