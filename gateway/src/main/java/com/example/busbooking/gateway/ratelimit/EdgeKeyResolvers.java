@@ -14,14 +14,16 @@ import reactor.core.publisher.Mono;
 
 /**
  * The two keys of {@code EdgeRateLimit}. A key is part of a Redis key name, so it only ever holds an
- * IP address in canonical text form ({@code [0-9a-f.:]}) or a positive user ID ({@code [0-9]}); a
+ * IPv4 address, an IPv6 /64 prefix ({@code [0-9a-f.:/]}) or a positive user ID ({@code [0-9]}); a
  * request without a usable key resolves to empty and the filter refuses it.
  */
 public final class EdgeKeyResolvers {
 
     /**
-     * The TCP peer address of the client connection, never a header: IPv4 dotted, IPv6 in the
-     * compressed RFC 5952 form without zone, an IPv4-mapped IPv6 address as its IPv4 form. No port.
+     * The TCP peer address of the client connection, never a header, without port: an IPv4 address
+     * (also when it arrives IPv4-mapped) in dotted form, an IPv6 address as its /64 prefix in
+     * compressed RFC 5952 form without zone ({@code 2001:db8:1:2::/64}). A /64 is the usual allocation
+     * of a single customer; keying by the full IPv6 address would give a client 2^64 buckets.
      */
     public static final KeyResolver IP = exchange -> Mono.justOrEmpty(clientAddress(exchange));
 
@@ -42,19 +44,25 @@ public final class EdgeKeyResolvers {
     }
 
     static String canonical(InetAddress address) {
-        if (address instanceof Inet6Address) {
-            byte[] bytes = address.getAddress();
-            if (Arrays.equals(bytes, 0, IPV4_MAPPED_PREFIX.length, IPV4_MAPPED_PREFIX, 0, IPV4_MAPPED_PREFIX.length)) {
-                try {
-                    address = InetAddress.getByAddress(Arrays.copyOfRange(bytes, 12, 16));
-                }
-                catch (UnknownHostException ex) {
-                    throw new IllegalStateException(ex); // four bytes are always a valid IPv4 address
-                }
-            }
+        if (!(address instanceof Inet6Address)) {
+            return NetUtil.toAddressString(address);
         }
+        byte[] bytes = address.getAddress();
+        if (Arrays.equals(bytes, 0, IPV4_MAPPED_PREFIX.length, IPV4_MAPPED_PREFIX, 0, IPV4_MAPPED_PREFIX.length)) {
+            return NetUtil.toAddressString(byAddress(Arrays.copyOfRange(bytes, 12, 16)));
+        }
+        Arrays.fill(bytes, 8, 16, (byte) 0); // keep the /64 prefix
         // Formats the address bytes only: no host name, no zone, compressed IPv6.
-        return NetUtil.toAddressString(address);
+        return NetUtil.toAddressString(byAddress(bytes)) + "/64";
+    }
+
+    private static InetAddress byAddress(byte[] bytes) {
+        try {
+            return InetAddress.getByAddress(bytes);
+        }
+        catch (UnknownHostException ex) {
+            throw new IllegalStateException(ex); // 4 or 16 bytes are always a valid address
+        }
     }
 
     private static String subject(ServerWebExchange exchange) {

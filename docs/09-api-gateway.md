@@ -149,7 +149,10 @@ Bucket tính **theo route và theo khóa**: hết lượt đăng nhập không �
 
 **Khóa.**
 
-- `ip`: địa chỉ TCP thật của kết nối client, **không đọc header nào** (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`... đều bị bỏ qua). IPv4 ở dạng chấm (`203.0.113.7`); IPv6 ở dạng rút gọn chuẩn RFC 5952, không có zone (`2001:db8::1`); địa chỉ IPv4-mapped (`::ffff:192.0.2.1`) dùng chung khóa với địa chỉ IPv4 tương ứng. Không gồm cổng nguồn.
+- `ip`: địa chỉ TCP thật của kết nối client, **không đọc header nào** (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`... đều bị bỏ qua). Không gồm cổng nguồn.
+  - IPv4: cả địa chỉ, dạng chấm (`203.0.113.7`). Địa chỉ IPv4-mapped (`::ffff:192.0.2.1`) dùng chung khóa với địa chỉ IPv4 tương ứng (`192.0.2.1`).
+  - IPv6: **tiền tố /64** của địa chỉ (64 bit thấp đặt về 0), dạng rút gọn chuẩn RFC 5952, không có zone, thêm `/64`: mọi địa chỉ từ `2001:db8:1:2::1` tới `2001:db8:1:2:ffff:ffff:ffff:ffff` có chung khóa `2001:db8:1:2::/64`. Một /64 là phần cấp thông thường cho một khách hàng (nhà riêng, VPS); nếu khóa theo cả 128 bit, client đó có 2^64 địa chỉ nguồn, tức một bucket đăng nhập mới cho mỗi request và vô số khóa Redis.
+- **Giả định triển khai của khóa `ip`:** client phải kết nối **thẳng** tới gateway. Nếu phía trước gateway có thứ gì đổi địa chỉ nguồn (Docker Desktop, Docker rootless, userland proxy của Docker, load balancer L4/L7, bộ kết thúc TLS), mọi client mang cùng một địa chỉ: hạn mức theo client trở thành **một** hạn mức chung, và một client có thể dùng hết nó cho tất cả mọi người.
 - `user`: `sub` mà `RequireJwt` đã kiểm (thuộc tính exchange `edge.jwt.subject`, một ID user dương). Hai user sau cùng một địa chỉ IP có hai bucket riêng.
 - Không xác định được khóa thì từ chối (fail closed) thay vì dồn vào một bucket chung hay bỏ qua giới hạn: route khóa `user` mà thiếu `sub` hợp lệ trả `401 UNAUTHORIZED` (thực tế không xảy ra vì `RequireJwt` chạy trước); route khóa `ip` mà không có địa chỉ kết nối trả `400 INVALID_REQUEST`.
 
@@ -158,12 +161,13 @@ Bucket tính **theo route và theo khóa**: hết lượt đăng nhập không �
 **Cài đặt.** Thuật toán là token bucket của Spring Cloud Gateway: script Lua `request_rate_limiter.lua` của nó (bean `redisRequestRateLimiterScript`), chạy nguyên tử trong Redis, dùng đồng hồ `TIME` của Redis nên mọi instance gateway chia chung một bucket. `EdgeRateLimit` gọi script này trực tiếp với đúng khóa và tham số mà `RedisRateLimiter` dùng, thay vì đi qua `RedisRateLimiter.isAllowed`, vì hàm đó tự nuốt lỗi Redis (ghi ERROR kèm stack trace cho từng request) và không giới hạn được thời gian chờ.
 
 - Tên khóa Redis: `request_rate_limiter.{<route>.<khóa>}.tokens` và `request_rate_limiter.{<route>.<khóa>}.timestamp`, ví dụ `request_rate_limiter.{auth-login.203.0.113.7}.tokens`, `request_rate_limiter.{booking-create.42}.timestamp`. Phần `{...}` là hash tag để hai khóa của một bucket nằm cùng slot nếu sau này dùng Redis Cluster.
-- Tên khóa chỉ ghép từ ID route (chữ thường, số, `-`) và khóa đã chuẩn hóa (chỉ gồm `[0-9a-f.:]` hoặc chữ số), nên client không thể chèn ký tự phân tách hay tự sinh khóa tùy ý: mỗi địa chỉ client hoặc mỗi user có đúng một cặp khóa trên mỗi route.
+- Tên khóa chỉ ghép từ ID route (chữ thường, số, `-`) và khóa đã chuẩn hóa (chỉ gồm `[0-9a-f.:/]` hoặc chữ số; `:` và `/` nằm trong hash tag và không có ý nghĩa đặc biệt với Redis), nên client không thể chèn ký tự phân tách hay tự sinh khóa tùy ý: mỗi địa chỉ IPv4, mỗi /64 IPv6 hoặc mỗi user có đúng một cặp khóa trên mỗi route. Ví dụ: `request_rate_limiter.{auth-login.192.0.2.1}.tokens`, `request_rate_limiter.{auth-login.2001:db8:1:2::/64}.tokens`.
 - Script đặt TTL `floor(2 × burstCapacity / replenishRate)` giây cho cả hai khóa ở mỗi lần gọi: 4 s cho `catalog-read`, `admin` và ba route `user` 10/20, 120 s cho bốn route auth, 20 s cho `booking-create`. Bucket không dùng nữa tự biến mất, nên bộ nhớ Redis tỉ lệ với số client đang hoạt động.
+- Ghi chú cho bước Compose: `redis-edge` nên dùng chính sách loại khóa như `maxmemory-policy volatile-ttl`. Với chính sách mặc định `noeviction`, khi chạm `maxmemory` mọi lời gọi script trả lỗi `-OOM` và gateway fail-open cho tất cả, tức là làm đầy bộ nhớ Redis sẽ tắt luôn limiter; với `volatile-ttl`, Redis bỏ các bucket sắp hết hạn để nhận bucket mới.
 
-**Khi Redis lỗi hoặc quá timeout** (Redis tắt, từ chối kết nối, treo không trả lời, lỗi xác thực...): request **được đi qua** (fail-open), vì một sự cố của limiter là suy giảm chứ không phải lý do chặn người dùng. Limiter trong bộ nhớ của backend vẫn là lưới cuối cho 4 endpoint auth.
+**Khi Redis lỗi hoặc quá timeout** (Redis tắt, từ chối kết nối, treo không trả lời, lỗi xác thực...): request **được đi qua** (fail-open), vì một sự cố của limiter là suy giảm chứ không phải lý do chặn người dùng. Limiter trong bộ nhớ của backend vẫn là lớp thứ hai cho 4 endpoint auth, đếm theo từng client: sau gateway, backend chạy với `FORWARD_HEADERS_STRATEGY=native` và `TRUSTED_PROXY_REGEX` khớp địa chỉ gateway, nên Tomcat lấy địa chỉ client từ `X-Forwarded-For` mà gateway ghi (mục 9.3), không phải địa chỉ của gateway.
 
-- Thời gian chờ Redis tối đa cho mỗi request là `REDIS_EDGE_TIMEOUT_MS` (mặc định `50` ms), tính cả việc mở kết nối khi chưa có; timeout kết nối TCP tới Redis là 1 s. Spring Data Redis mở kết nối dùng chung một cách đồng bộ, nên lời gọi Redis chạy trên `boundedElastic` chứ không chạy trên event loop của Netty: Redis treo không làm các request khác phải xếp hàng.
+- Thời gian chờ Redis tối đa cho mỗi request là `REDIS_EDGE_TIMEOUT_MS` (mặc định `50` ms), tính cả việc mở kết nối khi chưa có; timeout kết nối TCP tới Redis là 1 s. Spring Data Redis mở kết nối dùng chung một cách đồng bộ, nên lời gọi Redis chạy trên `boundedElastic` chứ không chạy trên event loop của Netty: Redis treo không làm các request khác phải xếp hàng. `REDIS_EDGE_TIMEOUT_MS` phải dương: giá trị `0` hoặc âm làm mọi lời gọi Redis thất bại (limiter tắt mà không ai biết), nên gateway không khởi động, với thông điệp `REDIS_EDGE_TIMEOUT_MS (spring.data.redis.timeout) must be a positive duration`.
 - Mỗi lần lỗi, gateway ghi một dòng WARN, nhưng **tối đa một dòng mỗi 10 s** (`gateway.rate-limit.failure-log-interval`), kèm số lần lỗi đã bỏ qua kể từ dòng trước, để Redis sập dưới tải không làm ngập log:
 
   ```text
@@ -171,6 +175,13 @@ Bucket tính **theo route và theo khóa**: hết lượt đăng nhập không �
   ```
 
   Dòng này chỉ có ID route và tên lớp exception: không có địa chỉ client, ID user, tên khóa Redis, host Redis hay mật khẩu.
+- Lời gọi Redis thành công đầu tiên sau một đợt lỗi đã được báo WARN ghi **một** dòng INFO, kèm số request đã cho qua không giới hạn từ khi đợt lỗi bắt đầu, để biết sự cố đã kết thúc:
+
+  ```text
+  INFO ... EdgeRateLimitGatewayFilterFactory : Rate limiter Redis recovered: failOpenDecisions=1342
+  ```
+
+  Redis chập chờn nhanh hơn khoảng 10 s chỉ sinh tối đa một dòng WARN và một dòng INFO mỗi khoảng.
 - Health (`/actuator/health`, `liveness`, `readiness`) **không** kiểm Redis (`management.health.redis.enabled=false`) và vẫn `UP` khi Redis không tới được, dù rate limit đang bật hay tắt: một gateway mất Redis vẫn phục vụ được và không được bị rút khỏi vòng phục vụ. Theo dõi dòng WARN ở trên để biết limiter đang không hoạt động.
 
 **Cờ tắt.** `GATEWAY_RATE_LIMIT_ENABLED=false` (`gateway.rate-limit.enabled`): `EdgeRateLimit` cho mọi request đi qua, gateway không mở kết nối Redis nào (lúc khởi động cũng như khi nhận request) và khởi động bình thường khi không có Redis. Mặc định là `true`.
@@ -268,8 +279,10 @@ Image Docker:
 
 ```bash
 docker build -t busbooking-gateway gateway
-docker run --rm -p 8080:8080 -e BACKEND_URI=http://host.docker.internal:8085 -e JWT_PUBLIC_KEY busbooking-gateway
+docker run --rm -p 8080:8080 -e BACKEND_URI=http://host.docker.internal:8085 -e JWT_PUBLIC_KEY -e GATEWAY_RATE_LIMIT_ENABLED=false busbooking-gateway
 ```
+
+Lệnh trên tắt rate limit vì container không có Redis: nếu để mặc định (`true`), gateway vẫn chạy nhưng mọi request fail-open và log báo Redis không tới được. Muốn thử rate limit thì bỏ `GATEWAY_RATE_LIMIT_ENABLED=false` và trỏ `REDIS_EDGE_HOST` (và `REDIS_EDGE_PASSWORD` nếu có) tới một Redis mà container tới được. Lưu ý: qua Docker Desktop, mọi client đều mang cùng một địa chỉ nguồn (xem giả định triển khai ở mục 9.5).
 
 Image chạy bằng user `10001`, healthcheck gọi `http://localhost:8081/actuator/health/liveness`. CI có job `gateway` chạy test của gateway và job `docker` build thêm image `<IMAGE_NAME>-gateway`.
 
@@ -280,4 +293,4 @@ Các phần sau thuộc những bước tiếp theo của đợt 2, chưa có tr
 - **CORS:** gateway chưa xử lý preflight; request `OPTIONS` hiện trả `404`.
 - **TLS:** gateway mới nghe HTTP; chưa kết thúc TLS, chưa có HSTS.
 
-Ngoài ra Compose chưa chạy gateway, và backend chưa đọc `X-Forwarded-For` (vẫn `server.forward-headers-strategy=none`), nên khi đặt sau gateway, rate limit của backend sẽ thấy địa chỉ của gateway.
+Ngoài ra Compose chưa chạy gateway. Backend chỉ đếm rate limit auth theo từng client sau gateway khi chạy với `FORWARD_HEADERS_STRATEGY=native` và `TRUSTED_PROXY_REGEX` khớp địa chỉ gateway; với mặc định `none`, nó thấy địa chỉ của gateway cho mọi request.

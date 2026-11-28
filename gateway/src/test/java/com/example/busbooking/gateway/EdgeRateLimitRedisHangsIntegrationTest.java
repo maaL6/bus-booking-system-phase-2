@@ -11,6 +11,8 @@ import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -61,14 +63,21 @@ class EdgeRateLimitRedisHangsIntegrationTest {
     @Test
     void concurrentRequestsFailOpenWithinTheRedisTimeoutWhenRedisHangs() {
         GatewayHttp http = new GatewayHttp(port);
-        long started = System.nanoTime();
-        List<CompletableFuture<Integer>> responses = IntStream.range(0, 20)
-                .mapToObj(i -> CompletableFuture.supplyAsync(() -> http.get("/api/trips").statusCode()))
-                .toList();
+        // One thread per request, so all 20 are in flight at once whatever the size of the machine.
+        ExecutorService clients = Executors.newFixedThreadPool(20);
+        try {
+            long started = System.nanoTime();
+            List<CompletableFuture<Integer>> responses = IntStream.range(0, 20)
+                    .mapToObj(i -> CompletableFuture.supplyAsync(() -> http.get("/api/trips").statusCode(), clients))
+                    .toList();
 
-        assertThat(responses).allSatisfy(response -> assertThat(response.join()).isEqualTo(200));
-        // Serialized behind a blocked event loop, 20 requests take 20 x 200 ms and more.
-        assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofMillis(1500));
-        assertThat(stub.requests()).hasSize(20);
+            assertThat(responses).allSatisfy(response -> assertThat(response.join()).isEqualTo(200));
+            // Serialized behind a blocked event loop, 20 requests take 20 x 200 ms and more.
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofMillis(1500));
+            assertThat(stub.requests()).hasSize(20);
+        }
+        finally {
+            clients.shutdownNow();
+        }
     }
 }

@@ -37,16 +37,37 @@ class EdgeKeyResolversTest {
                 .isEqualTo(EdgeKeyResolvers.IP.resolve(from(new InetSocketAddress("203.0.113.7", 65000))).block());
     }
 
+    static String ipKey(String address) throws UnknownHostException {
+        return EdgeKeyResolvers.IP.resolve(from(new InetSocketAddress(InetAddress.getByName(address), 443))).block();
+    }
+
     @Test
-    void ipv6KeysUseTheCanonicalCompressedForm() throws UnknownHostException {
-        InetAddress expanded = InetAddress.getByName("2001:0DB8:0000:0000:0000:0000:0000:0001");
-        assertThat(EdgeKeyResolvers.IP.resolve(from(new InetSocketAddress(expanded, 443))).block())
-                .isEqualTo("2001:db8::1");
+    void ipv6KeysAreTheCanonicalSlash64Prefix() throws UnknownHostException {
+        assertThat(ipKey("2001:0DB8:0001:0002:0000:0000:0000:0001")).isEqualTo("2001:db8:1:2::/64");
+        assertThat(ipKey("2001:db8::1")).isEqualTo("2001:db8::/64");
+        assertThat(ipKey("::1")).isEqualTo("::/64");
 
         // The zone of a link-local address is not part of the key.
+        InetAddress expanded = InetAddress.getByName("fe80::1:2:3:4");
         Inet6Address scoped = Inet6Address.getByAddress(null, expanded.getAddress(), 5);
         assertThat(EdgeKeyResolvers.IP.resolve(from(new InetSocketAddress(scoped, 443))).block())
-                .isEqualTo("2001:db8::1");
+                .isEqualTo("fe80::/64");
+    }
+
+    @Test
+    void ipv6AddressesInTheSameSlash64ShareOneKey() throws UnknownHostException {
+        // A /64 is the usual allocation of one customer: rotating the low 64 bits must not buy a new bucket.
+        assertThat(ipKey("2001:db8:1:2::1")).isEqualTo(ipKey("2001:db8:1:2:ffff:ffff:ffff:ffff"))
+                .isEqualTo(ipKey("2001:db8:1:2:dead:beef:0:7"));
+
+        assertThat(ipKey("2001:db8:1:2::1")).isNotEqualTo(ipKey("2001:db8:1:3::1"));
+        assertThat(ipKey("2001:db8:1:2::1")).isNotEqualTo(ipKey("2001:db9:1:2::1"));
+    }
+
+    @Test
+    void ipv4KeysAreTheFullAddress() throws UnknownHostException {
+        assertThat(ipKey("192.0.2.1")).isEqualTo("192.0.2.1");
+        assertThat(ipKey("192.0.2.2")).isEqualTo("192.0.2.2");
     }
 
     @Test

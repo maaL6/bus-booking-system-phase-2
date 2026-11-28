@@ -79,6 +79,7 @@ class EdgeRateLimitRedisDownIntegrationTest {
      */
     @AfterEach
     void letPendingRedisTimersExpire() throws InterruptedException {
+        // Do not remove: without it Lettuce logs an ERROR stack trace when the context closes during a pending connect.
         Thread.sleep(500);
     }
 

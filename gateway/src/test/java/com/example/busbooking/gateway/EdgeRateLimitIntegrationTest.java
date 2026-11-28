@@ -250,4 +250,25 @@ class EdgeRateLimitIntegrationTest {
     static long ttl(String key) throws Exception {
         return Long.parseLong(redisCli("TTL", key).getStdout().strip());
     }
+
+    @Test
+    void ipv6ClientsGetOneBucketPerSlash64() throws Exception {
+        HttpResponse<String> response;
+        try {
+            response = http.send(HttpRequest.newBuilder(java.net.URI.create("http://[::1]:" + port + "/api/trips"))
+                    .timeout(Duration.ofSeconds(15)).GET().build());
+        }
+        catch (IllegalStateException ex) {
+            org.junit.jupiter.api.Assumptions.abort("gateway not reachable over IPv6 loopback: " + ex.getCause());
+            return;
+        }
+        assertThat(response.statusCode()).isEqualTo(200);
+
+        // '/' and ':' stay inside the hash tag; the key names remain one pair per route and /64.
+        List<String> keys = Arrays.asList(redisCli("--raw", "KEYS", "*").getStdout().strip().split("\n"));
+        assertThat(keys).containsExactlyInAnyOrder(
+                "request_rate_limiter.{catalog-read.::/64}.tokens",
+                "request_rate_limiter.{catalog-read.::/64}.timestamp");
+        assertThat(ttl("request_rate_limiter.{catalog-read.::/64}.tokens")).isBetween(1L, 4L);
+    }
 }

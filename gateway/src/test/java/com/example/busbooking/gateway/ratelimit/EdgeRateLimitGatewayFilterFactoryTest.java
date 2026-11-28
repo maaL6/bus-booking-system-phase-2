@@ -249,7 +249,7 @@ class EdgeRateLimitGatewayFilterFactoryTest {
         AtomicLong nanos = new AtomicLong(1_000);
         List<String> lines = new ArrayList<>();
         Consumer<String> sink = lines::add;
-        FailOpenWarning warning = new FailOpenWarning(Duration.ofSeconds(10), nanos::get, sink);
+        FailOpenWarning warning = new FailOpenWarning(Duration.ofSeconds(10), nanos::get, sink, line -> { });
 
         for (int i = 0; i < 15; i++) {
             warning.record("auth-login", new IllegalStateException());
@@ -262,5 +262,76 @@ class EdgeRateLimitGatewayFilterFactoryTest {
         warning.record("catalog-read", new IllegalStateException());
         assertThat(lines).hasSize(2);
         assertThat(lines.get(1)).contains("route=catalog-read", "suppressed=14");
+    }
+
+    @Test
+    void recoveryAfterAFailurePeriodIsLoggedOnceWithTheNumberOfFailOpenDecisions() {
+        AtomicLong nanos = new AtomicLong(1_000);
+        List<String> warnings = new ArrayList<>();
+        List<String> infos = new ArrayList<>();
+        FailOpenWarning warning = new FailOpenWarning(Duration.ofSeconds(10), nanos::get, warnings::add, infos::add);
+
+        // Healthy calls before any failure log nothing.
+        warning.recordSuccess();
+        assertThat(infos).isEmpty();
+
+        for (int i = 0; i < 7; i++) {
+            warning.record("auth-login", new IllegalStateException());
+        }
+        warning.recordSuccess();
+        warning.recordSuccess();
+        assertThat(infos).singleElement().satisfies(line -> assertThat(line)
+                .contains("Rate limiter Redis recovered", "failOpenDecisions=7"));
+
+        // Flapping within the warning interval: the failure is suppressed and its end is not logged.
+        nanos.addAndGet(Duration.ofSeconds(1).toNanos());
+        warning.record("catalog-read", new IllegalStateException());
+        warning.recordSuccess();
+        assertThat(warnings).hasSize(1);
+        assertThat(infos).hasSize(1);
+
+        // A new outage after the interval is counted from zero and announced again.
+        nanos.addAndGet(Duration.ofSeconds(10).toNanos());
+        warning.record("catalog-read", new IllegalStateException());
+        warning.record("catalog-read", new IllegalStateException());
+        warning.recordSuccess();
+        assertThat(warnings).hasSize(2);
+        assertThat(infos).hasSize(2);
+        assertThat(infos.get(1)).contains("failOpenDecisions=2");
+    }
+
+    @Test
+    void successfulRedisCallAfterFailuresLogsRecovery(CapturedOutput output) {
+        GatewayFilter filter = factory(true, Duration.ofSeconds(2)).apply(config("auth-login", KeyType.IP, 1, 60, 6));
+        redis.reply = Flux.error(new IllegalStateException("down"));
+        run(filter, exchange(null));
+        run(filter, exchange(null));
+        redis.reply = Flux.just(List.of(1L, 50L));
+        assertThat(run(filter, exchange(null))).isTrue();
+
+        assertThat(output.getOut().lines().filter(line -> line.contains("Rate limiter Redis recovered")))
+                .singleElement().satisfies(line -> assertThat(line).contains("INFO", "failOpenDecisions=2"));
+    }
+
+    @Test
+    void nonPositiveRedisTimeoutIsRefusedAtStartup() {
+        for (Duration timeout : List.of(Duration.ZERO, Duration.ofMillis(-5))) {
+            assertThatIllegalArgumentException()
+                    .isThrownBy(() -> factory(true, timeout))
+                    .withMessage("REDIS_EDGE_TIMEOUT_MS (spring.data.redis.timeout) must be a positive duration");
+        }
+    }
+
+    @Test
+    void ipv6ClientsAreKeyedByTheirSlash64() {
+        redisAnswers(1, 50);
+        GatewayFilter filter = factory(true, Duration.ofSeconds(2)).apply(config("auth-login", KeyType.IP, 1, 60, 6));
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/api/auth/login")
+                .remoteAddress(new InetSocketAddress("2001:db8:1:2:aaaa:bbbb:cccc:dddd", 54321)));
+
+        assertThat(run(filter, exchange)).isTrue();
+        assertThat(redis.keys).singleElement().isEqualTo(List.of(
+                "request_rate_limiter.{auth-login.2001:db8:1:2::/64}.tokens",
+                "request_rate_limiter.{auth-login.2001:db8:1:2::/64}.timestamp"));
     }
 }

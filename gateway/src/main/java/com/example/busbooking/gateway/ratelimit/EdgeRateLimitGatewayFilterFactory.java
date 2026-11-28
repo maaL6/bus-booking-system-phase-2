@@ -78,13 +78,18 @@ public class EdgeRateLimitGatewayFilterFactory
             ObjectProvider<ReactiveStringRedisTemplate> redis,
             @Qualifier(RedisRateLimiter.REDIS_SCRIPT_NAME) ObjectProvider<RedisScript<List<Long>>> script) {
         super(Config.class);
+        if (timeout.isZero() || timeout.isNegative()) {
+            // A zero timeout would make every Redis call fail, silently turning the limiter off.
+            throw new IllegalArgumentException(
+                    "REDIS_EDGE_TIMEOUT_MS (spring.data.redis.timeout) must be a positive duration");
+        }
         this.errors = errors;
         this.enabled = enabled;
         this.timeout = timeout;
         // Looked up only when enabled; creating the template never opens a connection.
         this.redis = enabled ? redis.getObject() : null;
         this.script = enabled ? script.getObject() : null;
-        this.failOpen = new FailOpenWarning(failureLogInterval, System::nanoTime, log::warn);
+        this.failOpen = new FailOpenWarning(failureLogInterval, System::nanoTime, log::warn, log::info);
     }
 
     @Override
@@ -132,6 +137,7 @@ public class EdgeRateLimitGatewayFilterFactory
         return Mono.defer(() -> redis.execute(script, redisKeys(routeId, key), args).collectList())
                 .subscribeOn(Schedulers.boundedElastic())
                 .map(EdgeRateLimitGatewayFilterFactory::allowed)
+                .doOnNext(allowed -> failOpen.recordSuccess())
                 .timeout(timeout)
                 .onErrorResume(ex -> {
                     failOpen.record(routeId, ex);
@@ -242,40 +248,80 @@ public class EdgeRateLimitGatewayFilterFactory
     /**
      * The fail-open warning, throttled: when Redis is down every request fails, and one line per
      * request would flood the log. Logs at most once per interval, with the number of failures
-     * suppressed since the previous line. Only the route ID and exception class names are logged:
+     * suppressed since the previous line; the end of an announced outage is logged once at INFO. Only
+     * the route ID and exception class names are logged:
      * never the key (client address or user ID), Redis key names, host, or credentials.
      */
     static final class FailOpenWarning {
 
         private final long intervalNanos;
         private final LongSupplier nanoTime;
-        private final Consumer<String> sink;
+        private final Consumer<String> warnSink;
+        private final Consumer<String> infoSink;
+        /** Set by any failure, cleared by the next success: the only field a healthy call reads. */
+        private volatile boolean failing;
         private boolean loggedOnce;
         private long lastLogged;
         private long suppressed;
+        /** Fail-open decisions since the current outage began (the first failure after a success). */
+        private long failOpenDecisions;
+        /** A warning was logged for the current outage, so its end is logged too. */
+        private boolean announced;
 
-        FailOpenWarning(Duration interval, LongSupplier nanoTime, Consumer<String> sink) {
+        FailOpenWarning(Duration interval, LongSupplier nanoTime, Consumer<String> warnSink,
+                        Consumer<String> infoSink) {
             this.intervalNanos = interval.toNanos();
             this.nanoTime = nanoTime;
-            this.sink = sink;
+            this.warnSink = warnSink;
+            this.infoSink = infoSink;
+        }
+
+        /**
+         * Records a successful Redis call. Ends the current outage; if a warning announced it, logs one
+         * INFO line with the number of requests let through without limit meanwhile. A Redis that
+         * flaps faster than the warning interval therefore logs at most a warning and a recovery line
+         * per interval.
+         */
+        void recordSuccess() {
+            if (!failing) {
+                return;
+            }
+            String line = null;
+            synchronized (this) {
+                if (!failing) {
+                    return;
+                }
+                if (announced) {
+                    line = "Rate limiter Redis recovered: failOpenDecisions=" + failOpenDecisions;
+                }
+                failing = false;
+                announced = false;
+                failOpenDecisions = 0;
+            }
+            if (line != null) {
+                infoSink.accept(line);
+            }
         }
 
         /** Records one failure; returns whether a line was logged for it. */
         boolean record(String routeId, Throwable cause) {
             String line;
             synchronized (this) {
+                failing = true;
+                failOpenDecisions++;
                 long now = nanoTime.getAsLong();
                 if (loggedOnce && now - lastLogged < intervalNanos) {
                     suppressed++;
                     return false;
                 }
                 loggedOnce = true;
+                announced = true;
                 lastLogged = now;
                 line = "Rate limiter unavailable, request allowed without limit (fail-open): route=" + routeId
                         + " cause=" + describe(cause) + " suppressed=" + suppressed;
                 suppressed = 0;
             }
-            sink.accept(line);
+            warnSink.accept(line);
             return true;
         }
 
