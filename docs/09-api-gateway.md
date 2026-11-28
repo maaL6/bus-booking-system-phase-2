@@ -11,10 +11,11 @@ Gateway làm các việc ở biên:
 - **Làm sạch request:** chặn đường dẫn đáng ngờ, xóa header chuyển tiếp do client gửi rồi tự ghi giá trị tin cậy, gắn `X-Request-Id`.
 - **Giới hạn:** kích thước body (`413`), kiểu nội dung JSON cho request ghi (`415`), timeout kết nối và timeout phản hồi theo từng route.
 - **Kiểm JWT ở biên:** route bảo vệ cần access token RS256 hợp lệ; token không thể xác thực bị trả `401` ngay tại gateway (mục 9.4).
+- **Rate limit phân tán:** token bucket theo route và theo IP hoặc user, lưu trên Redis; vượt hạn mức trả `429` ngay tại gateway (mục 9.5).
 - **Phản hồi:** thêm header bảo mật, nén gzip JSON lớn, trả lỗi theo đúng dạng JSON của backend.
 - **Ghi nhận:** một dòng access log cho mỗi request.
 
-Gateway **không** giữ bí mật nào của backend (khóa bí mật JWT, mật khẩu database, SMTP; nó chỉ có khóa **công khai** để kiểm chữ ký) và **không** quyết định phân quyền: backend vẫn kiểm token và kiểm tra quyền như cũ. Gateway cũng không retry, không có circuit breaker, không cân bằng tải và không kiểm hình dạng dữ liệu của request.
+Gateway **không** giữ bí mật nào của backend (khóa bí mật JWT, mật khẩu database, SMTP; nó chỉ có khóa **công khai** để kiểm chữ ký, và mật khẩu của Redis riêng cho rate limit) và **không** quyết định phân quyền: backend vẫn kiểm token và kiểm tra quyền như cũ. Gateway cũng không retry, không có circuit breaker, không cân bằng tải và không kiểm hình dạng dữ liệu của request.
 
 ## 9.2. Bảng định tuyến
 
@@ -125,7 +126,56 @@ Khóa sai thì gateway **không khởi động**, với thông điệp cố đ�
 | Khóa RSA dưới 2048 bit | `JWT_PUBLIC_KEY requires an RSA key of at least 2048 bits` |
 | `JWT_ISSUER` rỗng hoặc có khoảng trắng đầu/cuối | `JWT_ISSUER must be nonblank without surrounding whitespace` |
 
-## 9.5. Mã lỗi
+## 9.5. Rate limit
+
+Filter `EdgeRateLimit` gắn vào **cả 10 route** trong `application.yaml`, luôn là filter **cuối cùng** của route: sau `MaxBodySize`, `RequireJson` và (trên route bảo vệ) `RequireJwt`. Vì vậy request bị `413`/`415`/`401` không bị đếm và không tốn một lệnh Redis; chỉ request sắp tới backend mới bị đếm.
+
+Cú pháp: `EdgeRateLimit=<key>, <replenishRate>, <burstCapacity>, <requestedTokens>`. Mỗi request lấy `requestedTokens` token từ một bucket chứa tối đa `burstCapacity` token, bucket được nạp lại `replenishRate` token mỗi giây.
+
+**Hạn mức:**
+
+| Route | Khóa | `replenishRate` / `burstCapacity` / `requestedTokens` | Tương đương | `Retry-After` |
+|---|---|---|---|---|
+| `catalog-read` | IP | 20 / 40 / 1 | 20 req/s, burst 40 | 1 |
+| `auth-register` | IP | 1 / 60 / 12 | 5 lần/phút | 12 |
+| `auth-login` | IP | 1 / 60 / 6 | 10 lần/phút | 6 |
+| `auth-verify-email` | IP | 1 / 60 / 3 | 20 lần/phút | 3 |
+| `auth-resend-verification` | IP | 1 / 60 / 12 | 5 lần/phút | 12 |
+| `self-read`, `self-update`, `booking-read-cancel` | user | 10 / 20 / 1 | 10 req/s | 1 |
+| `booking-create` | user | 1 / 10 / 2 | 5 lần mỗi 10 s | 2 |
+| `admin` | user | 20 / 40 / 1 | 20 req/s | 1 |
+
+Bucket tính **theo route và theo khóa**: hết lượt đăng nhập không ảnh hưởng lượt xem chuyến; `self-read`, `self-update` và `booking-read-cancel` có cùng hạn mức nhưng mỗi route một bucket riêng.
+
+**Khóa.**
+
+- `ip`: địa chỉ TCP thật của kết nối client, **không đọc header nào** (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`... đều bị bỏ qua). IPv4 ở dạng chấm (`203.0.113.7`); IPv6 ở dạng rút gọn chuẩn RFC 5952, không có zone (`2001:db8::1`); địa chỉ IPv4-mapped (`::ffff:192.0.2.1`) dùng chung khóa với địa chỉ IPv4 tương ứng. Không gồm cổng nguồn.
+- `user`: `sub` mà `RequireJwt` đã kiểm (thuộc tính exchange `edge.jwt.subject`, một ID user dương). Hai user sau cùng một địa chỉ IP có hai bucket riêng.
+- Không xác định được khóa thì từ chối (fail closed) thay vì dồn vào một bucket chung hay bỏ qua giới hạn: route khóa `user` mà thiếu `sub` hợp lệ trả `401 UNAUTHORIZED` (thực tế không xảy ra vì `RequireJwt` chạy trước); route khóa `ip` mà không có địa chỉ kết nối trả `400 INVALID_REQUEST`.
+
+**Bị từ chối:** `429` với `error` `RATE_LIMITED`, `message` `Too many requests; please try again later`, header `Retry-After` = `ceil(requestedTokens / replenishRate)` giây (cột cuối của bảng), body JSON chuẩn (mục 9.6). Backend **không** nhận request. Gateway **không** gửi header `X-RateLimit-*` nào ra client, kể cả trên phản hồi được phép. Access log ghi dòng WARN với `reason=RATE_LIMITED`.
+
+**Cài đặt.** Thuật toán là token bucket của Spring Cloud Gateway: script Lua `request_rate_limiter.lua` của nó (bean `redisRequestRateLimiterScript`), chạy nguyên tử trong Redis, dùng đồng hồ `TIME` của Redis nên mọi instance gateway chia chung một bucket. `EdgeRateLimit` gọi script này trực tiếp với đúng khóa và tham số mà `RedisRateLimiter` dùng, thay vì đi qua `RedisRateLimiter.isAllowed`, vì hàm đó tự nuốt lỗi Redis (ghi ERROR kèm stack trace cho từng request) và không giới hạn được thời gian chờ.
+
+- Tên khóa Redis: `request_rate_limiter.{<route>.<khóa>}.tokens` và `request_rate_limiter.{<route>.<khóa>}.timestamp`, ví dụ `request_rate_limiter.{auth-login.203.0.113.7}.tokens`, `request_rate_limiter.{booking-create.42}.timestamp`. Phần `{...}` là hash tag để hai khóa của một bucket nằm cùng slot nếu sau này dùng Redis Cluster.
+- Tên khóa chỉ ghép từ ID route (chữ thường, số, `-`) và khóa đã chuẩn hóa (chỉ gồm `[0-9a-f.:]` hoặc chữ số), nên client không thể chèn ký tự phân tách hay tự sinh khóa tùy ý: mỗi địa chỉ client hoặc mỗi user có đúng một cặp khóa trên mỗi route.
+- Script đặt TTL `floor(2 × burstCapacity / replenishRate)` giây cho cả hai khóa ở mỗi lần gọi: 4 s cho `catalog-read`, `admin` và ba route `user` 10/20, 120 s cho bốn route auth, 20 s cho `booking-create`. Bucket không dùng nữa tự biến mất, nên bộ nhớ Redis tỉ lệ với số client đang hoạt động.
+
+**Khi Redis lỗi hoặc quá timeout** (Redis tắt, từ chối kết nối, treo không trả lời, lỗi xác thực...): request **được đi qua** (fail-open), vì một sự cố của limiter là suy giảm chứ không phải lý do chặn người dùng. Limiter trong bộ nhớ của backend vẫn là lưới cuối cho 4 endpoint auth.
+
+- Thời gian chờ Redis tối đa cho mỗi request là `REDIS_EDGE_TIMEOUT_MS` (mặc định `50` ms), tính cả việc mở kết nối khi chưa có; timeout kết nối TCP tới Redis là 1 s. Spring Data Redis mở kết nối dùng chung một cách đồng bộ, nên lời gọi Redis chạy trên `boundedElastic` chứ không chạy trên event loop của Netty: Redis treo không làm các request khác phải xếp hàng.
+- Mỗi lần lỗi, gateway ghi một dòng WARN, nhưng **tối đa một dòng mỗi 10 s** (`gateway.rate-limit.failure-log-interval`), kèm số lần lỗi đã bỏ qua kể từ dòng trước, để Redis sập dưới tải không làm ngập log:
+
+  ```text
+  WARN ... EdgeRateLimitGatewayFilterFactory : Rate limiter unavailable, request allowed without limit (fail-open): route=auth-login cause=RedisConnectionFailureException/ConnectException suppressed=27
+  ```
+
+  Dòng này chỉ có ID route và tên lớp exception: không có địa chỉ client, ID user, tên khóa Redis, host Redis hay mật khẩu.
+- Health (`/actuator/health`, `liveness`, `readiness`) **không** kiểm Redis (`management.health.redis.enabled=false`) và vẫn `UP` khi Redis không tới được, dù rate limit đang bật hay tắt: một gateway mất Redis vẫn phục vụ được và không được bị rút khỏi vòng phục vụ. Theo dõi dòng WARN ở trên để biết limiter đang không hoạt động.
+
+**Cờ tắt.** `GATEWAY_RATE_LIMIT_ENABLED=false` (`gateway.rate-limit.enabled`): `EdgeRateLimit` cho mọi request đi qua, gateway không mở kết nối Redis nào (lúc khởi động cũng như khi nhận request) và khởi động bình thường khi không có Redis. Mặc định là `true`.
+
+## 9.6. Mã lỗi
 
 Lỗi do gateway sinh có cùng dạng với `ErrorResponse` của backend, nên client không cần biết lỗi đến từ tầng nào:
 
@@ -142,6 +192,7 @@ Kèm `Content-Type: application/json` và `Cache-Control: no-store`.
 | Route bảo vệ thiếu token hoặc token không hợp lệ | 401 | `UNAUTHORIZED` | `Authentication is required` | `WWW-Authenticate: Bearer` |
 | Body vượt hạn mức | 413 | `PAYLOAD_TOO_LARGE` | `Request body is too large` | |
 | Sai `Content-Type` | 415 | `UNSUPPORTED_MEDIA_TYPE` | `Request cannot be processed` | |
+| Vượt hạn mức rate limit | 429 | `RATE_LIMITED` | `Too many requests; please try again later` | `Retry-After: <giây>` (mục 9.5) |
 | Backend không kết nối được | 503 | `UPSTREAM_UNAVAILABLE` | `Service is temporarily unavailable` | `Retry-After: 1` |
 | Backend đóng kết nối hoặc trả dữ liệu hỏng sau khi đã kết nối | 502 | `UPSTREAM_ERROR` | `Service returned an invalid response` | |
 | Backend quá timeout | 504 | `UPSTREAM_TIMEOUT` | `Service did not respond in time` | |
@@ -154,22 +205,23 @@ Kèm `Content-Type: application/json` và `Cache-Control: no-store`.
 - `message` cố định theo mã lỗi; body lỗi không bao giờ chứa địa chỉ backend, tên exception hay stack trace.
 - Phản hồi của backend, kể cả lỗi như `503 SERVICE_BUSY` kèm `Retry-After`, đi qua nguyên vẹn. Gateway không retry request nào.
 
-## 9.6. Access log
+## 9.7. Access log
 
 Mỗi request một dòng, dạng `key=value`:
 
 ```text
 INFO  ... AccessLogFilter : requestId=9f0c... method=GET path=/api/trips route=catalog-read status=200 durationMs=12
 WARN  ... AccessLogFilter : requestId=1b7e... method=GET path=/api/unknown route=- status=404 durationMs=1 reason=NOT_FOUND
+WARN  ... AccessLogFilter : requestId=4c2a... method=POST path=/api/auth/login route=auth-login status=429 durationMs=2 reason=RATE_LIMITED
 ```
 
 - `path` không gồm query string; không ghi header hay body (token, `Idempotency-Key` không xuất hiện trong log). Mọi ký tự ngoài ASCII nhìn thấy được (0x21–0x7E) được ghi dạng `%XX` và `path` bị cắt ở 200 ký tự (thêm `...`), nên client không thể chèn dòng log giả.
 - Request bị gateway từ chối hoặc gặp lỗi do gateway sinh ghi ở mức WARN, kèm `reason` là mã `error`. Phản hồi đã bắt đầu rồi mới hỏng (ví dụ body backend bị treo) cũng ghi WARN, với status đã gửi và `reason` tương ứng.
 - Client ngắt kết nối trước khi nhận xong phản hồi: ghi INFO với `status=499 reason=CLIENT_ABORT`.
-- Để giảm nhiễu, `application.yaml` hạ logger `reactor.netty.http.client.HttpClientConnect` (WARN kèm stack trace cho mỗi request upstream bị hủy, ví dụ body chunked vượt hạn mức) và `org.hibernate.validator.internal.metadata.aggregated.CascadingMetaDataBuilder` (cảnh báo `HV000271` lúc khởi động) xuống ERROR.
+- Để giảm nhiễu, `application.yaml` hạ logger `reactor.netty.http.client.HttpClientConnect` (WARN kèm stack trace cho mỗi request upstream bị hủy, ví dụ body chunked vượt hạn mức) và `org.hibernate.validator.internal.metadata.aggregated.CascadingMetaDataBuilder` (cảnh báo `HV000271` lúc khởi động) xuống ERROR, và tắt `io.netty.resolver.dns.DnsServerAddressStreamProviders` (chỉ trên macOS: client Redis báo ERROR vì thiếu thư viện DNS native rồi tự dùng resolver của hệ thống).
 - `requestId` trùng với `X-Request-Id` gửi backend và trả cho client, dùng để nối log hai tầng.
 
-## 9.7. Biến môi trường
+## 9.8. Biến môi trường
 
 | Biến | Thuộc tính | Mặc định | Ý nghĩa |
 |---|---|---|---|
@@ -177,17 +229,25 @@ WARN  ... AccessLogFilter : requestId=1b7e... method=GET path=/api/unknown route
 | `GATEWAY_DOCS_ENABLED` | `gateway.docs-enabled` | `false` | Bật route `docs` (chỉ dùng ở dev) |
 | `JWT_PUBLIC_KEY` | `gateway.jwt.public-key` | **bắt buộc** | Khóa công khai RSA (Base64 một dòng, X.509 DER) để kiểm chữ ký access token (mục 9.4) |
 | `JWT_ISSUER` | `gateway.jwt.issuer` | `busbooking` | `iss` mong đợi; phải trùng `JWT_ISSUER` của backend |
+| `GATEWAY_RATE_LIMIT_ENABLED` | `gateway.rate-limit.enabled` | `true` | Bật rate limit trên Redis (mục 9.5); `false` thì không dùng Redis |
+| `REDIS_EDGE_HOST` | `spring.data.redis.host` | `localhost` | Redis của rate limit |
+| `REDIS_EDGE_PORT` | `spring.data.redis.port` | `6379` | |
+| `REDIS_EDGE_PASSWORD` | `spring.data.redis.password` | rỗng (không `AUTH`) | Mật khẩu Redis; không bao giờ xuất hiện trong log hay body lỗi |
+| `REDIS_EDGE_TIMEOUT_MS` | `spring.data.redis.timeout` | `50` | Thời gian chờ Redis tối đa cho mỗi request (ms), quá thì fail-open |
 | `GATEWAY_PORT` | `server.port` | `8080` | Cổng biên, cổng duy nhất nên publish |
 | `GATEWAY_MANAGEMENT_PORT` | `management.server.port` | `8081` | Cổng actuator, chỉ mở `health` (`/actuator/health`, `/liveness`, `/readiness`); không publish |
 
+Timeout kết nối TCP tới Redis cố định 1 s (`spring.data.redis.connect-timeout`).
+
 Trên cổng biên, `/actuator/**` trả `404` như mọi đường dẫn không có route.
 
-## 9.8. Chạy local
+## 9.9. Chạy local
 
-Chạy backend như hướng dẫn ở mục 6 (mặc định cổng `8085`), rồi chạy gateway từ thư mục gốc repository:
+Chạy backend như hướng dẫn ở mục 6 (mặc định cổng `8085`), rồi chạy gateway từ thư mục gốc repository. Test của gateway không cần PostgreSQL nhưng cần Docker: các test rate limit dựng Redis thật (`redis:7.4`) bằng Testcontainers. Các lớp test khác chạy với `gateway.rate-limit.enabled=false` (`gateway/src/test/resources/config/application.yaml`).
 
 ```bash
-./mvnw -B -ntp -f gateway/pom.xml verify          # build và chạy test của gateway (không cần PostgreSQL)
+./mvnw -B -ntp -f gateway/pom.xml verify          # build và chạy test của gateway (cần Docker, không cần PostgreSQL)
+docker run --rm -d --name redis-edge -p 127.0.0.1:6379:6379 redis:7.4   # Redis cho rate limit, hoặc đặt GATEWAY_RATE_LIMIT_ENABLED=false
 export JWT_PUBLIC_KEY=...                           # nửa công khai của JWT_PRIVATE_KEY của backend (mục 9.4)
 BACKEND_URI=http://localhost:8085 java -jar gateway/target/busbooking-gateway-0.0.1-SNAPSHOT.jar
 curl -i http://localhost:8080/api/trips
@@ -213,12 +273,11 @@ docker run --rm -p 8080:8080 -e BACKEND_URI=http://host.docker.internal:8085 -e 
 
 Image chạy bằng user `10001`, healthcheck gọi `http://localhost:8081/actuator/health/liveness`. CI có job `gateway` chạy test của gateway và job `docker` build thêm image `<IMAGE_NAME>-gateway`.
 
-## 9.9. Những gì chưa có
+## 9.10. Những gì chưa có
 
 Các phần sau thuộc những bước tiếp theo của đợt 2, chưa có trong gateway hiện tại:
 
 - **CORS:** gateway chưa xử lý preflight; request `OPTIONS` hiện trả `404`.
 - **TLS:** gateway mới nghe HTTP; chưa kết thúc TLS, chưa có HSTS.
-- **Rate limit trên Redis:** chưa có; backend vẫn giữ rate limit trong bộ nhớ cho các endpoint auth.
 
 Ngoài ra Compose chưa chạy gateway, và backend chưa đọc `X-Forwarded-For` (vẫn `server.forward-headers-strategy=none`), nên khi đặt sau gateway, rate limit của backend sẽ thấy địa chỉ của gateway.
