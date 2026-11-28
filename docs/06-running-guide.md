@@ -46,7 +46,7 @@ docker compose version
    openssl pkey -inform DER -in jwt-private.der -pubout -outform DER | base64 | tr -d '\n'   # JWT_PUBLIC_KEY (chỉ gateway)
    ```
 
-   Khóa bí mật chỉ cấp cho backend; thành phần chỉ cần kiểm chữ ký (gateway) nhận khóa công khai. Bước `openssl pkcs8 -topk8` là bắt buộc: trên OpenSSL 3.x (Linux, Git Bash), `openssl genpkey -outform DER` ghi dạng PKCS#1 truyền thống chứ không phải PKCS#8. Khóa sai định dạng làm backend dừng khi khởi động với thông điệp chỉ nêu tên biến, không in giá trị khóa: `JWT_PRIVATE_KEY must be valid Base64`, `JWT_PRIVATE_KEY must be a PKCS#8 RSA private key` hoặc `JWT_PRIVATE_KEY requires an RSA key of at least 2048 bits`.
+   Khóa bí mật chỉ cấp cho backend; thành phần chỉ cần kiểm chữ ký (gateway) nhận khóa công khai qua `JWT_PUBLIC_KEY`. Hai giá trị phải lấy từ **cùng một** `jwt-private.der`: nếu lệch cặp, cả hai service vẫn khởi động và đăng nhập vẫn thành công, nhưng mọi request tới endpoint cần đăng nhập nhận `401` ngay tại gateway. Bước `openssl pkcs8 -topk8` là bắt buộc: trên OpenSSL 3.x (Linux, Git Bash), `openssl genpkey -outform DER` ghi dạng PKCS#1 truyền thống chứ không phải PKCS#8. Khóa sai định dạng làm backend dừng khi khởi động với thông điệp chỉ nêu tên biến, không in giá trị khóa: `JWT_PRIVATE_KEY must be valid Base64`, `JWT_PRIVATE_KEY must be a PKCS#8 RSA private key` hoặc `JWT_PRIVATE_KEY requires an RSA key of at least 2048 bits`.
 
    > **Thay đổi phá vỡ tương thích:** biến secret JWT cũ (HS256, khóa đối xứng dùng chung) đã bị bỏ và không còn được đọc. Mọi token HS256 phát trước đây đều bị từ chối (`401`); người dùng phải đăng nhập lại để nhận token RS256. Đổi `JWT_PRIVATE_KEY` cũng làm mọi token đã phát mất hiệu lực.
 
@@ -55,7 +55,7 @@ docker compose version
    | Nhóm | Biến tiêu biểu |
    |---|---|
    | Database | `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`; timeout (ms): `DB_LOCK_TIMEOUT_MS` (mặc định `2000`, `lock_timeout`), `DB_STATEMENT_TIMEOUT_MS` (mặc định `3000`, `statement_timeout`), `DB_POOL_TIMEOUT_MS` (mặc định `3000`, thời gian chờ connection từ Hikari). Vượt các ngưỡng này API trả `503 SERVICE_BUSY`. Flyway dùng cùng connection nên chịu các giá trị này: V1–V15 chạy với `lock_timeout`/`statement_timeout` mặc định của connection; V16, V17, V18 tự đặt `SET LOCAL lock_timeout = '5s'` (chờ khóa tối đa 5 giây), riêng V17 và V18 còn đặt `SET LOCAL statement_timeout = 0` (không giới hạn thời gian câu lệnh) |
-   | JWT | `JWT_PRIVATE_KEY`, `JWT_EXPIRATION_MS`, `JWT_ISSUER` |
+   | JWT | `JWT_PRIVATE_KEY`, `JWT_EXPIRATION_MS`, `JWT_ISSUER`; API gateway: `JWT_PUBLIC_KEY` (chỉ gateway, nửa công khai của cùng cặp khóa) và cùng `JWT_ISSUER` |
    | OTP | `EMAIL_OTP_SECRET` |
    | SMTP | `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_AUTH`, `SMTP_STARTTLS`; profile `dev` cố định host `localhost`, dùng `SPRING_MAIL_HOST` để override host |
    | Docs / môi trường | `SPRING_PROFILES_ACTIVE`, `API_DOCS_ENABLED` |
@@ -72,7 +72,7 @@ docker compose version
 
 ## 6.4. Cách 1: Chạy bằng Docker Compose (khuyến nghị)
 
-**Bước 1.** Kiểm tra Compose hợp lệ và xem tên service thực tế: `compose.yaml` có `gateway`, `backend`, `postgres`, `mailpit`. **Chỉ gateway publish cổng** (`8080:8080`); backend, PostgreSQL và Mailpit nằm trên mạng `internal` và không truy cập được từ máy host (chi tiết mạng: [`09-api-gateway.md`](09-api-gateway.md), mục 9.8). Backend sau gateway chạy với `CORS_ENABLED=false`, `FORWARD_HEADERS_STRATEGY=native`, `TRUSTED_PROXY_REGEX=172\.28\.10\.10` (địa chỉ cố định của gateway); CORS cho trình duyệt cấu hình ở gateway bằng `CORS_ALLOWED_ORIGINS` trong `.env` (Compose tự đọc `.env` ở thư mục gốc repository; các lệnh trong mục này không dùng `--env-file`). Danh sách biến Compose cần có nằm trong `.env.docker.example`.
+**Bước 1.** Kiểm tra Compose hợp lệ và xem tên service thực tế: `compose.yaml` có `gateway`, `backend`, `postgres`, `mailpit`. **Chỉ gateway publish cổng** (`8080:8080`); backend, PostgreSQL và Mailpit nằm trên mạng `internal` và không truy cập được từ máy host (chi tiết mạng: [`09-api-gateway.md`](09-api-gateway.md), mục 9.9). Backend sau gateway chạy với `CORS_ENABLED=false`, `FORWARD_HEADERS_STRATEGY=native`, `TRUSTED_PROXY_REGEX=172\.28\.10\.10` (địa chỉ cố định của gateway); CORS cho trình duyệt cấu hình ở gateway bằng `CORS_ALLOWED_ORIGINS` trong `.env` (Compose tự đọc `.env` ở thư mục gốc repository; các lệnh trong mục này không dùng `--env-file`). Compose cần `JWT_PRIVATE_KEY` (chỉ cấp cho backend) và `JWT_PUBLIC_KEY` (chỉ cấp cho gateway, sinh từ cùng khóa theo mục 6.3); thiếu một trong hai thì `docker compose` dừng ngay với thông báo `..._required`. Danh sách biến Compose cần có nằm trong `.env.docker.example`.
 
 ```powershell
 docker compose config --quiet
@@ -81,7 +81,7 @@ docker compose config --services
 
 Nếu repository chưa có `compose.yaml` hoặc lệnh kiểm tra báo lỗi, **không tiếp tục với lệnh khởi chạy**; kiểm tra lại bản bàn giao và cấu hình cần thiết.
 
-**Bước 2.** Build và khởi động các service được định nghĩa trong Compose. **Hạn chế hiện tại:** backend bật `dev`, đặt `SMTP_HOST=mailpit`, nhưng `application-dev.properties` cố định `spring.mail.host=localhost`. Cần override `SPRING_MAIL_HOST=mailpit` trong môi trường backend để dùng Mailpit qua network; chỉ thêm biến này vào `.env` chưa đủ vì Compose chưa chuyển nó vào container. Cấu hình hiện tại chưa sửa và luồng OTP qua Compose chưa được xác minh hoạt động:
+**Bước 2.** Build và khởi động các service được định nghĩa trong Compose. Backend bật profile `dev`, vốn cố định `spring.mail.host=localhost`; `compose.yaml` đặt thêm `SPRING_MAIL_HOST=mailpit` cho backend (biến môi trường ghi đè giá trị của profile), nên email OTP được gửi tới Mailpit trong mạng `data`. Luồng đăng ký → OTP → xác minh → đăng nhập → gọi endpoint cần token qua gateway được `scripts/compose-smoke.sh` kiểm (xem cuối mục này). Khởi động:
 
 ```powershell
 docker compose up -d --build
@@ -107,7 +107,7 @@ curl -k https://localhost:8443/api/trips                                       #
 docker compose -f compose.yaml -f compose.tls.yaml down                        # dùng đúng hai file đó
 ```
 
-Ở chế độ này gateway chạy profile `tls` và publish `8443:8443` **thay cho** `8080:8080`: `curl http://localhost:8080/...` không kết nối được. `--container-readable` cần vì container gateway chạy UID `10001` và chỉ đọc file keystore được mount (trên Linux, keystore `0600` của người dùng host làm gateway thoát với `AccessDeniedException: /etc/gateway/tls/gateway.p12`); keystore chỉ dùng cho dev. Overlay đặt `GATEWAY_HSTS_MAX_AGE_SECONDS=0` (không gửi HSTS) vì trình duyệt sẽ ghi nhớ HSTS theo tên máy `localhost` và ép HTTPS cho mọi cổng localhost khác; chỉ đặt giá trị dương cho tên miền thật. Có thể dùng thêm `compose.dev.yaml` làm file `-f` thứ ba. Chi tiết và cách xử lý lỗi khởi động: [`09-api-gateway.md`](09-api-gateway.md), mục 9.10.
+Ở chế độ này gateway chạy profile `tls` và publish `8443:8443` **thay cho** `8080:8080`: `curl http://localhost:8080/...` không kết nối được. `--container-readable` cần vì container gateway chạy UID `10001` và chỉ đọc file keystore được mount (trên Linux, keystore `0600` của người dùng host làm gateway thoát với `AccessDeniedException: /etc/gateway/tls/gateway.p12`); keystore chỉ dùng cho dev. Overlay đặt `GATEWAY_HSTS_MAX_AGE_SECONDS=0` (không gửi HSTS) vì trình duyệt sẽ ghi nhớ HSTS theo tên máy `localhost` và ép HTTPS cho mọi cổng localhost khác; chỉ đặt giá trị dương cho tên miền thật. Có thể dùng thêm `compose.dev.yaml` làm file `-f` thứ ba. Chi tiết và cách xử lý lỗi khởi động: [`09-api-gateway.md`](09-api-gateway.md), mục 9.11.
 
 **Bước 3.** Xem log khởi động để kiểm tra kết nối database và Flyway:
 
@@ -118,7 +118,7 @@ docker compose logs -f
 
 Thoát chế độ xem log bằng `Ctrl+C` (không dừng container).
 
-**Bước 4.** Gọi API qua gateway tại `http://localhost:8080/api` (ví dụ `curl http://localhost:8080/api/trips`). Swagger UI và Mailpit UI không mở trong cấu hình mặc định: gateway không định tuyến tài liệu API (route `docs` tắt) và Mailpit không publish cổng. Khi chạy kèm `compose.dev.yaml`: Swagger tại `http://localhost:8086/swagger-ui/index.html`, Mailpit UI tại `http://localhost:8026`. Đối chiếu **cổng host trong `docker compose ps`** nếu môi trường đã đổi cổng. Việc backend trả HTTP không xác nhận luồng OTP hoạt động khi còn hạn chế SMTP nêu trên.
+**Bước 4.** Gọi API qua gateway tại `http://localhost:8080/api` (ví dụ `curl http://localhost:8080/api/trips`). Swagger UI và Mailpit UI không mở trong cấu hình mặc định: gateway không định tuyến tài liệu API (route `docs` tắt) và Mailpit không publish cổng. Khi chạy kèm `compose.dev.yaml`: Swagger tại `http://localhost:8086/swagger-ui/index.html`, Mailpit UI tại `http://localhost:8026`. Đối chiếu **cổng host trong `docker compose ps`** nếu môi trường đã đổi cổng. Không có Mailpit UI thì đọc mã OTP qua API của Mailpit từ bên trong container: `docker compose exec mailpit wget -qO- "http://localhost:8025/api/v1/search?query=to:<email>"` để lấy `ID`, rồi `docker compose exec mailpit wget -qO- http://localhost:8025/api/v1/message/<ID>` (mã nằm trong trường `Text`).
 
 **Bước 5.** Kiểm tra sức khỏe ứng dụng. Ba endpoint công khai (không cần token, không hiện chi tiết thành phần); mọi đường dẫn `/actuator/**` khác bị từ chối:
 
@@ -152,7 +152,7 @@ docker compose down
 
 Nếu đã khởi động kèm `compose.dev.yaml`, dừng bằng cùng hai file (`docker compose -f compose.yaml -f compose.dev.yaml down`) để mạng `devaccess` cũng được gỡ.
 
-**Smoke test toàn hệ thống:** `scripts/compose-smoke.sh` (bash, cần `openssl`, `curl`, Docker Compose v2 và cổng `8080` trống) dựng stack trong project Compose riêng `busbooking-smoke` với secret sinh ngẫu nhiên, kiểm cô lập mạng và địa chỉ client qua gateway, rồi luôn gỡ project đó (`down -v`). Không chạy song song với stack Compose mặc định vì trùng `container_name` và subnet; trên Windows chạy trong Git Bash hoặc WSL.
+**Smoke test toàn hệ thống:** `scripts/compose-smoke.sh` (bash, cần `openssl`, `curl`, Docker Compose v2 và cổng `8080` trống) dựng stack trong project Compose riêng `busbooking-smoke` với secret sinh ngẫu nhiên, kiểm cô lập mạng, địa chỉ client qua gateway và hành trình có xác thực (đăng ký, OTP từ Mailpit, đăng nhập, token hợp lệ `200`, token sửa chữ ký và thiếu token `401` ngay tại gateway), rồi luôn gỡ project đó (`down -v`). Không chạy song song với stack Compose mặc định vì trùng `container_name` và subnet; trên Windows chạy trong Git Bash hoặc WSL.
 
 > **Không dùng `docker compose down -v`** khi muốn giữ dữ liệu. Compose hiện có backend service; khi dùng cách 2 để chạy Java local, dừng backend Compose nếu đang chạy (`docker compose stop backend`), chỉ khởi động `postgres` **kèm `compose.dev.yaml`** (PostgreSQL chỉ mở cổng `5435` ra máy khi có overlay) và dùng SMTP truy cập được từ host theo mục 6.5.
 
@@ -277,7 +277,8 @@ Baseline hiệu năng GET Trip / POST Booking Pha 1 trên Kaggle CPU, script Loc
 | Flyway checksum mismatch / missing table | Đối chiếu migration **V1–V18** với lịch sử DB; **không tự ý sửa migration cũ, tắt validation hoặc chạy `flyway repair`** để che lỗi |
 | Backend không lên vì khóa JWT/OTP secret | Log báo `JWT_PRIVATE_KEY is required` nghĩa là biến chưa được đặt (hoặc rỗng) trong môi trường của backend. `JWT_PRIVATE_KEY` phải là Base64 một dòng (không xuống dòng) của khóa RSA PKCS#8 DER tối thiểu 2048 bit, sinh như mục 6.3. Lỗi `JWT_PRIVATE_KEY must be a PKCS#8 RSA private key` thường nghĩa là khóa ở dạng PKCS#1 truyền thống (dạng mà `openssl genpkey -outform DER` ghi ra trên OpenSSL 3.x, cũng như `openssl rsa -traditional` hoặc file PEM `BEGIN RSA PRIVATE KEY`); chuyển khóa sẵn có bằng `openssl pkcs8 -topk8 -nocrypt -inform DER -in jwt-private.der -outform DER -out jwt-private-pkcs8.der` (khóa PEM thì bỏ `-inform DER`) rồi Base64 lại file mới; `EMAIL_OTP_SECRET` là Base64 tối thiểu 32 byte sau giải mã. Biến secret HS256 cũ không còn được dùng |
 | `401` với token cũ sau khi nâng cấp | Token HS256 phát trước khi chuyển sang RS256, hoặc token ký bằng khóa đã thay: đăng nhập lại để nhận token mới |
-| Không nhận OTP | Kiểm tra SMTP và Mailpit; profile `dev` cố định host `localhost`, cần `SPRING_MAIL_HOST` để override. Compose chưa chuyển biến này; backend local cần SMTP publish ra host |
+| Không nhận OTP | Kiểm tra SMTP và Mailpit; profile `dev` cố định host `localhost`, cần `SPRING_MAIL_HOST` để override. Compose đã đặt `SPRING_MAIL_HOST=mailpit` cho backend; backend chạy local cần SMTP publish ra host (ví dụ `compose.dev.yaml`) |
+| Mọi request cần đăng nhập qua gateway đều `401`, dù vừa đăng nhập xong | `JWT_PUBLIC_KEY` của gateway không phải nửa công khai của `JWT_PRIVATE_KEY` của backend (hoặc `JWT_ISSUER` khác nhau). Log gateway có dòng `status=401 ... reason=UNAUTHORIZED`, backend không nhận request. Sinh lại khóa công khai từ đúng `jwt-private.der` bằng lệnh ở mục 6.3 rồi khởi động lại gateway |
 | Swagger trả 404 | Kiểm tra profile `dev`, `API_DOCS_ENABLED` và cổng publish backend; qua gateway (`8080`) tài liệu API mặc định trả `404` (route `docs` tắt), dùng `8086` với `compose.dev.yaml` |
 | HTTP `401` / `403` | Kiểm tra JWT, trạng thái xác minh email, role và ownership; đây có thể là phản hồi phân quyền đúng. `403` `Cross-origin request is not allowed` từ gateway: origin của trình duyệt chưa có trong `CORS_ALLOWED_ORIGINS` của gateway |
 | HTTP `429` khi thử auth | Rate limit đăng ký/đăng nhập/OTP, tính theo địa chỉ client (sau gateway là địa chỉ gateway chuyển tiếp); chờ hết cửa sổ giới hạn thay vì gọi liên tục |

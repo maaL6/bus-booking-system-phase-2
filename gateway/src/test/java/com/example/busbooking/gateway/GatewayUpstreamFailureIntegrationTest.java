@@ -10,6 +10,7 @@ import com.example.busbooking.gateway.support.GatewayHttp;
 import com.example.busbooking.gateway.support.RawBackend;
 import com.example.busbooking.gateway.support.StubBackend;
 import com.example.busbooking.gateway.support.StubBackend.StubResponse;
+import com.example.busbooking.gateway.support.TestJwt;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -312,6 +313,7 @@ class GatewayUpstreamFailureIntegrationTest {
 
         HttpResponse<String> response = http.send(http.request("/api/bookings")
                 .header("Content-Type", "application/json")
+                .header("Authorization", TestJwt.bearer())
                 .POST(HttpRequest.BodyPublishers.ofString("{}")).build());
 
         assertThat(response.statusCode()).isEqualTo(500);
@@ -326,6 +328,7 @@ class GatewayUpstreamFailureIntegrationTest {
 
         HttpResponse<String> response = http.send(http.request("/api/bookings")
                 .header("Content-Type", "application/json")
+                .header("Authorization", TestJwt.bearer())
                 .POST(HttpRequest.BodyPublishers.ofString("{}")).build());
 
         assertGatewayError(response.statusCode(), headers(response), response.body(),

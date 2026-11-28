@@ -39,6 +39,9 @@ FAILURES=0
 DB_PASSWORD=""
 EMAIL_OTP_SECRET=""
 JWT_PRIVATE_KEY=""
+JWT_PUBLIC_KEY=""
+SMOKE_PASSWORD=""
+ACCESS_TOKEN=""
 
 compose() {
     docker compose -p "$PROJECT" -f "$COMPOSE_YAML" --env-file "$WORK_DIR/smoke.env" "$@"
@@ -48,7 +51,8 @@ compose() {
 redact() {
     local line secret
     while IFS= read -r line || [[ -n "$line" ]]; do
-        for secret in "$DB_PASSWORD" "$EMAIL_OTP_SECRET" "$JWT_PRIVATE_KEY"; do
+        # JWT_PUBLIC_KEY is not secret; the access token and the test account's password are.
+        for secret in "$DB_PASSWORD" "$EMAIL_OTP_SECRET" "$JWT_PRIVATE_KEY" "$ACCESS_TOKEN" "$SMOKE_PASSWORD"; do
             [[ -n "$secret" ]] && line="${line//"$secret"/<redacted>}"
         done
         printf '%s\n' "$line"
@@ -212,19 +216,28 @@ WORK_DIR="$(mktemp -d)"
 umask 077
 DB_PASSWORD="$(openssl rand -hex 24)"
 EMAIL_OTP_SECRET="$(openssl rand -base64 32 | tr -d '\n')"
-# PKCS#8 DER on every OpenSSL: genpkey -outform DER writes PKCS#1 on OpenSSL 3.x, so convert explicitly.
-JWT_PRIVATE_KEY="$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null \
-    | openssl pkcs8 -topk8 -nocrypt -outform DER | base64 | tr -d '\n')"
-[[ -n "$JWT_PRIVATE_KEY" ]] || { echo "could not generate the JWT key" >&2; exit 1; }
+# One RSA pair: the private key (backend only) and its public half (gateway only). PKCS#8 DER on every
+# OpenSSL: genpkey -outform DER writes PKCS#1 on OpenSSL 3.x, so convert explicitly.
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null \
+    | openssl pkcs8 -topk8 -nocrypt -outform DER -out "$WORK_DIR/jwt-private.der"
+JWT_PRIVATE_KEY="$(base64 < "$WORK_DIR/jwt-private.der" | tr -d '\n')"
+JWT_PUBLIC_KEY="$(openssl pkey -inform DER -in "$WORK_DIR/jwt-private.der" -pubout -outform DER \
+    | base64 | tr -d '\n')"
+rm -f "$WORK_DIR/jwt-private.der"
+[[ -n "$JWT_PRIVATE_KEY" && -n "$JWT_PUBLIC_KEY" ]] || { echo "could not generate the JWT key pair" >&2; exit 1; }
+SMOKE_PASSWORD="Smoke-$(openssl rand -hex 12)"
 cat > "$WORK_DIR/smoke.env" <<EOF
 DB_PASSWORD=$DB_PASSWORD
 EMAIL_OTP_SECRET=$EMAIL_OTP_SECRET
 JWT_PRIVATE_KEY=$JWT_PRIVATE_KEY
+JWT_PUBLIC_KEY=$JWT_PUBLIC_KEY
+JWT_ISSUER=busbooking
 CORS_ALLOWED_ORIGINS=
 EOF
 # Compose gives exported shell variables priority over --env-file: export the generated values and
 # drop anything else from the caller's environment that compose.yaml or Compose itself would read.
-export DB_PASSWORD EMAIL_OTP_SECRET JWT_PRIVATE_KEY
+export DB_PASSWORD EMAIL_OTP_SECRET JWT_PRIVATE_KEY JWT_PUBLIC_KEY
+export JWT_ISSUER=busbooking
 export CORS_ALLOWED_ORIGINS=""
 unset DB_LOCK_TIMEOUT_MS DB_STATEMENT_TIMEOUT_MS DB_POOL_TIMEOUT_MS
 unset COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME
@@ -300,8 +313,110 @@ done
 $edge_ok && pass "5 edge network cannot reach backend ($backend_ip:8085) or postgres ($postgres_ip:5432)" \
     || fail "5 edge network cannot reach backend:8085 or postgres:5432"
 
-# 6. The login limit (10 per minute per client) applies to the host's address; X-Forwarded-For sent
-#    by the client cannot change the key. Checks 6 and 7 run back to back inside one 60 s window.
+# 6-9. Authenticated journey through the gateway. It runs before the login-quota checks (10, 11),
+#      which use up the host's login quota for 60 s; the login itself is sent from a container on the
+#      edge network, so it does not count against the host's quota either.
+SMOKE_EMAIL="smoke-$(openssl rand -hex 6)@example.com"
+journey_ok=true
+status="$(http_status -H 'Content-Type: application/json' --data \
+    "{\"fullName\":\"Smoke Test\",\"email\":\"$SMOKE_EMAIL\",\"password\":\"$SMOKE_PASSWORD\",\"phone\":\"0912345678\"}" \
+    "$GATEWAY_URL/api/auth/register")"
+[[ "$status" == 201 ]] || { echo "      register: got $status, expected 201"; journey_ok=false; }
+# Mailpit is only on the internal data network; its image has busybox wget, so its API is queried
+# from inside the container. The code is the six digits after ": " that end the first text line
+# (followed by an escaped \r or \n in the JSON "Text" field).
+otp=""
+message_id=""
+if $journey_ok; then
+    for i in $(seq 1 10); do
+        message_id="$(compose exec -T mailpit wget -qO- \
+            "http://localhost:8025/api/v1/search?query=to:$SMOKE_EMAIL" 2>/dev/null \
+            | grep -oE '"ID":"[^"]+"' | head -n 1 | cut -d'"' -f4 || true)"
+        if [[ -n "$message_id" ]]; then
+            otp="$(compose exec -T mailpit wget -qO- "http://localhost:8025/api/v1/message/$message_id" \
+                2>/dev/null | grep -oE ': [0-9]{6}[^0-9]' | head -n 1 | tr -cd '0-9' || true)"
+            [[ -n "$otp" ]] && break
+        fi
+        sleep 1
+    done
+    [[ ${#otp} -eq 6 ]] || {
+        echo "      no six-digit code in Mailpit for the new account (message found: ${message_id:-no})"
+        journey_ok=false
+    }
+fi
+if $journey_ok; then
+    status="$(http_status -H 'Content-Type: application/json' \
+        --data "{\"email\":\"$SMOKE_EMAIL\",\"code\":\"$otp\"}" "$GATEWAY_URL/api/auth/verify-email")"
+    [[ "$status" == 204 ]] || { echo "      verify-email: got $status, expected 204"; journey_ok=false; }
+fi
+if $journey_ok; then
+    code=0
+    login="$(edge_curl -s --max-time 10 -H 'Content-Type: application/json' \
+        --data "{\"email\":\"$SMOKE_EMAIL\",\"password\":\"$SMOKE_PASSWORD\"}" \
+        "http://gateway:8080/api/auth/login")" || code=$?
+    ACCESS_TOKEN="$(printf '%s' "$login" | grep -oE '"token":"[^"]+"' | head -n 1 | cut -d'"' -f4 || true)"
+    [[ -n "$ACCESS_TOKEN" ]] || { echo "      login: no token in the response (curl exit $code)"; journey_ok=false; }
+fi
+$journey_ok && pass "6 register -> OTP from Mailpit -> verify-email -> login via gateway" \
+    || fail "6 register, verify and login via gateway"
+
+# 7. The token opens a protected route: verified at the edge (RS256, public key) and by the backend.
+status="000"
+[[ -n "$ACCESS_TOKEN" ]] && status="$(http_status -H "Authorization: Bearer $ACCESS_TOKEN" "$GATEWAY_URL/api/users/me")"
+[[ "$status" == 200 ]] && pass "7 GET /api/users/me with the token -> 200" \
+    || fail "7 GET /api/users/me with the token" "got $status"
+
+# Prints the status line, headers and body of GET /api/users/me sent with the given extra curl arguments.
+users_me() {
+    curl -s -i --max-time 10 ${1+"$@"} "$GATEWAY_URL/api/users/me" | tr -d '\r' || true
+}
+
+# True when the response is the gateway's own 401 (standard JSON body, WWW-Authenticate: Bearer) and
+# the gateway's access log records that request as an edge-generated UNAUTHORIZED. RequireJwt answers
+# such a request itself and never forwards it, so the backend did not see it.
+edge_unauthorized() {
+    local response="$1" status_line challenge request_id logged i
+    status_line="${response%%$'\n'*}"
+    if [[ "$status_line" != *" 401"* ]]; then
+        echo "      status line: $status_line"
+        return 1
+    fi
+    challenge="$(printf '%s\n' "$response" | grep -i '^www-authenticate:' || true)"
+    [[ "$challenge" == *": Bearer" ]] || { echo "      no WWW-Authenticate: Bearer"; return 1; }
+    [[ "$response" == *'"error":"UNAUTHORIZED"'* && "$response" == *'"message":"Authentication is required"'* ]] \
+        || { echo "      not the standard 401 body"; return 1; }
+    request_id="$(printf '%s\n' "$response" | grep -i '^x-request-id:' | head -n 1 | cut -d' ' -f2 || true)"
+    [[ -n "$request_id" ]] || { echo "      no X-Request-Id"; return 1; }
+    for i in 1 2 3 4 5; do
+        logged="$(run_bounded 30 compose logs --no-color gateway 2>/dev/null | grep "requestId=$request_id " \
+            | grep 'status=401 .*reason=UNAUTHORIZED' || true)"
+        [[ -n "$logged" ]] && return 0
+        sleep 1
+    done
+    echo "      no gateway access-log line with reason=UNAUTHORIZED for request $request_id"
+    return 1
+}
+
+# 8. The same token with one character changed in the middle of the signature is refused at the edge.
+#    (Not the last character: its low bits are unused, so changing it may not change the signature.)
+tampered_ok=false
+if [[ -n "$ACCESS_TOKEN" ]]; then
+    signature="${ACCESS_TOKEN##*.}"
+    middle=$(( ${#signature} / 2 ))
+    replacement=A
+    [[ "${signature:$middle:1}" == A ]] && replacement=B
+    tampered="${ACCESS_TOKEN%.*}.${signature:0:$middle}$replacement${signature:$((middle + 1))}"
+    edge_unauthorized "$(users_me -H "Authorization: Bearer $tampered")" && tampered_ok=true
+fi
+$tampered_ok && pass "8 same token with one signature character changed -> 401 at the gateway" \
+    || fail "8 tampered token -> 401 at the gateway"
+
+# 9. No token: 401 at the gateway, which never forwards the request.
+edge_unauthorized "$(users_me)" && pass "9 GET /api/users/me without a token -> 401 at the gateway" \
+    || fail "9 no token -> 401 at the gateway"
+
+# 10. The login limit (10 per minute per client) applies to the host's address; X-Forwarded-For sent
+#     by the client cannot change the key. Checks 10 and 11 run back to back inside one 60 s window.
 limit_ok=true
 for i in $(seq 1 10); do
     status="$(http_status -H 'Content-Type: application/json' -H "X-Forwarded-For: 198.51.100.$i" \
@@ -317,18 +432,18 @@ if [[ "$status" != 429 ]]; then
     echo "      login 11: got $status, expected 429"
     limit_ok=false
 fi
-$limit_ok && pass "6 10 logins -> 401, the 11th -> 429 despite a new X-Forwarded-For" \
-    || fail "6 login limit keyed on the host's address"
+$limit_ok && pass "10 10 logins -> 401, the 11th -> 429 despite a new X-Forwarded-For" \
+    || fail "10 login limit keyed on the host's address"
 
-# 7. Another client (a container on the edge network) is not limited by the host's quota: the
+# 11. Another client (a container on the edge network) is not limited by the host's quota: the
 #    backend sees each client's own address, forwarded by the gateway.
 code=0
 status="$(edge_curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Content-Type: application/json' \
     --data "$LOGIN_BODY" "http://gateway:8080/api/auth/login")" || code=$?
-[[ "$status" == 401 ]] && pass "7 login from another client right after -> 401 (not 429)" \
-    || fail "7 login from another client" "got '$status', exit $code"
+[[ "$status" == 401 ]] && pass "11 login from another client right after -> 401 (not 429)" \
+    || fail "11 login from another client" "got '$status', exit $code"
 
-# 8. The gateway runs as UID 10001 on a read-only root filesystem.
+# 12. The gateway runs as UID 10001 on a read-only root filesystem.
 gateway_container="$(compose ps -q gateway)"
 uid="$(compose exec -T gateway id -u 2>/dev/null | tr -d '\r' || true)"
 read_only="$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$gateway_container")"
@@ -338,17 +453,17 @@ else
     writable=no
 fi
 [[ "$uid" == 10001 && "$read_only" == true && "$writable" == no ]] \
-    && pass "8 gateway runs as UID 10001 with a read-only root filesystem" \
-    || fail "8 gateway user and filesystem" "uid=$uid readonly=$read_only writable=$writable"
+    && pass "12 gateway runs as UID 10001 with a read-only root filesystem" \
+    || fail "12 gateway user and filesystem" "uid=$uid readonly=$read_only writable=$writable"
 
-# 9. The backend trusts X-Forwarded-For only from the gateway: its regex is exactly the gateway's
-#    escaped address, and the gateway really has that address on the app network. Checks 6 and 7
+# 13. The backend trusts X-Forwarded-For only from the gateway: its regex is exactly the gateway's
+#     escaped address, and the gateway really has that address on the app network. Checks 10 and 11
 #    cannot catch a regex that is too broad, because the gateway always overwrites the header.
 trusted="$(compose exec -T backend printenv TRUSTED_PROXY_REGEX 2>/dev/null | tr -d '\r' || true)"
 gateway_ip="$(service_address gateway app || true)"
 [[ "$trusted" == "$EXPECTED_TRUSTED_PROXY_REGEX" && "$gateway_ip" == "$GATEWAY_APP_ADDRESS" ]] \
-    && pass "9 backend TRUSTED_PROXY_REGEX=$trusted matches only the gateway ($gateway_ip on app)" \
-    || fail "9 trusted proxy" "TRUSTED_PROXY_REGEX=$trusted gateway app address=$gateway_ip"
+    && pass "13 backend TRUSTED_PROXY_REGEX=$trusted matches only the gateway ($gateway_ip on app)" \
+    || fail "13 trusted proxy" "TRUSTED_PROXY_REGEX=$trusted gateway app address=$gateway_ip"
 
 COMPLETED=true
 if [[ $FAILURES -eq 0 ]]; then
