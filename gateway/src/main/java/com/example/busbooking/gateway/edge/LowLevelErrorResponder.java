@@ -37,16 +37,18 @@ public class LowLevelErrorResponder implements NettyServerCustomizer {
     static final String HANDLER_NAME = "busbooking.lowLevelErrorResponder";
 
     private final GatewayErrorWriter writer;
+    private final GatewayTlsProperties tls;
 
-    public LowLevelErrorResponder(GatewayErrorWriter writer) {
+    public LowLevelErrorResponder(GatewayErrorWriter writer, GatewayTlsProperties tls) {
         this.writer = writer;
+        this.tls = tls;
     }
 
     @Override
     public HttpServer apply(HttpServer server) {
         return server.doOnChannelInit((observer, channel, remoteAddress) -> {
             if (channel.pipeline().get(NettyPipeline.HttpCodec) != null) {
-                channel.pipeline().addAfter(NettyPipeline.HttpCodec, HANDLER_NAME, new Handler(writer));
+                channel.pipeline().addAfter(NettyPipeline.HttpCodec, HANDLER_NAME, new Handler(writer, tls));
             }
         });
     }
@@ -67,11 +69,13 @@ public class LowLevelErrorResponder implements NettyServerCustomizer {
         private static final int MAX_QUEUED = 64;
 
         private final GatewayErrorWriter writer;
+        private final GatewayTlsProperties tls;
         private final Deque<RequestLine> pending = new ArrayDeque<>();
         private int overflow;
 
-        Handler(GatewayErrorWriter writer) {
+        Handler(GatewayErrorWriter writer, GatewayTlsProperties tls) {
             this.writer = writer;
+            this.tls = tls;
         }
 
         @Override
@@ -95,7 +99,10 @@ public class LowLevelErrorResponder implements NettyServerCustomizer {
                 RequestLine line = next();
                 if (msg instanceof FullHttpResponse full && full.status().code() >= 400
                         && !full.headers().contains(EdgeHeadersFilter.REQUEST_ID_HEADER)) {
-                    ctx.write(rewrite(full, line, ctx.pipeline().get(SslHandler.class) != null), promise);
+                    // The SslHandler is on this channel's pipeline for HTTP/1.1 only; with HTTP/2 it would sit on
+                    // the parent channel. The gateway does not enable HTTP/2.
+                    boolean https = ctx.pipeline().get(SslHandler.class) != null;
+                    ctx.write(rewrite(full, line, https), promise);
                     return;
                 }
             }
@@ -134,7 +141,7 @@ public class LowLevelErrorResponder implements NettyServerCustomizer {
                     .set(EdgeHeadersFilter.REQUEST_ID_HEADER, requestId);
             EdgeHeadersFilter.SECURITY_HEADERS.forEach(replacement.headers()::set);
             if (https) {
-                replacement.headers().set(EdgeHeadersFilter.HSTS_HEADER, EdgeHeadersFilter.HSTS_VALUE);
+                tls.hstsHeaderValue().ifPresent(value -> replacement.headers().set(EdgeHeadersFilter.HSTS_HEADER, value));
             }
             original.release();
 

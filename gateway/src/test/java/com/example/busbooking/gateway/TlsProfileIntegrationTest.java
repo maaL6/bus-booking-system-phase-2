@@ -6,39 +6,45 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.example.busbooking.gateway.support.GatewayAssertions;
 import com.example.busbooking.gateway.support.StubBackend;
+import com.example.busbooking.gateway.support.TestKeystore;
 import com.example.busbooking.gateway.support.StubBackend.StubResponse;
+import io.netty.buffer.ByteBufAllocator;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.KeyStore;
-import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Locale;
-import java.util.UUID;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
-import javax.net.ssl.TrustManagerFactory;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import reactor.netty.http.server.HttpServer;
+import reactor.netty.tcp.SslProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.web.server.autoconfigure.ServerProperties;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.reactor.netty.NettyServerCustomizer;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalManagementPort;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
+import org.springframework.core.Ordered;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -58,31 +64,42 @@ class TlsProfileIntegrationTest {
     static final StubBackend stub = StubBackend.start();
 
     @TempDir static Path tempDir;
-    static Path keystore;
-    static String keystorePassword;
+    static TestKeystore keystore;
 
     @BeforeAll
     static void generateKeystore() throws Exception {
-        keystore = tempDir.resolve("gateway-test.p12");
-        keystorePassword = UUID.randomUUID().toString().replace("-", "");
-        Path keytool = Path.of(System.getProperty("java.home"), "bin", "keytool");
-        ProcessBuilder builder = new ProcessBuilder(keytool.toString(), "-genkeypair", "-alias", "gateway",
-                "-keyalg", "RSA", "-keysize", "2048", "-validity", "1", "-dname", "CN=localhost",
-                "-ext", "san=dns:localhost,ip:127.0.0.1", "-storetype", "PKCS12",
-                "-keystore", keystore.toString(), "-storepass:env", "TEST_KEYSTORE_PASSWORD")
-                .redirectErrorStream(true);
-        builder.environment().put("TEST_KEYSTORE_PASSWORD", keystorePassword);
-        Process process = builder.start();
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertThat(process.waitFor(60, TimeUnit.SECONDS)).as("keytool finished").isTrue();
-        assertThat(process.exitValue()).as("keytool output: %s", output).isZero();
+        keystore = TestKeystore.create(tempDir);
+    }
+
+    /** Remembers the Netty server as Spring Boot finally configured it (this customizer runs last). */
+    static final AtomicReference<HttpServer> nettyServer = new AtomicReference<>();
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class CaptureNettyServer {
+        @Bean
+        NettyServerCustomizer captureNettyServer() {
+            return new LastNettyServerCustomizer();
+        }
+    }
+
+    static final class LastNettyServerCustomizer implements NettyServerCustomizer, Ordered {
+        @Override
+        public HttpServer apply(HttpServer server) {
+            nettyServer.set(server);
+            return server;
+        }
+
+        @Override
+        public int getOrder() {
+            return Ordered.LOWEST_PRECEDENCE;
+        }
     }
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
         registry.add("gateway.backend-uri", stub::uri);
-        registry.add("server.ssl.key-store", () -> keystore.toString());
-        registry.add("server.ssl.key-store-password", () -> keystorePassword);
+        registry.add("server.ssl.key-store", () -> keystore.path().toString());
+        registry.add("server.ssl.key-store-password", () -> keystore.password());
     }
 
     @LocalServerPort int port;
@@ -125,9 +142,9 @@ class TlsProfileIntegrationTest {
     @Test
     void lowLevelErrorsOverHttpsCarryHstsToo() throws Exception {
         // A backslash in the path is rejected by Reactor Netty before any WebFilter runs.
-        try (SSLSocket socket = (SSLSocket) sslContext().getSocketFactory().createSocket("localhost", port)) {
+        try (SSLSocket socket = (SSLSocket) sslContext().getSocketFactory().createSocket("127.0.0.1", port)) {
             socket.setSoTimeout(10_000);
-            socket.getOutputStream().write(("GET /api\\trips HTTP/1.1\r\nHost: localhost:" + port
+            socket.getOutputStream().write(("GET /api\\trips HTTP/1.1\r\nHost: 127.0.0.1:" + port
                     + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
             socket.getOutputStream().flush();
             String text = new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
@@ -152,34 +169,49 @@ class TlsProfileIntegrationTest {
 
     @Test
     void plainHttpOnTheTlsPortIsNotServed() throws Exception {
+        // The server must end the connection without sending any HTTP response, and promptly: a hang
+        // (read timeout) fails this test just like a 2xx would.
+        long start = System.nanoTime();
         try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)) {
             socket.setSoTimeout(10_000);
             socket.getOutputStream().write(("GET /api/trips HTTP/1.1\r\nHost: 127.0.0.1:" + port
                     + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
             socket.getOutputStream().flush();
-            String text = new String(readUntilClosed(socket.getInputStream()), StandardCharsets.ISO_8859_1);
-            assertThat(text).as("bytes received by a plain HTTP client").doesNotStartWith("HTTP/1.1 2");
-            assertThat(text).doesNotContain("\"stub\"");
+            byte[] received = readUntilClosed(socket.getInputStream());
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).as("time until the server closed")
+                    .isLessThan(Duration.ofSeconds(5));
+            assertThat(new String(received, StandardCharsets.ISO_8859_1)).as("bytes received").isEmpty();
         }
+
         HttpClient plain = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(5)).build();
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/trips"))
                 .timeout(Duration.ofSeconds(10)).GET().build();
+        long clientStart = System.nanoTime();
         assertThatThrownBy(() -> plain.send(request, HttpResponse.BodyHandlers.ofString()))
-                .isInstanceOf(IOException.class);
+                .isInstanceOf(IOException.class).isNotInstanceOf(HttpTimeoutException.class);
+        assertThat(Duration.ofNanos(System.nanoTime() - clientStart)).as("time until the client failed")
+                .isLessThan(Duration.ofSeconds(5));
         assertThat(stub.requests()).isEmpty();
     }
 
     /**
      * A JDK client cannot offer TLSv1.1 without relaxing {@code jdk.tls.disabledAlgorithms} for the whole
-     * JVM, so this proves the requirement in two ways: the configured protocols are exactly TLSv1.3 and
-     * TLSv1.2; and a hand-built TLSv1.1 ClientHello is answered with an alert, while the same bytes with
-     * the TLSv1.2 version are answered with a ServerHello (so the refusal is about the protocol version).
+     * JVM, so this proves the requirement in two ways. The assertions on the protocols enabled on the
+     * running server's SSL engine and on the bound property are the ones that guard the configuration (a
+     * modern JDK refuses TLSv1.1 anyway, so the ClientHello below alone would not notice a config that
+     * dropped the restriction). The hand-built TLSv1.1 ClientHello is answered with an alert while the
+     * same bytes with the TLSv1.2 version get a ServerHello, so the refusal is about the version; it relies
+     * on cipher suites 0xC02F and 0xC013 (ECDHE-RSA) staying available in the JDK.
      * {@link #tls12AndTls13ClientsBothConnect()} covers the versions that must work.
      */
     @Test
     void tls11IsRefused() throws Exception {
         assertThat(serverProperties.getSsl().getEnabledProtocols()).containsExactly("TLSv1.3", "TLSv1.2");
+        SslProvider sslProvider = nettyServer.get().configuration().sslProvider();
+        assertThat(sslProvider).as("SSL provider of the running Netty server").isNotNull();
+        SSLEngine engine = sslProvider.getSslContext().newEngine(ByteBufAllocator.DEFAULT);
+        assertThat(engine.getEnabledProtocols()).containsExactlyInAnyOrder("TLSv1.3", "TLSv1.2");
 
         assertThat(firstRecordType(clientHello(0x0303))).as("TLSv1.2 ClientHello gets a ServerHello")
                 .isEqualTo(new int[] {0x16, 0x02});
@@ -221,7 +253,7 @@ class TlsProfileIntegrationTest {
             parameters.setProtocols(new String[] {protocol});
             client.sslParameters(parameters);
         }
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("https://localhost:" + port + path))
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("https://127.0.0.1:" + port + path))
                 .timeout(Duration.ofSeconds(15)).GET();
         for (int i = 0; i < extraHeaders.length; i += 2) {
             request.header(extraHeaders[i], extraHeaders[i + 1]);
@@ -229,22 +261,17 @@ class TlsProfileIntegrationTest {
         return client.build().send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
-    /** An SSL context of this test only, trusting just the certificate of the generated keystore. */
     private static SSLContext sslContext() throws Exception {
-        KeyStore trusted = KeyStore.getInstance("PKCS12");
-        try (InputStream in = Files.newInputStream(keystore)) {
-            trusted.load(in, keystorePassword.toCharArray());
-        }
-        TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-        trust.init(trusted);
-        SSLContext context = SSLContext.getInstance("TLS");
-        context.init(null, trust.getTrustManagers(), new SecureRandom());
-        return context;
+        return keystore.sslContext();
     }
 
+    /** Everything read until the server closes; a reset counts as closed, a read timeout is rethrown. */
     private static byte[] readUntilClosed(InputStream in) throws IOException {
         try {
             return in.readAllBytes();
+        }
+        catch (SocketTimeoutException ex) {
+            throw ex;
         }
         catch (IOException ex) {
             return new byte[0]; // reset by peer: nothing was served

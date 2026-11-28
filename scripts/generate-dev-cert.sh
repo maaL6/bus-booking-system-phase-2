@@ -3,7 +3,12 @@
 # (profile "tls"). The result is .certs/gateway.p12 in the repository root; .certs/ is git-ignored.
 #
 #   export GATEWAY_TLS_KEYSTORE_PASSWORD='choose-a-password'   # required, at least 6 characters
-#   scripts/generate-dev-cert.sh [--force]
+#   scripts/generate-dev-cert.sh [--force] [--container-readable]
+#
+#   --force               replace an existing keystore (refused otherwise)
+#   --container-readable  make the keystore world-readable (mode 0644) instead of 0600. Development
+#                         only: needed when the file is bind-mounted into the gateway container, which
+#                         runs as UID 10001 and is not the owner of the file on the host.
 #
 # RSA 2048, valid for 30 days, CN=localhost, SAN dns:localhost and ip:127.0.0.1. Never use it outside
 # development. The password is read from the environment by keytool and is never printed or passed on
@@ -11,13 +16,15 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: GATEWAY_TLS_KEYSTORE_PASSWORD=... $0 [--force]" >&2
+  echo "Usage: GATEWAY_TLS_KEYSTORE_PASSWORD=... $0 [--force] [--container-readable]" >&2
 }
 
 force=false
+mode=600
 for arg in "$@"; do
   case "$arg" in
     --force) force=true ;;
+    --container-readable) mode=644 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $arg" >&2; usage; exit 2 ;;
   esac
@@ -69,7 +76,7 @@ trap 'rm -f "$tmp_keystore"' EXIT
   -storepass:env GATEWAY_TLS_KEYSTORE_PASSWORD
 
 mv -f "$tmp_keystore" "$keystore"
-chmod 600 "$keystore"
+chmod "$mode" "$keystore"
 
 echo "Wrote ${keystore} (valid for 30 days)."
 echo "Run the gateway with:"

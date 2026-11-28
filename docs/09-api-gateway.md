@@ -73,7 +73,7 @@ Hai filter forwarded có sẵn của Spring Cloud Gateway bị tắt (`forwarded
 - Thêm `X-Request-Id` (cùng giá trị đã gửi backend).
 - Đặt đúng một giá trị cho `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, kể cả khi backend đã gửi các header này.
 - Xóa `Server`.
-- `Strict-Transport-Security: max-age=31536000; includeSubDomains`: **đặt** (không nối thêm) đúng một giá trị khi kết nối của client là TLS, kể cả khi backend đã gửi giá trị khác (khi gateway báo `https`, Spring Security của backend cũng bắt đầu gửi HSTS). Qua HTTP thường gateway **không** thêm HSTS và còn xóa HSTS do backend gửi (HSTS qua HTTP vô nghĩa, và không phải backend quyết định). Xem mục 9.8.
+- `Strict-Transport-Security: max-age=<giây>; includeSubDomains` (mặc định `max-age=31536000`, chỉnh bằng `GATEWAY_HSTS_MAX_AGE_SECONDS`): **đặt** (không nối thêm) đúng một giá trị khi kết nối của client là TLS, kể cả khi backend đã gửi giá trị khác (khi gateway báo `https`, Spring Security của backend cũng bắt đầu gửi HSTS). Đặt `0` thì gateway không gửi HSTS nhưng vẫn xóa HSTS do backend gửi. Qua HTTP thường gateway **không** thêm HSTS và còn xóa HSTS do backend gửi (HSTS qua HTTP vô nghĩa, và không phải backend quyết định). Xem mục 9.8.
 - **Không** đụng `Cache-Control` của backend. Gateway chỉ đặt `Cache-Control: no-store` trên lỗi do chính nó sinh ra.
 - Nén gzip phản hồi `application/json` từ 1 KB trở lên khi client gửi `Accept-Encoding: gzip`.
 
@@ -137,6 +137,7 @@ WARN  ... AccessLogFilter : requestId=1b7e... method=GET path=/api/unknown route
 | `GATEWAY_TLS_PORT` | `server.port` | `8443` | Chỉ khi bật profile `tls` (mục 9.8): cổng biên HTTPS, thay cho `GATEWAY_PORT` |
 | `GATEWAY_TLS_KEYSTORE` | `server.ssl.key-store` | không có | Chỉ khi bật profile `tls`, bắt buộc: đường dẫn file keystore PKCS12 |
 | `GATEWAY_TLS_KEYSTORE_PASSWORD` | `server.ssl.key-store-password` | không có | Chỉ khi bật profile `tls`, bắt buộc: mật khẩu keystore |
+| `GATEWAY_HSTS_MAX_AGE_SECONDS` | `gateway.tls.hsts-max-age-seconds` | `31536000` (1 năm) | `max-age` của HSTS, chỉ có tác dụng với kết nối TLS (mục 9.8). `0` = không gửi HSTS. Số âm hoặc không phải số thì gateway không khởi động |
 
 Trên cổng biên, `/actuator/**` trả `404` như mọi đường dẫn không có route.
 
@@ -182,36 +183,50 @@ Mặc định gateway nghe HTTP ở cổng `8080` và không gửi HSTS. Bật p
 | `server.ssl.enabled-protocols` | `TLSv1.3`, `TLSv1.2` (TLS 1.1 trở xuống bị từ chối) |
 | `management.server.ssl.enabled` | `false`: cổng quản trị (health) **vẫn là HTTP thường**; nếu không đặt, Spring Boot cho cổng quản trị kế thừa `server.ssl` và healthcheck qua HTTP sẽ hỏng |
 
-Không có keystore, chứng chỉ, khóa hay mật khẩu nào nằm trong repository; thiếu `GATEWAY_TLS_KEYSTORE` hoặc `GATEWAY_TLS_KEYSTORE_PASSWORD` thì gateway không khởi động được (không có profile `tls` thì hai biến này không được đọc).
+Không có keystore, chứng chỉ, khóa hay mật khẩu nào nằm trong repository. Không có profile `tls` thì các biến này không được đọc. Khi bật profile mà cấu hình sai, gateway không khởi động và log có các dòng sau để nhận ra nguyên nhân:
+
+| Tình huống | Dòng cuối chuỗi `Caused by` |
+|---|---|
+| Thiếu `GATEWAY_TLS_KEYSTORE` | `java.io.FileNotFoundException: ${GATEWAY_TLS_KEYSTORE}` (kèm `Unable to create key store: Could not load store from '${GATEWAY_TLS_KEYSTORE}'`; chuỗi `${...}` chưa được thay chính là dấu hiệu thiếu biến) |
+| Sai mật khẩu keystore | `java.io.IOException: keystore password was incorrect` (kèm `Could not load store from '<đường dẫn>'`); mật khẩu không bao giờ xuất hiện trong log |
+| `GATEWAY_HSTS_MAX_AGE_SECONDS` âm | `gateway.tls.hsts-max-age-seconds must be 0 or a positive number of seconds (0 turns HSTS off), but was -5` |
+| `GATEWAY_HSTS_MAX_AGE_SECONDS` không phải số | `Failed to bind properties under 'gateway.tls.hsts-max-age-seconds' to long ... NumberFormatException: For input string: "abc"` |
 
 **Với request tới qua HTTPS:**
 
 - Backend nhận `X-Forwarded-Proto: https`; qua HTTP thường là `http`. Giá trị lấy từ chính kết nối (Reactor Netty có SSL handler trên kênh, tức `ServerHttpRequest.getSslInfo() != null`), không bao giờ từ header của client: client gửi `X-Forwarded-Proto: http` qua HTTPS vẫn thấy backend nhận `https`.
-- Phản hồi có đúng một `Strict-Transport-Security: max-age=31536000; includeSubDomains`, kể cả `404` và các lỗi mức thấp do `LowLevelErrorResponder` thay thế. Header này được đặt đè, không nối: backend nhận `https` nên Spring Security của nó cũng gửi HSTS, và client chỉ được thấy giá trị của gateway.
+- Phản hồi có đúng một `Strict-Transport-Security: max-age=<giây>; includeSubDomains` (mặc định `max-age=31536000`; xem `GATEWAY_HSTS_MAX_AGE_SECONDS` bên dưới), kể cả `404` và các lỗi mức thấp do `LowLevelErrorResponder` thay thế. Header này được đặt đè, không nối: backend nhận `https` nên Spring Security của nó cũng gửi HSTS, và client chỉ được thấy giá trị của gateway.
+
+**HSTS và những gì nó kéo theo.** HSTS gắn với **tên máy**, không gắn với cổng, và gateway luôn gửi kèm `includeSubDomains`; `preload` được cố ý **không** gửi. Hệ quả:
+
+- Trên môi trường thật: sau khi trình duyệt thấy header này một lần, nó ép HTTPS cho cả tên miền và **mọi tên miền con** trong suốt `max-age` (mặc định 1 năm), và rất khó gỡ (phải chờ hết hạn hoặc từng người dùng tự xóa mục HSTS). Khi triển khai lần đầu hãy bắt đầu bằng giá trị nhỏ (ví dụ `GATEWAY_HSTS_MAX_AGE_SECONDS=300`), kiểm tra mọi tên miền con đều phục vụ được HTTPS rồi mới tăng dần.
+- Trên máy dev (`localhost`, chứng chỉ tự ký): sau khi trình duyệt vào `https://localhost:8443` một lần, nó sẽ ép HTTPS cho `http://localhost:8080`, các cổng dev của backend và mọi `*.localhost` trong một năm. Vì vậy khi chạy local hãy đặt `GATEWAY_HSTS_MAX_AGE_SECONDS=0`: gateway không gửi HSTS (không gửi `max-age=0`) và vẫn xóa HSTS do backend gửi. Overlay Compose TLS sẽ đặt giá trị này ở bước sau.
+- Đằng sau một load balancer kết thúc TLS thì gateway chỉ thấy HTTP thường (và `X-Forwarded-Proto` do client gửi luôn bị bỏ), nên gateway **không** gửi HSTS; khi đó phải đặt HSTS ở load balancer.
 
 **Sinh chứng chỉ tự ký cho máy dev:**
 
 ```bash
-export GATEWAY_TLS_KEYSTORE_PASSWORD='mat-khau-tu-chon'   # bắt buộc, ít nhất 6 ký tự; script không in ra
-scripts/generate-dev-cert.sh            # ghi .certs/gateway.p12; thêm --force để ghi đè
+read -rs GATEWAY_TLS_KEYSTORE_PASSWORD; export GATEWAY_TLS_KEYSTORE_PASSWORD   # nhập mật khẩu, ít nhất 6 ký tự; không lưu vào lịch sử shell
+scripts/generate-dev-cert.sh            # ghi .certs/gateway.p12 (quyền 0600); --force để ghi đè
+scripts/generate-dev-cert.sh --force --container-readable   # quyền 0644, chỉ cho dev: khi mount file vào container
 ```
+
+Script không in mật khẩu. `--container-readable` cần khi `.certs/gateway.p12` được bind-mount vào container gateway: container chạy bằng UID `10001`, không phải chủ file trên máy host, nên với quyền `0600` nó không đọc được keystore. Không có cờ này quyền file luôn là `0600`.
 
 Script chạy được từ thư mục nào cũng được, ghi vào `.certs/` ở thư mục gốc repository (đã nằm trong `.gitignore`): RSA 2048, hạn 30 ngày, `CN=localhost`, SAN `dns:localhost,ip:127.0.0.1`. Mật khẩu được `keytool` đọc từ biến môi trường (`-storepass:env`), không nằm trên dòng lệnh. Script từ chối ghi đè keystore đã có nếu không có `--force`. Chỉ dùng cho phát triển.
 
-Chạy gateway qua HTTPS:
+Chạy gateway qua HTTPS (lệnh dưới dùng `GATEWAY_TLS_KEYSTORE_PASSWORD` đã `export` ở trên, nên phải chạy trong cùng shell đó):
 
 ```bash
-SPRING_PROFILES_ACTIVE=tls GATEWAY_TLS_KEYSTORE="$PWD/.certs/gateway.p12" \
+SPRING_PROFILES_ACTIVE=tls GATEWAY_TLS_KEYSTORE="$PWD/.certs/gateway.p12" GATEWAY_HSTS_MAX_AGE_SECONDS=0 \
   BACKEND_URI=http://localhost:8085 java -jar gateway/target/busbooking-gateway-0.0.1-SNAPSHOT.jar
-curl -ik https://localhost:8443/api/trips        # -k vì chứng chỉ tự ký; có Strict-Transport-Security
+curl -ik https://localhost:8443/api/trips        # -k vì chứng chỉ tự ký; bỏ GATEWAY_HSTS_MAX_AGE_SECONDS=0 thì phản hồi có Strict-Transport-Security
 curl -i http://localhost:8081/actuator/health    # cổng quản trị vẫn là HTTP
 ```
 
 **Client gửi HTTP thường vào cổng TLS** thì không bao giờ nhận được `2xx`: gateway đọc các byte đầu như một TLS record, thấy không phải TLS và đóng kết nối mà không gửi byte nào, request không tới backend. Client thấy kết nối bị đóng trống: `curl http://localhost:8443/api/trips` thoát với mã 52 (`Empty reply from server`), client Java báo `IOException` (`HTTP/1.1 header parser received no bytes`). Gateway không chuyển hướng `http` sang `https` và cũng không mở cổng HTTP thứ hai.
 
-**Kiểm TLS 1.1 bị từ chối.** JDK hiện đại đã đưa TLSv1.1 vào `jdk.tls.disabledAlgorithms`, nên client Java không thể chào TLSv1.1 nếu không nới thuộc tính bảo mật cho cả JVM. Test `tls11IsRefused` vì vậy không đổi cấu hình JVM mà kiểm: giao thức bật trên server đúng là `TLSv1.3`, `TLSv1.2`; một `ClientHello` TLSv1.1 dựng tay bị trả lời bằng TLS alert, còn đúng các byte đó với phiên bản TLSv1.2 được trả lời bằng `ServerHello`; và test `tls12AndTls13ClientsBothConnect` xác nhận client chỉ TLSv1.2 và client chỉ TLSv1.3 đều kết nối được.
-
-**Mật khẩu keystore sai** làm gateway thoát khi khởi động với `keystore password was incorrect` (kèm stack trace của Spring Boot); mật khẩu không xuất hiện trong log.
+**Kiểm TLS 1.1 bị từ chối.** JDK hiện đại đã đưa TLSv1.1 vào `jdk.tls.disabledAlgorithms`, nên client Java không thể chào TLSv1.1 nếu không nới thuộc tính bảo mật cho cả JVM. Test `tls11IsRefused` vì vậy không đổi cấu hình JVM mà kiểm: giao thức bật trên server (thuộc tính đã bind và `SSLEngine` của server Netty đang chạy) đúng là `TLSv1.3`, `TLSv1.2` (đây mới là phần bảo vệ cấu hình); một `ClientHello` TLSv1.1 dựng tay bị trả lời bằng TLS alert, còn đúng các byte đó với phiên bản TLSv1.2 được trả lời bằng `ServerHello`; và test `tls12AndTls13ClientsBothConnect` xác nhận client chỉ TLSv1.2 và client chỉ TLSv1.3 đều kết nối được.
 
 Test `TlsProfileIntegrationTest` sinh keystore tạm bằng `keytool` của JDK đang chạy test, với mật khẩu ngẫu nhiên; client trong test chỉ tin đúng chứng chỉ đó và chỉ trong lớp test này.
 
