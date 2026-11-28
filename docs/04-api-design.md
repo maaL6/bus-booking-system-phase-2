@@ -7,7 +7,7 @@
 |---|---|
 | Kiểu API | REST trên HTTP; JSON cho các request/response có body |
 | Prefix | `/api` |
-| URL phát triển tham khảo | `http://localhost:8085` (phụ thuộc cấu hình môi trường) |
+| URL phát triển tham khảo | `http://localhost:8085` (backend chạy trực tiếp); `http://localhost:8080` (Docker Compose, qua API gateway) — phụ thuộc cấu hình môi trường |
 | Xác thực | JWT ký RS256: `Authorization: Bearer <token>` |
 | Vai trò | `USER`, `ADMIN`, `SUPER_ADMIN` |
 | Công cụ mô tả API | Springdoc OpenAPI / Swagger UI (khi được bật) |
@@ -316,7 +316,7 @@ Biển số được chuẩn hóa, là duy nhất; sức chứa phải hợp l�
 | 429 | Vượt rate limit xác thực hoặc OTP |
 | 503 | Email delivery tạm không khả dụng; `SERVICE_BUSY` (`"Service is busy; retry shortly"`, header `Retry-After: 1`) khi xung đột khóa (chờ quá `lock_timeout` hoặc deadlock), câu lệnh chạy quá `statement_timeout` hoặc hết connection trong pool quá `connection-timeout`; transaction đã bị rollback nên thử lại an toàn, client có thể thử lại sau 1 giây (với POST Booking nên gửi lại cùng `Idempotency-Key`) |
 
-Kết quả lỗi phải được chuẩn hóa bởi exception/security boundary, không để lộ password hash, OTP, JWT hoặc thông tin nội bộ vào response. CORS chỉ cho phép origin theo cấu hình hiện tại; thông số triển khai kiểm tra tại `SecurityConfig`. Sau gateway, CORS được giao cho gateway: backend chạy với `CORS_ENABLED=false`, không đăng ký `CorsFilter`, request có `Origin` được xử lý như request thường và không nhận header CORS từ backend.
+Kết quả lỗi phải được chuẩn hóa bởi exception/security boundary, không để lộ password hash, OTP, JWT hoặc thông tin nội bộ vào response. CORS chỉ cho phép origin theo cấu hình hiện tại; thông số triển khai kiểm tra tại `SecurityConfig`. Sau gateway, CORS được giao cho gateway: backend chạy với `CORS_ENABLED=false`, không đăng ký `CorsFilter`, request có `Origin` được xử lý như request thường và không nhận header CORS từ backend. Trong Docker Compose, gateway áp cùng hợp đồng CORS cho `/api/**` (origin chính xác từ `CORS_ALLOWED_ORIGINS`, origin không được phép trả `403 FORBIDDEN` `Cross-origin request is not allowed`), cho phép thêm header `X-Request-Id` và lộ ra `Retry-After`, `X-Request-Id`; chi tiết tại [`09-api-gateway.md`](09-api-gateway.md) mục 9.4.
 
 ## 4.5. OpenAPI, Swagger
 

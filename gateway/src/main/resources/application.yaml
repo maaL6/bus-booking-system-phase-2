@@ -153,6 +153,9 @@ gateway:
   upstream-read-idle-timeout: 30s
   backend-uri: ${BACKEND_URI:http://localhost:8085}
   docs-enabled: ${GATEWAY_DOCS_ENABLED:false}
+  cors:
+    # Comma-separated exact origins for /api/** (no wildcard). Empty: every cross-origin request is a 403.
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:}
 
 management:
   server:
