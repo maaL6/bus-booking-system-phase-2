@@ -451,7 +451,7 @@ if [[ "$status_line" != *" 429"* ]]; then
     echo "      login 11: got '$status_line', expected 429"
     limit_ok=false
 elif [[ -n "$request_id" ]] && run_bounded 30 compose logs --no-color gateway 2>/dev/null \
-        | grep "requestId=$request_id " | grep -q 'status=429 .*reason=RATE_LIMITED'; then
+        | grep "requestId=$request_id " | grep 'status=429 .*reason=RATE_LIMITED' >/dev/null; then
     layer=gateway
 fi
 $limit_ok && pass "10 10 logins -> 401, the 11th -> 429 despite a new X-Forwarded-For (answered by the $layer, Retry-After: ${retry_after:-none})" \
@@ -504,7 +504,7 @@ for i in $(seq 1 60); do
     response="$(curl -s -i --max-time 10 "$GATEWAY_URL/api/trips" | tr -d '\r' || true)"
     if [[ "${response%%$'\n'*}" == *" 429"* ]]; then
         if [[ "$response" == *'"error":"RATE_LIMITED"'* ]] \
-                && printf '%s\n' "$response" | grep -qi '^retry-after: [0-9]'; then
+                && printf '%s\n' "$response" | grep -i '^retry-after: [0-9]' >/dev/null; then
             limited_ok=true
         else
             echo "      429 without the RATE_LIMITED body or Retry-After"
@@ -525,6 +525,8 @@ gateway_health() {
 # 15. Redis down: requests pass without limit (fail-open) and the gateway stays healthy; after Redis
 #     is back, the gateway uses it again (its "Rate limiter Redis recovered" log line), so nothing
 #     later depends on the outage.
+#     Log greps read their whole input (no grep -q): under pipefail, grep -q stopping at the first
+#     match would kill "compose logs" with SIGPIPE and make a found line look like a failure.
 failopen_ok=true
 if run_bounded 60 compose stop redis-edge >/dev/null 2>&1; then
     for i in 1 2 3 4 5; do
@@ -538,7 +540,7 @@ if run_bounded 60 compose stop redis-edge >/dev/null 2>&1; then
     done
     health="$(gateway_health)"
     [[ "$health" == '"status":"UP"' ]] || { echo "      gateway health with redis-edge stopped: ${health:-none}"; failopen_ok=false; }
-    run_bounded 30 compose logs --no-color gateway 2>/dev/null | grep -q 'fail-open' \
+    run_bounded 30 compose logs --no-color gateway 2>/dev/null | grep 'fail-open' >/dev/null \
         || { echo "      no fail-open warning in the gateway log"; failopen_ok=false; }
 else
     echo "      could not stop redis-edge"
@@ -549,7 +551,7 @@ if run_bounded 120 compose start redis-edge >/dev/null 2>&1 \
         && run_bounded 120 compose up -d --wait --wait-timeout 60 redis-edge >/dev/null 2>&1; then
     for i in $(seq 1 60); do
         curl -s -o /dev/null --max-time 3 "$GATEWAY_URL/api/trips" || true
-        if run_bounded 30 compose logs --no-color gateway 2>/dev/null | grep -q 'Rate limiter Redis recovered'; then
+        if run_bounded 30 compose logs --no-color gateway 2>/dev/null | grep 'Rate limiter Redis recovered' >/dev/null; then
             recovered=true
             break
         fi
