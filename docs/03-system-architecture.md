@@ -216,7 +216,7 @@ Cây source có `BootstrapSuperAdminService` và `RoleManagementService`; chi ti
 ### Authentication & Authorization
 
 - `SecurityConfig` tổ chức các thành phần Spring Security và quy tắc truy cập HTTP.
-- `JwtAuthenticationFilter`, `JwtService` và `CurrentUserLoader` tham gia xử lý request có Bearer token. `JwtService` ký token bằng RS256 với khóa bí mật RSA từ `JWT_PRIVATE_KEY` (PKCS#8, tối thiểu 2048 bit) và chỉ chấp nhận RS256 khi kiểm, bằng khóa công khai suy ra từ khóa bí mật; chỉ backend giữ khóa bí mật, thành phần khác muốn kiểm chữ ký chỉ cần khóa công khai.
+- `JwtAuthenticationFilter`, `JwtService` và `CurrentUserLoader` tham gia xử lý request có Bearer token. `JwtService` ký token bằng RS256 với khóa bí mật RSA từ `JWT_PRIVATE_KEY` (PKCS#8, tối thiểu 2048 bit) và chỉ chấp nhận RS256 khi kiểm, bằng khóa công khai suy ra từ khóa bí mật; chỉ backend giữ khóa bí mật, thành phần khác muốn kiểm chữ ký chỉ cần khóa công khai. API gateway là thành phần như vậy: nó nhận `JWT_PUBLIC_KEY` (nửa công khai của cùng cặp khóa) và kiểm token với cùng luật trước khi chuyển tiếp ([`09-api-gateway.md`](09-api-gateway.md) mục 9.5).
 - `BCryptPasswordHasher`, `HmacVerificationCodeProvider` tương ứng với mật khẩu và mã OTP.
 - `security/ratelimit` gồm `AuthRateLimitFilter`, `AuthRequestRateLimiter` và cấu hình liên quan đến giới hạn request xác thực.
 - Role nghiệp vụ được biểu diễn bằng `RoleName`; code hiện có các thành phần quản lý role/SUPER_ADMIN. Quyền truy cập cụ thể phải lấy từ `SecurityConfig` và service tương ứng.
@@ -282,6 +282,6 @@ flowchart LR
       APP -->|"SMTP, data (internal)"| MAIL["Mailpit"]
   ```
 
-  Gateway trả lời CORS và ghi `X-Forwarded-For` bằng địa chỉ TCP thật của client; backend chỉ tin header này khi kết nối tới từ địa chỉ cố định của gateway, nên rate limit vẫn tính theo từng client. File `compose.dev.yaml` (chỉ dùng khi chỉ định bằng `-f`) mở lại PostgreSQL `5435`, Mailpit UI `8026` và backend `8086` cho phát triển local, đồng thời bỏ sự cô lập này. Chi tiết: [`09-api-gateway.md`](09-api-gateway.md) mục 9.8 và [`06-running-guide.md`](06-running-guide.md) mục 6.4.
+  Gateway trả lời CORS, kiểm chữ ký access token RS256 trên các route bảo vệ bằng **khóa công khai** (`JWT_PUBLIC_KEY`) và trả `401` ngay ở biên cho token không thể xác thực (backend vẫn tự kiểm token và phân quyền), và ghi `X-Forwarded-For` bằng địa chỉ TCP thật của client; backend chỉ tin header này khi kết nối tới từ địa chỉ cố định của gateway, nên rate limit vẫn tính theo từng client. File `compose.dev.yaml` (chỉ dùng khi chỉ định bằng `-f`) mở lại PostgreSQL `5435`, Mailpit UI `8026` và backend `8086` cho phát triển local, đồng thời bỏ sự cô lập này. Chi tiết: [`09-api-gateway.md`](09-api-gateway.md) mục 9.9 và [`06-running-guide.md`](06-running-guide.md) mục 6.4.
 - **Kaggle CPU:** bài kiểm thử tải Pha 1 chạy Java, PostgreSQL và Locust trong notebook, **không phải sơ đồ triển khai Docker production**. Xem [`../load-tests/README.md`](../load-tests/README.md) để biết baseline.
 

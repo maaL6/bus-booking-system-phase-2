@@ -296,6 +296,45 @@ class EdgeCorsIntegrationTest {
                 });
     }
 
+    // Task 5: preflights never carry Authorization, so the CORS filter must answer them before RequireJwt.
+    @Test
+    void preflightToProtectedRoutesIsAnsweredWithoutAToken() {
+        for (String[] target : List.of(new String[] {"/api/bookings", "POST"}, new String[] {"/api/users/me", "GET"},
+                new String[] {"/api/users/me", "PUT"}, new String[] {"/api/admin/trips", "DELETE"})) {
+            HttpResponse<String> response = http.send(http.request(target[0])
+                    .header("Origin", ALLOWED)
+                    .header("Access-Control-Request-Method", target[1])
+                    .header("Access-Control-Request-Headers", "authorization,content-type")
+                    .method("OPTIONS", HttpRequest.BodyPublishers.noBody())
+                    .build());
+
+            assertThat(response.statusCode()).as("preflight %s %s", target[1], target[0]).isBetween(200, 299);
+            assertThat(response.headers().allValues("Access-Control-Allow-Origin")).containsExactly(ALLOWED);
+            assertThat(response.headers().allValues("WWW-Authenticate")).isEmpty();
+        }
+        assertThat(stub.requests()).isEmpty();
+    }
+
+    // Task 5: an edge 401 for an allowed origin stays readable by the browser.
+    @Test
+    void edge401FromAllowedOriginKeepsExactlyOneAllowOriginHeader() {
+        HttpResponse<String> missing = http.send(http.request("/api/users/me").header("Origin", ALLOWED).GET().build());
+        HttpResponse<String> invalid = http.send(http.request("/api/bookings")
+                .header("Origin", ALLOWED)
+                .header("Authorization", "Bearer not-a-valid-token")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{}")).build());
+
+        for (HttpResponse<String> response : List.of(missing, invalid)) {
+            String path = response.request().uri().getPath();
+            assertGatewayError(response.statusCode(), headers(response), response.body(),
+                    401, "UNAUTHORIZED", "Authentication is required", path);
+            assertThat(response.headers().allValues("WWW-Authenticate")).containsExactly("Bearer");
+            assertCorsHeadersOfAllowedOrigin(response);
+        }
+        assertThat(stub.requests()).isEmpty();
+    }
+
     private HttpRequest preflight(String origin) {
         return http.request("/api/bookings")
                 .header("Origin", origin)

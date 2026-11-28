@@ -12,6 +12,7 @@ import com.example.busbooking.gateway.support.RawHttp;
 import com.example.busbooking.gateway.support.StubBackend;
 import com.example.busbooking.gateway.support.StubBackend.RecordedRequest;
 import com.example.busbooking.gateway.support.StubBackend.StubResponse;
+import com.example.busbooking.gateway.support.TestJwt;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -202,16 +203,17 @@ class GatewayEdgeIntegrationTest {
 
     @Test
     void authorizationIdempotencyKeyAndOriginReachBackendUnchanged() {
+        String authorization = TestJwt.bearer();
         HttpResponse<String> response = http.send(http.request("/api/bookings")
                 .header("Content-Type", "application/json")
-                .header("Authorization", "Bearer aaa.bbb.ccc")
+                .header("Authorization", authorization)
                 .header("Idempotency-Key", "6f1c2e8a-key")
                 .header("Origin", "https://app.example.test")
                 .POST(HttpRequest.BodyPublishers.ofString("{}")).build());
 
         assertThat(response.statusCode()).isEqualTo(200);
         RecordedRequest received = stub.onlyRequest();
-        assertThat(received.headers("Authorization")).containsExactly("Bearer aaa.bbb.ccc");
+        assertThat(received.headers("Authorization")).containsExactly(authorization);
         assertThat(received.headers("Idempotency-Key")).containsExactly("6f1c2e8a-key");
         assertThat(received.headers("Origin")).containsExactly("https://app.example.test");
     }
@@ -298,18 +300,24 @@ class GatewayEdgeIntegrationTest {
         assertGatewayError(declared.status(), declared::headers, declared.bodyText(),
                 413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/trips");
 
+        // A chunked body is only counted while it is forwarded, which on a protected route happens after
+        // RequireJwt: with a valid token it is a 413 (without one it is a 401, see EdgeJwtIntegrationTest).
         RawHttp.Response chunkedDelete = RawHttp.exchange(port, """
                 DELETE /api/bookings/1 HTTP/1.1\r
                 Host: 127.0.0.1\r
-                Transfer-Encoding: chunked""", chunked("x".repeat(100).getBytes(StandardCharsets.US_ASCII), 50));
+                Authorization: %s\r
+                Transfer-Encoding: chunked""".formatted(TestJwt.bearer()),
+                chunked("x".repeat(100).getBytes(StandardCharsets.US_ASCII), 50));
         assertGatewayError(chunkedDelete.status(), chunkedDelete::headers, chunkedDelete.bodyText(),
                 413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/bookings/1");
 
+        // A declared Content-Length over the limit is a 413 before the token is looked at (none is sent).
         RawHttp.Response selfRead = RawHttp.headOnly(port, """
                 GET /api/users/me HTTP/1.1\r
                 Host: 127.0.0.1\r
                 Content-Length: 2""");
-        assertThat(selfRead.status()).isEqualTo(413);
+        assertGatewayError(selfRead.status(), selfRead::headers, selfRead.bodyText(),
+                413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/users/me");
 
         Awaitility.await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2))
                 .untilAsserted(() -> assertThat(stub.requests()).isEmpty());
@@ -321,9 +329,10 @@ class GatewayEdgeIntegrationTest {
                 GET /api/trips HTTP/1.1\r
                 Host: 127.0.0.1\r
                 Content-Length: 0""", new byte[0]).status()).isEqualTo(200);
-        assertThat(RawHttp.get(port, "/api/users/me").status()).isEqualTo(200);
-        assertThat(RawHttp.exchange(port, "DELETE /api/bookings/1 HTTP/1.1\r\nHost: 127.0.0.1", new byte[0])
-                .status()).isEqualTo(200);
+        assertThat(RawHttp.exchange(port, "GET /api/users/me HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: "
+                + TestJwt.bearer(), new byte[0]).status()).isEqualTo(200);
+        assertThat(RawHttp.exchange(port, "DELETE /api/bookings/1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: "
+                + TestJwt.bearer(), new byte[0]).status()).isEqualTo(200);
         assertThat(stub.requests()).hasSize(3);
     }
 
@@ -384,6 +393,7 @@ class GatewayEdgeIntegrationTest {
         byte[] atLimit = jsonOfSize(16384);
         HttpResponse<String> passes = http.send(http.request("/api/admin/locations")
                 .header("Content-Type", "application/json")
+                .header("Authorization", TestJwt.bearer())
                 .POST(HttpRequest.BodyPublishers.ofByteArray(atLimit)).build());
         assertThat(passes.statusCode()).isEqualTo(200);
         assertThat(stub.onlyRequest().body()).isEqualTo(atLimit);
@@ -424,6 +434,7 @@ class GatewayEdgeIntegrationTest {
     void jsonWithCharsetPasses() {
         HttpResponse<String> response = http.send(http.request("/api/bookings")
                 .header("Content-Type", "application/json;charset=UTF-8")
+                .header("Authorization", TestJwt.bearer())
                 .POST(HttpRequest.BodyPublishers.ofString("{}")).build());
 
         assertThat(response.statusCode()).isEqualTo(200);
@@ -432,12 +443,15 @@ class GatewayEdgeIntegrationTest {
 
     @Test
     void bodylessDeleteNeedsNoContentType() {
-        assertThat(http.send(http.request("/api/bookings/1").DELETE().build()).statusCode()).isEqualTo(200);
+        assertThat(http.send(http.request("/api/bookings/1").header("Authorization", TestJwt.bearer()).DELETE().build())
+                .statusCode()).isEqualTo(200);
         assertThat(stub.onlyRequest().method()).isEqualTo("DELETE");
 
         stub.reset();
-        assertThat(http.send(http.request("/api/admin/trips/1").DELETE().build()).statusCode()).isEqualTo(200);
-        assertThat(http.get("/api/admin/trips?page=0").statusCode()).isEqualTo(200);
+        assertThat(http.send(http.request("/api/admin/trips/1").header("Authorization", TestJwt.bearer()).DELETE().build())
+                .statusCode()).isEqualTo(200);
+        assertThat(http.send(http.request("/api/admin/trips?page=0").header("Authorization", TestJwt.bearer()).GET().build())
+                .statusCode()).isEqualTo(200);
         assertThat(stub.requests()).hasSize(2);
     }
 

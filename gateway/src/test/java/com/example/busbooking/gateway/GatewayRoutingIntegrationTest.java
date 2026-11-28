@@ -10,6 +10,7 @@ import com.example.busbooking.gateway.support.GatewayHttp;
 import com.example.busbooking.gateway.support.RawHttp;
 import com.example.busbooking.gateway.support.StubBackend;
 import com.example.busbooking.gateway.support.StubBackend.RecordedRequest;
+import com.example.busbooking.gateway.support.TestJwt;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
@@ -81,12 +82,35 @@ class GatewayRoutingIntegrationTest {
         assertAll(checks);
     }
 
+    /**
+     * An operation the OpenAPI document marks as secured is refused at the edge without a token and
+     * reaches the backend with a valid one; any other operation reaches it without a token.
+     */
     private void assertRouted(String method, String path, JsonNode operation) {
         stub.reset();
+        boolean secured = operation.has("security");
+        if (secured) {
+            HttpResponse<String> anonymous = http.send(request(method, path, operation, null));
+            assertThat(anonymous.statusCode()).as("%s %s without a token", method, path).isEqualTo(401);
+            assertThat(stub.requests()).as("%s %s without a token reaches backend", method, path).isEmpty();
+        }
+
+        HttpResponse<String> response = http.send(request(method, path, operation, secured ? TestJwt.bearer() : null));
+
+        assertThat(response.statusCode()).as("%s %s status", method, path).isEqualTo(200);
+        RecordedRequest received = stub.onlyRequest();
+        assertThat(received.method()).as("%s %s method at backend", method, path).isEqualTo(method);
+        assertThat(received.rawPath()).as("%s %s path at backend", method, path).isEqualTo(path);
+    }
+
+    private HttpRequest request(String method, String path, JsonNode operation, String authorization) {
         HttpRequest.Builder request = http.request(path);
         boolean hasBody = operation.has("requestBody");
         if (hasBody) {
             request.header("Content-Type", "application/json");
+        }
+        if (authorization != null) {
+            request.header("Authorization", authorization);
         }
         for (JsonNode parameter : operation.path("parameters")) {
             if (parameter.get("in").asString().equals("header")) {
@@ -94,13 +118,7 @@ class GatewayRoutingIntegrationTest {
             }
         }
         request.method(method, hasBody ? HttpRequest.BodyPublishers.ofString("{}") : HttpRequest.BodyPublishers.noBody());
-
-        HttpResponse<String> response = http.send(request.build());
-
-        assertThat(response.statusCode()).as("%s %s status", method, path).isEqualTo(200);
-        RecordedRequest received = stub.onlyRequest();
-        assertThat(received.method()).as("%s %s method at backend", method, path).isEqualTo(method);
-        assertThat(received.rawPath()).as("%s %s path at backend", method, path).isEqualTo(path);
+        return request.build();
     }
 
     @Test
@@ -109,6 +127,7 @@ class GatewayRoutingIntegrationTest {
         HttpResponse<String> response = http.send(http.request("/api/bookings?source=app&note=a%20b%2Fc")
                 .header("Content-Type", "application/json")
                 .header("Idempotency-Key", "key-1")
+                .header("Authorization", TestJwt.bearer())
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build());
 
