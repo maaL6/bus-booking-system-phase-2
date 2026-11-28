@@ -52,7 +52,12 @@ public final class RawHttp {
     }
 
     public static Response get(int port, String rawTarget) {
-        return exchange(port, "GET " + rawTarget + " HTTP/1.1\r\nHost: 127.0.0.1:" + port, new byte[0]);
+        return bodyless(port, "GET", rawTarget);
+    }
+
+    /** A bodyless request with any method name. */
+    public static Response bodyless(int port, String method, String rawTarget) {
+        return exchange(port, method + " " + rawTarget + " HTTP/1.1\r\nHost: 127.0.0.1:" + port, new byte[0]);
     }
 
     private static Response parse(byte[] raw) throws IOException {

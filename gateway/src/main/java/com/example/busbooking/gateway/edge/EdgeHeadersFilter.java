@@ -3,6 +3,7 @@ package com.example.busbooking.gateway.edge;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.core.Ordered;
 import org.springframework.http.HttpHeaders;
@@ -17,7 +18,11 @@ import reactor.core.publisher.Mono;
 /**
  * Request and response header hygiene for every exchange, including those the gateway rejects.
  *
- * <p>Incoming: drops forwarding headers and any request id sent by the client, then sets a new
+ * <p>Incoming: drops forwarding and client-address headers ({@code Forwarded}, {@code X-Forwarded},
+ * {@code X-Forwarded-*}, {@code X-Original-*}, {@code X-Real-IP}, {@code X-Client-IP},
+ * {@code True-Client-IP}, {@code X-Cluster-Client-IP}, {@code Via}), method-override headers (they must
+ * not change what the backend does compared with what the gateway routed), and any request id sent by
+ * the client, then sets a new
  * {@code X-Request-Id}. {@code X-Forwarded-For}/{@code -Proto} are written later, just before the
  * upstream call, by {@link ForwardedHeadersWriter}.
  *
@@ -39,7 +44,10 @@ public class EdgeHeadersFilter implements WebFilter, Ordered {
             "X-Frame-Options", "DENY",
             "Referrer-Policy", "no-referrer");
 
-    private static final List<String> CLIENT_HEADERS_TO_DROP = List.of("forwarded", "x-real-ip", "x-request-id");
+    /** Client-supplied headers that claim an address, a route or a method; never forwarded. */
+    private static final Set<String> CLIENT_HEADERS_TO_DROP = Set.of("forwarded", "x-forwarded", "x-real-ip",
+            "x-request-id", "x-client-ip", "true-client-ip", "x-cluster-client-ip", "via",
+            "x-http-method-override", "x-http-method", "x-method-override");
 
     @Override
     public int getOrder() {
@@ -63,7 +71,8 @@ public class EdgeHeadersFilter implements WebFilter, Ordered {
         ServerHttpRequest request = exchange.getRequest().mutate().headers(headers -> {
             for (String name : List.copyOf(headers.headerNames())) {
                 String lower = name.toLowerCase(Locale.ROOT);
-                if (lower.startsWith("x-forwarded-") || CLIENT_HEADERS_TO_DROP.contains(lower)) {
+                if (lower.startsWith("x-forwarded-") || lower.startsWith("x-original-")
+                        || CLIENT_HEADERS_TO_DROP.contains(lower)) {
                     headers.remove(name);
                 }
             }

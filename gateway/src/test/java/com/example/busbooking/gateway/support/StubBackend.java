@@ -46,28 +46,51 @@ public final class StubBackend {
         }
     }
 
-    /**
-     * A scripted response; {@code delay} is waited before anything is sent. A negative status closes
-     * the connection without any response.
-     */
-    public record StubResponse(int status, Map<String, List<String>> headers, byte[] body, Duration delay) {
+    /** How the stub delivers a scripted response. */
+    public enum Delivery {
+        /** Headers and the whole body. */
+        COMPLETE,
+        /** Closes the connection before sending anything. */
+        DROP_BEFORE_HEADERS,
+        /** Sends the headers (with the full Content-Length), then closes before the first body byte. */
+        DROP_AFTER_HEADERS,
+        /** Sends the headers and half of the body, then stops sending for {@code stall}, then the rest. */
+        STALL_BODY
+    }
+
+    /** A scripted response; {@code delay} is waited before anything is sent. */
+    public record StubResponse(int status, Map<String, List<String>> headers, byte[] body, Duration delay,
+                               Delivery delivery, Duration stall) {
+        public StubResponse(int status, Map<String, List<String>> headers, byte[] body, Duration delay) {
+            this(status, headers, body, delay, Delivery.COMPLETE, Duration.ZERO);
+        }
+
         public static StubResponse json(int status, String body) {
             return new StubResponse(status, Map.of("Content-Type", List.of("application/json")),
                     body.getBytes(StandardCharsets.UTF_8), Duration.ZERO);
         }
 
         public static StubResponse dropConnection() {
-            return new StubResponse(-1, Map.of(), new byte[0], Duration.ZERO);
+            return new StubResponse(200, Map.of(), new byte[0], Duration.ZERO, Delivery.DROP_BEFORE_HEADERS,
+                    Duration.ZERO);
         }
 
         public StubResponse withHeader(String name, String value) {
             Map<String, List<String>> copy = new LinkedHashMap<>(headers);
             copy.put(name, List.of(value));
-            return new StubResponse(status, copy, body, delay);
+            return new StubResponse(status, copy, body, delay, delivery, stall);
         }
 
         public StubResponse withDelay(Duration newDelay) {
-            return new StubResponse(status, headers, body, newDelay);
+            return new StubResponse(status, headers, body, newDelay, delivery, stall);
+        }
+
+        public StubResponse droppedAfterHeaders() {
+            return new StubResponse(status, headers, body, delay, Delivery.DROP_AFTER_HEADERS, Duration.ZERO);
+        }
+
+        public StubResponse withBodyStall(Duration newStall) {
+            return new StubResponse(status, headers, body, delay, Delivery.STALL_BODY, newStall);
         }
     }
 
@@ -164,16 +187,30 @@ public final class StubBackend {
             if (!response.delay().isZero()) {
                 Thread.sleep(response.delay());
             }
-            if (response.status() < 0) {
+            if (response.delivery() == Delivery.DROP_BEFORE_HEADERS) {
                 return; // closing the exchange before any response closes the connection
             }
             response.headers().forEach((name, values) -> exchange.getResponseHeaders().put(name, values));
             boolean empty = response.body().length == 0;
             exchange.sendResponseHeaders(response.status(), empty ? -1 : response.body().length);
+            if (response.delivery() == Delivery.DROP_AFTER_HEADERS) {
+                exchange.getResponseBody().flush();
+                // Closing with the declared body unwritten makes the JDK server close the connection.
+                return;
+            }
             if (!empty) {
-                try (OutputStream out = exchange.getResponseBody()) {
+                OutputStream out = exchange.getResponseBody();
+                if (response.delivery() == Delivery.STALL_BODY) {
+                    int half = response.body().length / 2;
+                    out.write(response.body(), 0, half);
+                    out.flush();
+                    Thread.sleep(response.stall());
+                    out.write(response.body(), half, response.body().length - half);
+                }
+                else {
                     out.write(response.body());
                 }
+                out.close();
             }
         }
         catch (InterruptedException ex) {
