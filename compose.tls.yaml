@@ -1,0 +1,43 @@
+# OPT-IN: serves the gateway over HTTPS. Never loaded automatically; use it explicitly:
+#
+#   scripts/generate-dev-cert.sh --container-readable      # once; needs GATEWAY_TLS_KEYSTORE_PASSWORD
+#   docker compose -f compose.yaml -f compose.tls.yaml up -d --build
+#   curl -k https://localhost:8443/api/trips
+#
+# Pass the same -f files to every later command of the session (ps, logs, down). Can be combined with
+# compose.dev.yaml as a third -f file.
+#
+# In this mode the gateway runs with the Spring profile "tls" and publishes 8443 INSTEAD of 8080
+# (plain HTTP on 8080 is not published). The management port 8081 used by the image HEALTHCHECK stays
+# plain HTTP and is not published, so the healthcheck is unaffected.
+#
+# Needed in .env (or the environment):
+#   GATEWAY_TLS_KEYSTORE_PASSWORD  password of the keystore (compose refuses to start without it)
+# Optional:
+#   GATEWAY_TLS_KEYSTORE_FILE      host path of the PKCS12 keystore (default ./.certs/gateway.p12)
+#   GATEWAY_HSTS_MAX_AGE_SECONDS   HSTS max-age (default 0 here: no HSTS header)
+services:
+  gateway:
+    # "!override" replaces the ports list of compose.yaml; without it Compose would append 8443 to 8080.
+    ports: !override
+      - "8443:8443"
+
+    environment:
+      SPRING_PROFILES_ACTIVE: tls
+      GATEWAY_TLS_KEYSTORE: /etc/gateway/tls/gateway.p12
+      GATEWAY_TLS_KEYSTORE_PASSWORD: ${GATEWAY_TLS_KEYSTORE_PASSWORD:?GATEWAY_TLS_KEYSTORE_PASSWORD_required}
+      # Defaults to 0 (no Strict-Transport-Security header) because this overlay is for a self-signed
+      # certificate on localhost: HSTS is per host, not per port, so a browser that saw it once would
+      # force HTTPS for every other localhost port (and *.localhost) for the whole max-age. Set a
+      # positive value only for a real domain with a real certificate; see docs/09-api-gateway.md.
+      GATEWAY_HSTS_MAX_AGE_SECONDS: ${GATEWAY_HSTS_MAX_AGE_SECONDS:-0}
+
+    # The gateway runs as UID 10001 with a read-only root filesystem, so the mounted file must be
+    # readable by that UID: generate it with scripts/generate-dev-cert.sh --container-readable.
+    volumes:
+      - type: bind
+        source: ${GATEWAY_TLS_KEYSTORE_FILE:-./.certs/gateway.p12}
+        target: /etc/gateway/tls/gateway.p12
+        read_only: true
+        bind:
+          create_host_path: false

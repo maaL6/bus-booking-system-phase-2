@@ -1,6 +1,8 @@
 package com.example.busbooking.exception;
 
 import com.example.busbooking.domain.exception.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.*;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.*;
@@ -10,6 +12,8 @@ import java.util.*;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
     private final ApiErrorWriter errors;
     public GlobalExceptionHandler(ApiErrorWriter errors) { this.errors = errors; }
 
@@ -75,6 +79,12 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return reply(request, 409, "OPERATOR_INACTIVE", "Operator must be active for this vehicle state", Map.of(), new HttpHeaders());
     }
 
+    @ExceptionHandler(InvalidPageRequestException.class)
+    public ResponseEntity<Object> invalidPageRequest(InvalidPageRequestException error, WebRequest request) {
+        return reply(request, 400, "VALIDATION_ERROR", "Request validation failed",
+                Map.of(error.getField(), error.getMessage()), new HttpHeaders());
+    }
+
     @ExceptionHandler(InvalidOperatorInputException.class)
     public ResponseEntity<Object> invalidOperatorInput(InvalidOperatorInputException error, WebRequest request) {
         return reply(request, 400, "VALIDATION_ERROR", "Request validation failed",
@@ -131,13 +141,32 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return reply(request, 409, "TRIP_CONFLICT", error.getMessage(), Map.of(), new HttpHeaders());
     }
 
+    @ExceptionHandler(InvalidIdempotencyKeyException.class)
+    public ResponseEntity<Object> invalidIdempotencyKey(InvalidIdempotencyKeyException error, WebRequest request) {
+        return reply(request, 400, "VALIDATION_ERROR", "Request validation failed",
+                Map.of(InvalidIdempotencyKeyException.FIELD, error.getMessage()), new HttpHeaders());
+    }
+
+    @ExceptionHandler(IdempotencyKeyConflictException.class)
+    public ResponseEntity<Object> idempotencyKeyReused(IdempotencyKeyConflictException error, WebRequest request) {
+        return reply(request, 422, "IDEMPOTENCY_KEY_REUSED", error.getMessage(), Map.of(), new HttpHeaders());
+    }
+
     @ExceptionHandler(InsufficientSeatsException.class)
     public ResponseEntity<Object> insufficientSeats(InsufficientSeatsException error, WebRequest request) {
         return reply(request, 409, "INSUFFICIENT_SEATS", error.getMessage(), Map.of(), new HttpHeaders());
     }
 
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<Object> unexpected(WebRequest request) {
+    public ResponseEntity<Object> unexpected(Exception error, WebRequest request) {
+        if (DatabaseBusy.matches(error)) {
+            // lock_timeout, statement_timeout or an exhausted pool: fail fast and let the client retry.
+            var servletRequest = ((ServletWebRequest) request).getRequest();
+            DatabaseBusy.warn(log, servletRequest.getMethod(), servletRequest.getRequestURI(), error);
+            HttpHeaders headers = new HttpHeaders();
+            headers.set(HttpHeaders.RETRY_AFTER, DatabaseBusy.RETRY_AFTER_SECONDS);
+            return reply(request, DatabaseBusy.STATUS, DatabaseBusy.CODE, DatabaseBusy.MESSAGE, Map.of(), headers);
+        }
         // Do not serialize SQL, credentials, rejected values or exception messages.
         return reply(request, 500, "INTERNAL_ERROR", "An internal error occurred", Map.of(), new HttpHeaders());
     }

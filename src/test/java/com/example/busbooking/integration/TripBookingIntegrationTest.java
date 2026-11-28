@@ -2,6 +2,7 @@ package com.example.busbooking.integration;
 
 import com.example.busbooking.api.dto.booking.BookingResponse;
 import com.example.busbooking.api.dto.trip.TripResponse;
+import com.example.busbooking.business.port.repository.TripRepository;
 import com.example.busbooking.business.service.BookingService;
 import com.example.busbooking.security.JwtService;
 import tools.jackson.databind.ObjectMapper;
@@ -12,10 +13,16 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -34,11 +41,23 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class TripBookingIntegrationTest {
 
+    // Fixed "now": 2026-10-20 01:00 UTC = 2026-10-20 08:00 Vietnam time (trip times are Vietnam local).
+    private static final LocalDateTime NOW = LocalDateTime.of(2026, 10, 20, 8, 0);
+
+    @TestBean
+    Clock clock;
+
+    static Clock clock() {
+        return Clock.fixed(Instant.parse("2026-10-20T01:00:00Z"), ZoneOffset.UTC);
+    }
+
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
     @Autowired JwtService jwt;
     @Autowired BookingService bookingService;
     @Autowired ObjectMapper json;
+    @Autowired TripRepository tripRepository;
+    @Autowired PlatformTransactionManager transactionManager;
 
     private final String fixture = "it_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
     private Long userId;
@@ -97,16 +116,17 @@ class TripBookingIntegrationTest {
                         .param("destinationId", destinationId.toString())
                         .param("departureDate", "2026-10-25"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(2))
-                .andExpect(jsonPath("$[0].departureTime").value("2026-10-25T08:00:00"))
-                .andExpect(jsonPath("$[1].departureTime").value("2026-10-25T23:59:00"))
-                .andExpect(jsonPath("$[0].route.origin").value(org.hamcrest.Matchers.startsWith("Origin " + fixture)))
-                .andExpect(jsonPath("$[0].route.destination").value(org.hamcrest.Matchers.startsWith("Destination " + fixture)))
-                .andExpect(jsonPath("$[0].vehicle.vehicleType").value("SLEEPER"))
-                .andExpect(jsonPath("$[0].vehicle.operatorName").value(org.hamcrest.Matchers.startsWith("Operator " + fixture)))
+                .andExpect(jsonPath("$.content.length()").value(2))
+                .andExpect(jsonPath("$.content[0].departureTime").value("2026-10-25T08:00:00"))
+                .andExpect(jsonPath("$.content[1].departureTime").value("2026-10-25T23:59:00"))
+                .andExpect(jsonPath("$.content[0].route.origin").value(org.hamcrest.Matchers.startsWith("Origin " + fixture)))
+                .andExpect(jsonPath("$.content[0].route.destination").value(org.hamcrest.Matchers.startsWith("Destination " + fixture)))
+                .andExpect(jsonPath("$.content[0].vehicle.vehicleType").value("SLEEPER"))
+                .andExpect(jsonPath("$.content[0].vehicle.operatorName").value(org.hamcrest.Matchers.startsWith("Operator " + fixture)))
                 .andReturn();
 
-        TripResponse[] trips = json.readValue(result.getResponse().getContentAsString(), TripResponse[].class);
+        TripResponse[] trips = json.treeToValue(json.readTree(result.getResponse().getContentAsString()).get("content"),
+                TripResponse[].class);
         assertThat(trips[0].routeId()).isEqualTo(routeId);
         assertThat(trips[0].vehicleId()).isEqualTo(vehicleId);
     }
@@ -121,7 +141,7 @@ class TripBookingIntegrationTest {
                 .andExpect(status().isBadRequest());
         mvc.perform(get("/api/trips").param("originId", "999999999"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(0));
+                .andExpect(jsonPath("$.content.length()").value(0));
         mvc.perform(get("/api/trips/" + (tripId + 999999)))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error").value("NOT_FOUND"));
@@ -155,7 +175,7 @@ class TripBookingIntegrationTest {
         mvc.perform(get("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + jwt.issue(adminId).value()))
                 .andExpect(status().isOk());
         mvc.perform(get("/api/users/me/bookings").header("Authorization", "Bearer " + token))
-                .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(booking.id()));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content[0].id").value(booking.id()));
         mvc.perform(delete("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
         assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId)).isEqualTo(4);
@@ -216,13 +236,161 @@ class TripBookingIntegrationTest {
     @Order(6)
     void bookingSaveFailureRollsBackSeatReservation() {
         assertThatThrownBy(() -> bookingService.create(
-                userId, tripId, " ", "0901234567", 1))
+                userId, tripId, " ", "0901234567", 1, null))
                 .isInstanceOf(DataIntegrityViolationException.class);
 
         assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
                 .isEqualTo(4);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM bookings WHERE trip_id = ?", Long.class, tripId))
                 .isZero();
+    }
+
+    @Test
+    @Order(7)
+    void publicSearchOnlyReturnsScheduledTripsThatHaveNotDeparted() throws Exception {
+        Long departed = insertTrip(NOW.minusHours(1), 4, "SCHEDULED");
+        Long departingNow = insertTrip(NOW, 4, "SCHEDULED");
+        Long nextMinute = insertTrip(NOW.plusMinutes(1), 4, "SCHEDULED");
+        Long cancelled = insertTrip(NOW.plusHours(2), 4, "CANCELLED");
+        Long inProgress = insertTrip(NOW.plusHours(3), 4, "IN_PROGRESS");
+        Long completed = insertTrip(NOW.plusHours(4), 4, "COMPLETED");
+
+        MvcResult sameDay = mvc.perform(get("/api/trips")
+                        .param("originId", originId.toString())
+                        .param("destinationId", destinationId.toString())
+                        .param("departureDate", "2026-10-20"))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(tripIds(sameDay)).containsExactly(nextMinute);
+
+        MvcResult anyDay = mvc.perform(get("/api/trips").param("originId", originId.toString()))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(tripIds(anyDay)).containsExactly(nextMinute, tripId)
+                .doesNotContain(departed, departingNow, cancelled, inProgress, completed);
+
+        mvc.perform(get("/api/trips")
+                        .param("originId", originId.toString())
+                        .param("departureDate", "2026-10-19"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(0));
+    }
+
+    @Test
+    @Order(8)
+    void departedTripStaysReadableButCannotBeBooked() throws Exception {
+        Long departed = insertTrip(NOW.minusMinutes(5), 4, "SCHEDULED");
+        Long departingNow = insertTrip(NOW, 4, "SCHEDULED");
+        String token = jwt.issue(userId).value();
+
+        mvc.perform(get("/api/trips/" + departed))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(departed))
+                .andExpect(jsonPath("$.status").value("SCHEDULED"));
+
+        for (Long id : new Long[]{departed, departingNow}) {
+            mvc.perform(post("/api/bookings").header("Authorization", "Bearer " + token)
+                            .contentType(APPLICATION_JSON)
+                            .content("""
+                                    {"tripId":%d,"passengerName":"Late","passengerPhone":"0901234567","quantity":1}
+                                    """.formatted(id)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").value("BUSINESS_ERROR"));
+            assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, id))
+                    .isEqualTo(4);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM bookings WHERE trip_id = ?", Long.class, id))
+                    .isZero();
+        }
+
+        Long nextMinute = insertTrip(NOW.plusMinutes(1), 4, "SCHEDULED");
+        mvc.perform(post("/api/bookings").header("Authorization", "Bearer " + token)
+                        .contentType(APPLICATION_JSON)
+                        .content("""
+                                {"tripId":%d,"passengerName":"On time","passengerPhone":"0901234567","quantity":1}
+                                """.formatted(nextMinute)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.bookedAt").value("2026-10-20T08:00:00"));
+        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, nextMinute))
+                .isEqualTo(3);
+    }
+
+    @Test
+    @Order(9)
+    void adminCancelRacingWithBookingNeverLeavesConfirmedBookingOnCancelledTrip() throws Exception {
+        String userToken = jwt.issue(userId).value();
+        String adminToken = jwt.issue(adminId).value();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 20; round++) {
+                // Booking does more work per request than cancel; staggering the cancel start lets
+                // both orders (booking first, cancel first) happen across the rounds.
+                long cancelDelayMillis = round % 5;
+                Long trip = insertTrip(NOW.plusDays(2).plusMinutes(round), 4, "SCHEDULED");
+                CountDownLatch start = new CountDownLatch(1);
+                Future<Integer> booking = pool.submit(() -> {
+                    start.await();
+                    return mvc.perform(post("/api/bookings").header("Authorization", "Bearer " + userToken)
+                                    .contentType(APPLICATION_JSON)
+                                    .content("""
+                                            {"tripId":%d,"passengerName":"Racer","passengerPhone":"0901234567","quantity":1}
+                                            """.formatted(trip)))
+                            .andReturn().getResponse().getStatus();
+                });
+                Future<Integer> cancel = pool.submit(() -> {
+                    start.await();
+                    Thread.sleep(cancelDelayMillis);
+                    return mvc.perform(delete("/api/admin/trips/" + trip)
+                                    .header("Authorization", "Bearer " + adminToken))
+                            .andReturn().getResponse().getStatus();
+                });
+                start.countDown();
+
+                assertThat(booking.get(20, TimeUnit.SECONDS)).as("booking status, round %d", round).isLessThan(500);
+                assertThat(cancel.get(20, TimeUnit.SECONDS)).as("cancel status, round %d", round).isLessThan(500);
+
+                String tripStatus = jdbc.queryForObject("SELECT status FROM trips WHERE id = ?", String.class, trip);
+                Integer seats = jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, trip);
+                Long confirmed = jdbc.queryForObject(
+                        "SELECT count(*) FROM bookings WHERE trip_id = ? AND status = 'CONFIRMED'", Long.class, trip);
+                if ("CANCELLED".equals(tripStatus)) {
+                    assertThat(confirmed).as("confirmed bookings on cancelled trip, round %d", round).isZero();
+                    assertThat(seats).as("seats of cancelled trip, round %d", round).isEqualTo(4);
+                } else {
+                    assertThat(tripStatus).as("trip status, round %d", round).isEqualTo("SCHEDULED");
+                    assertThat(seats).as("seats of scheduled trip, round %d", round).isEqualTo(4 - confirmed.intValue());
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @Order(10)
+    void releaseSeatsNeverExceedsVehicleCapacity() {
+        // Seeded trip: 4 available seats on a vehicle with seat_capacity 10.
+        TransactionTemplate tx = new TransactionTemplate(transactionManager);
+
+        Boolean released2 = tx.execute(status -> tripRepository.releaseSeats(tripId, 2));
+        assertThat(released2).isTrue();
+        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
+                .isEqualTo(6);
+
+        Boolean released5 = tx.execute(status -> tripRepository.releaseSeats(tripId, 5));
+        assertThat(released5).isFalse();
+        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
+                .isEqualTo(6);
+
+        Boolean released4 = tx.execute(status -> tripRepository.releaseSeats(tripId, 4));
+        assertThat(released4).isTrue();
+        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
+                .isEqualTo(10);
+    }
+
+    private java.util.List<Long> tripIds(MvcResult result) throws Exception {
+        TripResponse[] trips = json.treeToValue(json.readTree(result.getResponse().getContentAsString()).get("content"),
+                TripResponse[].class);
+        return java.util.Arrays.stream(trips).map(TripResponse::id).toList();
     }
 
     private Long roleId(String name) {

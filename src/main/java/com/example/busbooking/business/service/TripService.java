@@ -5,6 +5,8 @@ import com.example.busbooking.business.port.repository.RouteRepository;
 import com.example.busbooking.business.port.repository.VehicleRepository;
 import com.example.busbooking.business.port.repository.BookingRepository;
 import com.example.busbooking.business.command.SaveTripCommand;
+import com.example.busbooking.business.paging.PageQuery;
+import com.example.busbooking.business.paging.PageResult;
 import com.example.busbooking.domain.enums.*;
 import com.example.busbooking.domain.model.Vehicle;
 import com.example.busbooking.domain.exception.BusinessException;
@@ -24,18 +26,21 @@ public class TripService {
     private final RouteRepository routeRepository;
     private final VehicleRepository vehicleRepository;
     private final BookingRepository bookingRepository;
+    private final BookingWindow bookingWindow;
 
     public TripService(TripRepository tripRepository, RouteRepository routeRepository,
-                       VehicleRepository vehicleRepository, BookingRepository bookingRepository) {
+                       VehicleRepository vehicleRepository, BookingRepository bookingRepository,
+                       BookingWindow bookingWindow) {
         this.tripRepository = tripRepository;
         this.routeRepository = routeRepository;
         this.vehicleRepository = vehicleRepository;
         this.bookingRepository = bookingRepository;
+        this.bookingWindow = bookingWindow;
     }
 
     @Transactional(readOnly = true)
-    public List<Trip> listForAdmin(Long routeId, TripStatus status, LocalDate departureDate) {
-        return tripRepository.findForAdmin(routeId, status, departureDate);
+    public PageResult<Trip> listForAdmin(Long routeId, TripStatus status, LocalDate departureDate, PageQuery page) {
+        return tripRepository.findForAdmin(routeId, status, departureDate, page);
     }
 
     @Transactional
@@ -53,7 +58,8 @@ public class TripService {
         Vehicle vehicle = validate(command);
         int availableSeats = current.getAvailableSeats();
         if (!current.getVehicleId().equals(command.vehicleId())) {
-            // Booking creation/cancellation takes this same trip lock before changing seats/status.
+            // Booking creation/cancellation change seats through a conditional UPDATE on this row, which
+            // waits for this lock and re-evaluates its conditions against the committed row.
             long confirmedSeats = bookingRepository.countConfirmedSeats(tripId);
             if (confirmedSeats > vehicle.seatCapacity()) {
                 throw new TripConflictException("Vehicle capacity is smaller than confirmed booked seats");
@@ -111,15 +117,20 @@ public class TripService {
         return vehicle;
     }
 
-    public List<Trip> searchTrips(
+    /** Public search: only SCHEDULED trips that are still open for booking. */
+    @Transactional(readOnly = true)
+    public PageResult<Trip> searchTrips(
             Long originId,
             Long destinationId,
-            LocalDate departureDate) {
+            LocalDate departureDate,
+            PageQuery page) {
 
-        return tripRepository.search(
+        return tripRepository.searchBookable(
                 originId,
                 destinationId,
-                departureDate
+                departureDate,
+                bookingWindow.earliestBookableDeparture(bookingWindow.now()),
+                page
         );
     }
 

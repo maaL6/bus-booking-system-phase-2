@@ -1,5 +1,8 @@
 package com.example.busbooking.api;
 
+import com.example.busbooking.api.dto.common.PageResponse;
+import com.example.busbooking.business.paging.PageResult;
+import com.example.busbooking.business.paging.PageQuery;
 import com.example.busbooking.api.controller.BookingController;
 import com.example.busbooking.api.dto.booking.BookingHistoryResponse;
 import com.example.busbooking.api.dto.booking.BookingRequest;
@@ -54,15 +57,15 @@ class BookingControllerTest {
         when(request.passengerName()).thenReturn("Nguyen Van A");
         when(request.passengerPhone()).thenReturn("0901234567");
         when(request.quantity()).thenReturn(2);
-        when(bookingService.create(7L, 15L, "Nguyen Van A", "0901234567", 2))
+        when(bookingService.create(7L, 15L, "Nguyen Van A", "0901234567", 2, "order-1"))
                 .thenReturn(booking);
         when(mapper.toResponse(booking)).thenReturn(response);
 
-        ResponseEntity<BookingResponse> result = bookingController.create(request, auth);
+        ResponseEntity<BookingResponse> result = bookingController.create(request, "order-1", auth);
 
         assertEquals(HttpStatus.CREATED, result.getStatusCode());
         assertSame(response, result.getBody());
-        verify(bookingService).create(7L, 15L, "Nguyen Van A", "0901234567", 2);
+        verify(bookingService).create(7L, 15L, "Nguyen Van A", "0901234567", 2, "order-1");
         verify(mapper).toResponse(booking);
     }
 
@@ -108,14 +111,33 @@ class BookingControllerTest {
         Booking booking2 = mock(Booking.class);
         BookingHistoryResponse response1 = mock(BookingHistoryResponse.class);
         BookingHistoryResponse response2 = mock(BookingHistoryResponse.class);
-        when(bookingService.history(7L)).thenReturn(List.of(booking1, booking2));
+        PageQuery query = new PageQuery(1, 2);
+        when(bookingService.history(7L, query)).thenReturn(new PageResult<>(List.of(booking1, booking2), query, 5));
         when(mapper.toHistoryResponse(booking1)).thenReturn(response1);
         when(mapper.toHistoryResponse(booking2)).thenReturn(response2);
 
-        List<BookingHistoryResponse> result = bookingController.history(authentication("7", "ROLE_USER"));
+        PageResponse<BookingHistoryResponse> result = bookingController.history(1, 2, authentication("7", "ROLE_USER"));
 
-        assertEquals(List.of(response1, response2), result);
-        verify(bookingService).history(7L);
+        assertEquals(List.of(response1, response2), result.content());
+        assertEquals(1, result.page());
+        assertEquals(2, result.size());
+        assertEquals(5, result.totalElements());
+        assertEquals(3, result.totalPages());
+        assertTrue(result.hasNext());
+        verify(bookingService).history(7L, query);
+    }
+
+    @Test
+    void history_withoutPagingParameters_shouldUseFirstPageAndDefaultSize() {
+        PageQuery defaults = PageQuery.of(null, null);
+        when(bookingService.history(7L, defaults)).thenReturn(new PageResult<>(List.of(), defaults, 0));
+
+        PageResponse<BookingHistoryResponse> result = bookingController.history(null, null, authentication("7", "ROLE_USER"));
+
+        assertTrue(result.content().isEmpty());
+        assertEquals(0, result.page());
+        assertEquals(PageQuery.DEFAULT_SIZE, result.size());
+        verify(bookingService).history(7L, defaults);
     }
 
     @Test
@@ -137,7 +159,7 @@ class BookingControllerTest {
 
         ForbiddenOperationException exception = assertThrows(
                 ForbiddenOperationException.class,
-                () -> bookingController.create(request, auth)
+                () -> bookingController.create(request, null, auth)
         );
 
         assertEquals("Authentication is required", exception.getMessage());

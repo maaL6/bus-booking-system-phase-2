@@ -1,9 +1,9 @@
 # 7. Đề xuất cải tiến kiến trúc Pha 2
 
-> **Trạng thái:** bản đề xuất, chưa triển khai.
+> **Trạng thái:** đợt 1 đã triển khai (index V17, projection tìm chuyến, giữ ghế nguyên tử, `Idempotency-Key`, validation, timeout DB, health endpoint, siết image Docker). Từ đợt 0 mới có bộ dữ liệu lớn và CI; chưa đo lại tải, chưa có Prometheus/Grafana. Đợt 2 (API Gateway + Gatekeeper) đã triển khai: định tuyến theo danh sách trắng, làm sạch request ở biên, CORS ở biên, cô lập mạng Docker, profile TLS tùy chọn (`tls`, HSTS), RS256 với kiểm token ở biên, rate limit trên Redis. Chưa làm trong đợt 2: retry và circuit breaker ở gateway; `kid`/JWKS và xoay khóa; refresh token; header HMAC chống đi vòng; giới hạn route admin theo mạng; kiểm hình dạng body ở biên; Gateway Aggregation; tầng L2 (theo tài khoản, cần Redis app) và L3 (throttle toàn cục); giới hạn request đồng thời; danh sách IP chặn; nhiều instance backend; đo tải S0/S6. Đợt 3–5 chưa triển khai. Chưa làm trong đợt 1: `/api/v2` và keyset pagination; phân trang danh sách admin danh mục; các mục Compose của 7.10.2 (bỏ `container_name`, giới hạn CPU/RAM, layered jar); `pg_stat_statements`; retry deadlock/lỗi tuần tự hóa; `CREATE INDEX CONCURRENTLY`; virtual threads; cổng quản trị riêng cho Actuator; job dọn `booking_idempotency`.
 > **Căn cứ:** đọc mã nguồn tại commit `fd6b5f3` và số liệu baseline trong `load-tests/`. Chưa chạy ứng dụng và chưa đo lại, nên mọi mức cải thiện nêu ở đây là giả thuyết, cần kiểm chứng theo mục 7.14.
 > **Quy ước đường dẫn:** mã Java tính từ `src/main/java/com/example/busbooking/`, migration tính từ `src/main/resources/db/migration/`.
-> **Phiên bản:** dự án dùng Spring Boot 4.0.8 (`pom.xml:11`). Tên artifact và thuộc tính cấu hình trong tài liệu theo Spring Cloud 2025.1 / Spring Cloud Gateway 5, cần đối chiếu lại với BOM khi triển khai.
+> **Phiên bản:** dự án dùng Spring Boot 4.2.0 (`pom.xml:11`). Tên artifact và thuộc tính cấu hình trong tài liệu theo Spring Cloud 2025.1 / Spring Cloud Gateway 5, cần đối chiếu lại với BOM khi triển khai.
 
 ## 7.1. Tóm tắt
 
@@ -470,7 +470,7 @@ CREATE INDEX idx_outbox_unpublished ON outbox_events (id) WHERE published_at IS 
 - **Bulkhead cho database.** Chia ngân sách kết nối giữa đặt vé, đọc và quản trị, bằng pool riêng hoặc semaphore, để một nhóm bị nghẽn không kéo sập nhóm khác.
 - **Công cụ.** Spring Framework 7 có sẵn `@Retryable` và `@ConcurrencyLimit`, đủ cho retry và bulkhead. Circuit breaker dùng Resilience4j qua Spring Cloud CircuitBreaker ở gateway, và dùng thư viện lõi ở backend. Chưa xác nhận được có starter Resilience4j riêng cho Boot 4, cần kiểm tra trên Maven Central.
 - **Giữ kiến trúc lục giác.** Cài chịu lỗi dưới dạng decorator của outbound port, ví dụ `ResilientEmailVerificationSender` bọc `SmtpEmailVerificationSender`. Các bean này đang được nối tay trong `config/`, nên bọc thêm một lớp không ảnh hưởng tầng nghiệp vụ.
-- **Health Endpoint Monitoring.** Liveness chỉ kiểm tiến trình. Readiness chỉ gồm phụ thuộc bắt buộc là database. Không đưa Redis cache vào readiness: Redis chết sẽ làm mọi instance bị rút khỏi cân bằng tải, biến sự cố suy giảm thành ngừng hẳn.
+- **Health Endpoint Monitoring.** Liveness chỉ kiểm tiến trình. Readiness chỉ gồm phụ thuộc bắt buộc là database. Không đưa Redis cache vào readiness: Redis chết sẽ làm mọi instance bị rút khỏi cân bằng tải, biến sự cố suy giảm thành ngừng hẳn. Readiness có kiểm tra database và dùng chung pool với ứng dụng: lúc cao điểm, khi pool cạn, mọi instance có thể báo not-ready cùng lúc, nên health check của gateway cần ngưỡng thất bại dài hơn một đỉnh tải, hoặc dùng một health check riêng cho cổng.
 - **Tắt êm.** `server.shutdown=graceful`; gateway ngừng định tuyến tới instance đang rút.
 
 ## 7.10. Mở rộng ngang và triển khai

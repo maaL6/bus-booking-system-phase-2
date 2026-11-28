@@ -30,7 +30,9 @@ public final class AuthRateLimitFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         for (Endpoint endpoint : ENDPOINTS) {
             if (!endpoint.matcher().matches(request)) { continue; }
-            // Only the connection's remote address is trusted, never client Forwarded/X-Forwarded-For.
+            // Keyed on getRemoteAddr(). Tomcat replaces it with the forwarded client address only when
+            // FORWARD_HEADERS_STRATEGY=native and the TCP peer matches TRUSTED_PROXY_REGEX; forwarded
+            // headers from any other peer are ignored.
             var decision = limiter.consume(request.getRemoteAddr(), endpoint.path());
             if (!decision.allowed()) {
                 response.setHeader(HttpHeaders.RETRY_AFTER, Long.toString(decision.retryAfterSeconds()));

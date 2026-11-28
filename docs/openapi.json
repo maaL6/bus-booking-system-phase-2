@@ -481,7 +481,22 @@
                 "tags": [
                     "booking-controller"
                 ],
+                "summary": "Book seats on a trip",
+                "description": "With an Idempotency-Key, repeating the same request returns the booking created first (201, current status); reusing the key with a different request is rejected with 422.",
                 "operationId": "create",
+                "parameters": [
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "description": "Optional; 1-64 characters of letters, digits, '-' or '_'. Scoped to the authenticated user.",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "maxLength": 64,
+                            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                        }
+                    }
+                ],
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -493,12 +508,32 @@
                     "required": true
                 },
                 "responses": {
-                    "200": {
-                        "description": "OK",
+                    "201": {
+                        "description": "Created",
                         "content": {
                             "*/*": {
                                 "schema": {
                                     "$ref": "#/components/schemas/BookingResponse"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "IDEMPOTENCY_KEY_REUSED: the key was already used for a different request",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "SERVICE_BUSY: the database is busy; retry shortly (with the same Idempotency-Key)",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
                                 }
                             }
                         }
@@ -909,6 +944,7 @@
                     "admin-trip-controller"
                 ],
                 "summary": "List trips in all states with optional admin filters",
+                "description": "Ordered by departure time. Pages are zero-based; size 1-100 (default 20).",
                 "operationId": "list_1",
                 "parameters": [
                     {
@@ -942,6 +978,24 @@
                             "type": "string",
                             "format": "date"
                         }
+                    },
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int32"
+                        }
+                    },
+                    {
+                        "name": "size",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int32"
+                        }
                     }
                 ],
                 "responses": {
@@ -950,10 +1004,7 @@
                         "content": {
                             "*/*": {
                                 "schema": {
-                                    "type": "array",
-                                    "items": {
-                                        "$ref": "#/components/schemas/TripResponse"
-                                    }
+                                    "$ref": "#/components/schemas/PageResponseTripResponse"
                                 }
                             }
                         }
@@ -1258,17 +1309,36 @@
                 "tags": [
                     "booking-controller"
                 ],
+                "summary": "Your bookings, newest first",
+                "description": "Pages are zero-based; size 1-100 (default 20).",
                 "operationId": "history",
+                "parameters": [
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int32"
+                        }
+                    },
+                    {
+                        "name": "size",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int32"
+                        }
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "OK",
                         "content": {
                             "*/*": {
                                 "schema": {
-                                    "type": "array",
-                                    "items": {
-                                        "$ref": "#/components/schemas/BookingHistoryResponse"
-                                    }
+                                    "$ref": "#/components/schemas/PageResponseBookingHistoryResponse"
                                 }
                             }
                         }
@@ -1286,6 +1356,8 @@
                 "tags": [
                     "trip-controller"
                 ],
+                "summary": "Search scheduled trips that are still open for booking",
+                "description": "Ordered by departure time. Pages are zero-based; size 1-100 (default 20).",
                 "operationId": "searchTrips",
                 "parameters": [
                     {
@@ -1314,6 +1386,24 @@
                             "type": "string",
                             "format": "date"
                         }
+                    },
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int32"
+                        }
+                    },
+                    {
+                        "name": "size",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int32"
+                        }
                     }
                 ],
                 "responses": {
@@ -1322,10 +1412,7 @@
                         "content": {
                             "*/*": {
                                 "schema": {
-                                    "type": "array",
-                                    "items": {
-                                        "$ref": "#/components/schemas/TripResponse"
-                                    }
+                                    "$ref": "#/components/schemas/PageResponseTripResponse"
                                 }
                             }
                         }
@@ -1530,6 +1617,7 @@
                     "admin-booking-controller"
                 ],
                 "summary": "List bookings across all users with optional filters",
+                "description": "Newest first. Pages are zero-based; size 1-100 (default 20).",
                 "operationId": "list_6",
                 "parameters": [
                     {
@@ -1561,6 +1649,24 @@
                                 "CANCELLED"
                             ]
                         }
+                    },
+                    {
+                        "name": "page",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int32"
+                        }
+                    },
+                    {
+                        "name": "size",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int32"
+                        }
                     }
                 ],
                 "responses": {
@@ -1569,10 +1675,7 @@
                         "content": {
                             "*/*": {
                                 "schema": {
-                                    "type": "array",
-                                    "items": {
-                                        "$ref": "#/components/schemas/BookingResponse"
-                                    }
+                                    "$ref": "#/components/schemas/PageResponseBookingResponse"
                                 }
                             }
                         }
@@ -1762,7 +1865,8 @@
                 "properties": {
                     "operatorId": {
                         "type": "integer",
-                        "format": "int64"
+                        "format": "int64",
+                        "exclusiveMinimum": 0
                     },
                     "licensePlate": {
                         "type": "string",
@@ -1774,7 +1878,8 @@
                     },
                     "seatCapacity": {
                         "type": "integer",
-                        "format": "int32"
+                        "format": "int32",
+                        "exclusiveMinimum": 0
                     },
                     "status": {
                         "type": "string",
@@ -1861,11 +1966,13 @@
                 "properties": {
                     "routeId": {
                         "type": "integer",
-                        "format": "int64"
+                        "format": "int64",
+                        "exclusiveMinimum": 0
                     },
                     "vehicleId": {
                         "type": "integer",
-                        "format": "int64"
+                        "format": "int64",
+                        "exclusiveMinimum": 0
                     },
                     "departureTime": {
                         "type": "string",
@@ -1983,15 +2090,18 @@
                 "properties": {
                     "originId": {
                         "type": "integer",
-                        "format": "int64"
+                        "format": "int64",
+                        "exclusiveMinimum": 0
                     },
                     "destinationId": {
                         "type": "integer",
-                        "format": "int64"
+                        "format": "int64",
+                        "exclusiveMinimum": 0
                     },
                     "estimatedDurationMinutes": {
                         "type": "integer",
-                        "format": "int32"
+                        "format": "int32",
+                        "exclusiveMinimum": 0
                     },
                     "status": {
                         "type": "string",
@@ -2152,15 +2262,18 @@
                     },
                     "passengerName": {
                         "type": "string",
+                        "maxLength": 100,
                         "minLength": 1
                     },
                     "passengerPhone": {
                         "type": "string",
-                        "minLength": 1
+                        "minLength": 1,
+                        "pattern": "^\\+?[0-9]{8,15}$"
                     },
                     "quantity": {
                         "type": "integer",
                         "format": "int32",
+                        "maximum": 100,
                         "minimum": 1
                     }
                 },
@@ -2315,7 +2428,8 @@
                 "properties": {
                     "operatorId": {
                         "type": "integer",
-                        "format": "int64"
+                        "format": "int64",
+                        "exclusiveMinimum": 0
                     },
                     "licensePlate": {
                         "type": "string",
@@ -2327,7 +2441,8 @@
                     },
                     "seatCapacity": {
                         "type": "integer",
-                        "format": "int32"
+                        "format": "int32",
+                        "exclusiveMinimum": 0
                     }
                 },
                 "required": [
@@ -2343,15 +2458,18 @@
                 "properties": {
                     "originId": {
                         "type": "integer",
-                        "format": "int64"
+                        "format": "int64",
+                        "exclusiveMinimum": 0
                     },
                     "destinationId": {
                         "type": "integer",
-                        "format": "int64"
+                        "format": "int64",
+                        "exclusiveMinimum": 0
                     },
                     "estimatedDurationMinutes": {
                         "type": "integer",
-                        "format": "int32"
+                        "format": "int32",
+                        "exclusiveMinimum": 0
                     }
                 },
                 "required": [
@@ -2425,6 +2543,114 @@
                     "bookedAt": {
                         "type": "string",
                         "format": "date-time"
+                    }
+                }
+            },
+            "PageResponseBookingHistoryResponse": {
+                "type": "object",
+                "description": "One page of results. Pages are zero-based.",
+                "properties": {
+                    "content": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/BookingHistoryResponse"
+                        }
+                    },
+                    "page": {
+                        "type": "integer",
+                        "format": "int32",
+                        "description": "Zero-based page number",
+                        "example": 0
+                    },
+                    "size": {
+                        "type": "integer",
+                        "format": "int32",
+                        "description": "Requested page size",
+                        "example": 20
+                    },
+                    "totalElements": {
+                        "type": "integer",
+                        "format": "int64",
+                        "description": "Number of matching items across all pages"
+                    },
+                    "totalPages": {
+                        "type": "integer",
+                        "format": "int32"
+                    },
+                    "hasNext": {
+                        "type": "boolean"
+                    }
+                }
+            },
+            "PageResponseTripResponse": {
+                "type": "object",
+                "description": "One page of results. Pages are zero-based.",
+                "properties": {
+                    "content": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/TripResponse"
+                        }
+                    },
+                    "page": {
+                        "type": "integer",
+                        "format": "int32",
+                        "description": "Zero-based page number",
+                        "example": 0
+                    },
+                    "size": {
+                        "type": "integer",
+                        "format": "int32",
+                        "description": "Requested page size",
+                        "example": 20
+                    },
+                    "totalElements": {
+                        "type": "integer",
+                        "format": "int64",
+                        "description": "Number of matching items across all pages"
+                    },
+                    "totalPages": {
+                        "type": "integer",
+                        "format": "int32"
+                    },
+                    "hasNext": {
+                        "type": "boolean"
+                    }
+                }
+            },
+            "PageResponseBookingResponse": {
+                "type": "object",
+                "description": "One page of results. Pages are zero-based.",
+                "properties": {
+                    "content": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/BookingResponse"
+                        }
+                    },
+                    "page": {
+                        "type": "integer",
+                        "format": "int32",
+                        "description": "Zero-based page number",
+                        "example": 0
+                    },
+                    "size": {
+                        "type": "integer",
+                        "format": "int32",
+                        "description": "Requested page size",
+                        "example": 20
+                    },
+                    "totalElements": {
+                        "type": "integer",
+                        "format": "int64",
+                        "description": "Number of matching items across all pages"
+                    },
+                    "totalPages": {
+                        "type": "integer",
+                        "format": "int32"
+                    },
+                    "hasNext": {
+                        "type": "boolean"
                     }
                 }
             }

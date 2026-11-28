@@ -1,5 +1,11 @@
 package com.example.busbooking.data.adapter;
 
+import com.example.busbooking.business.paging.PageQuery;
+import com.example.busbooking.business.paging.PageResult;
+import com.example.busbooking.data.entity.BookingEntity;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+
 import com.example.busbooking.business.port.repository.BookingRepository;
 import com.example.busbooking.data.entity.BookingEntity;
 import com.example.busbooking.data.mapper.BookingPersistenceMapper;
@@ -24,11 +30,11 @@ public class BookingRepositoryAdapter implements BookingRepository {
         return mapper.toDomain(repository.save(mapper.toEntity(booking)));
     }
     public long countConfirmedSeats(Long tripId) {
-        return repository.countSeats(tripId, BookingStatus.CONFIRMED);
+        return repository.countSeats(tripId);
     }
-    public List<Booking> findForAdmin(Long userId, Long tripId, BookingStatus status) {
-        return repository.findForAdmin(userId, tripId, status, userId == null, tripId == null, status == null)
-                .stream().map(mapper::toDomain).toList();
+    public PageResult<Booking> findForAdmin(Long userId, Long tripId, BookingStatus status, PageQuery page) {
+        return toResult(repository.findForAdmin(userId, tripId, status, userId == null, tripId == null, status == null,
+                PageRequest.of(page.page(), page.size())), page);
     }
     public Optional<Booking> findById(Long id) {
         return repository.findById(id).map(mapper::toDomain);
@@ -36,8 +42,14 @@ public class BookingRepositoryAdapter implements BookingRepository {
     public Optional<Booking> findByIdForUpdate(Long id) {
         return repository.findByIdForUpdate(id).map(mapper::toDomain);
     }
-    public List<Booking> findByUserId(Long userId) {
-        return repository.findAllByUserIdOrderByBookedAtDesc(userId).stream().map(mapper::toDomain).toList();
+    public PageResult<Booking> findByUserId(Long userId, PageQuery page) {
+        return toResult(repository.findAllByUserIdOrderByBookedAtDescIdDesc(userId,
+                PageRequest.of(page.page(), page.size())), page);
+    }
+
+    private PageResult<Booking> toResult(Page<BookingEntity> entities, PageQuery page) {
+        return new PageResult<>(entities.getContent().stream().map(mapper::toDomain).toList(),
+                page, entities.getTotalElements());
     }
     public Booking updateStatus(Long id, BookingStatus status) {
         repository.updateStatus(id, status);

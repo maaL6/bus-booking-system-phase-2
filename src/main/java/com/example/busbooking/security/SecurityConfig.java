@@ -29,6 +29,7 @@ public class SecurityConfig {
     public SecurityFilterChain apiSecurity(HttpSecurity http, JwtService jwt, CurrentUserLoader users,
             ApiErrorWriter errors, AuthRequestRateLimiter limiter,
             @Value("${springdoc.api-docs.enabled:false}") boolean docsEnabled,
+            @Value("${auth.cors.enabled:true}") boolean corsEnabled,
             @Value("${auth.cors.allowed-origins:}") List<String> allowedOrigins) throws Exception {
         var entryPoint = new JsonAuthenticationEntryPoint(errors);
         var deniedHandler = new JsonAccessDeniedHandler(errors);
@@ -43,7 +44,7 @@ public class SecurityConfig {
         }
         cors.setAllowedOrigins(origins);
         cors.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
-        cors.setAllowedHeaders(List.of("Authorization", "Content-Type"));
+        cors.setAllowedHeaders(List.of("Authorization", "Content-Type", "Idempotency-Key"));
         cors.setExposedHeaders(List.of("Retry-After"));
         cors.setAllowCredentials(false);
         cors.setMaxAge(600L);
@@ -76,15 +77,21 @@ public class SecurityConfig {
                     access.requestMatchers(HttpMethod.DELETE, "/api/bookings/{id}").hasAnyRole("USER", "ADMIN", "SUPER_ADMIN");
                     access.requestMatchers("/api/admin/users/{userId}/role").hasRole("SUPER_ADMIN");
                     access.requestMatchers("/api/admin/**").hasAnyRole("ADMIN", "SUPER_ADMIN");
+                    // Only health is exposed (management.endpoints.web.exposure.include); the rest stays denied.
+                    access.requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll();
                     if (docsEnabled) {
                         access.requestMatchers(HttpMethod.GET, "/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs", "/v3/api-docs/**").permitAll();
                     }
                     access.anyRequest().denyAll();
                 })
-                .addFilterAt(corsFilter, CorsFilter.class)
                 .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(rateFilter, JwtAuthenticationFilter.class)
                 .addFilterBefore(boundary, AuthRateLimitFilter.class);
+        // Disabled behind the gateway, which answers CORS at the edge: a request with an Origin
+        // header is then handled like any other request and gets no CORS headers from here.
+        if (corsEnabled) {
+            http.addFilterAt(corsFilter, CorsFilter.class);
+        }
         return http.build();
     }
 }

@@ -1,6 +1,7 @@
 package com.example.busbooking.data.mapper;
 
 import com.example.busbooking.data.entity.TripEntity;
+import com.example.busbooking.data.repository.TripSearchRow;
 import com.example.busbooking.domain.model.Trip;
 import com.example.busbooking.domain.model.RouteSummary;
 import com.example.busbooking.domain.model.VehicleSummary;
@@ -34,6 +35,25 @@ public class TripPersistenceMapper {
                 entity.getStatus(),
                 route,
                 vehicle
+        );
+    }
+
+    public Trip toDomain(TripSearchRow row) {
+        if (row == null) {
+            return null;
+        }
+
+        return new Trip(
+                row.id(),
+                row.routeId(),
+                row.vehicleId(),
+                row.departureTime(),
+                row.arrivalTime(),
+                row.price(),
+                row.availableSeats(),
+                row.status(),
+                new RouteSummary(row.origin(), row.destination(), row.estimatedDurationMinutes()),
+                new VehicleSummary(row.vehicleType(), row.seatCapacity(), row.operatorName())
         );
     }
 }

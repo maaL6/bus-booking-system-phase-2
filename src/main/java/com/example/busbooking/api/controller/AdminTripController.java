@@ -1,5 +1,7 @@
 package com.example.busbooking.api.controller;
 
+import com.example.busbooking.api.dto.common.PageResponse;
+import com.example.busbooking.business.paging.PageQuery;
 import com.example.busbooking.api.dto.trip.*;
 import com.example.busbooking.api.mapper.TripDtoMapper;
 import com.example.busbooking.business.service.TripService;
@@ -28,12 +30,16 @@ public class AdminTripController {
     }
 
     @GetMapping
-    @Operation(summary = "List trips in all states with optional admin filters")
-    public List<TripResponse> list(@RequestParam(required = false) Long routeId,
-                                  @RequestParam(required = false) TripStatus status,
-                                  @RequestParam(required = false)
-                                  @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate departureDate) {
-        return service.listForAdmin(routeId, status, departureDate).stream().map(mapper::toResponse).toList();
+    @Operation(summary = "List trips in all states with optional admin filters",
+            description = "Ordered by departure time. Pages are zero-based; size 1-100 (default 20).")
+    public PageResponse<TripResponse> list(@RequestParam(required = false) Long routeId,
+                                           @RequestParam(required = false) TripStatus status,
+                                           @RequestParam(required = false)
+                                           @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate departureDate,
+                                           @RequestParam(required = false) Integer page,
+                                           @RequestParam(required = false) Integer size) {
+        return PageResponse.of(service.listForAdmin(routeId, status, departureDate, PageQuery.of(page, size)),
+                mapper::toResponse);
     }
 
     @PostMapping

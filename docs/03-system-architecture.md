@@ -40,7 +40,7 @@ flowchart TB
 | Security | `security`, `security/ratelimit` | Xác thực JWT, mã hóa mật khẩu, HMAC OTP, giới hạn tần suất và xử lý lỗi truy cập |
 | Notification | `notification` | Adapter gửi email xác minh qua SMTP |
 | Cross-cutting | `config`, `exception` | Cấu hình ứng dụng, OpenAPI, biểu diễn lỗi HTTP và xử lý exception tập trung |
-| Persistence schema | `src/main/resources/db/migration` | Các migration Flyway cho PostgreSQL (V1–V16 trong cây source được cung cấp) |
+| Persistence schema | `src/main/resources/db/migration` | Các migration Flyway cho PostgreSQL (V1–V18 trong cây source được cung cấp) |
 
 ### API layer
 
@@ -207,7 +207,7 @@ sequenceDiagram
 2. Business sử dụng `UserRepository`, `EmailVerificationRepository` và các port mật khẩu/OTP.
 3. `BCryptPasswordHasher` và `HmacVerificationCodeProvider` là các thành phần hiện thực xử lý bảo mật tương ứng.
 4. `SmtpEmailVerificationSender` kết nối tới dịch vụ SMTP; **Mailpit** có thể đóng vai trò SMTP kiểm thử trong môi trường phát triển.
-5. Khi đăng nhập, JWT được cấp và các request tiếp theo được kiểm tra ở tầng Security.
+5. Khi đăng nhập, JWT được cấp (ký RS256 bằng khóa bí mật RSA của backend) và các request tiếp theo được kiểm tra ở tầng Security.
 
 Cây source có `BootstrapSuperAdminService` và `RoleManagementService`; chi tiết điều kiện tạo SUPER_ADMIN, nâng/hạ quyền và quy tắc xác minh email cần tham chiếu API/kiểm thử hiện hành, thay vì suy ra chỉ từ tên class.
 
@@ -216,7 +216,7 @@ Cây source có `BootstrapSuperAdminService` và `RoleManagementService`; chi ti
 ### Authentication & Authorization
 
 - `SecurityConfig` tổ chức các thành phần Spring Security và quy tắc truy cập HTTP.
-- `JwtAuthenticationFilter`, `JwtService` và `CurrentUserLoader` tham gia xử lý request có Bearer token.
+- `JwtAuthenticationFilter`, `JwtService` và `CurrentUserLoader` tham gia xử lý request có Bearer token. `JwtService` ký token bằng RS256 với khóa bí mật RSA từ `JWT_PRIVATE_KEY` (PKCS#8, tối thiểu 2048 bit) và chỉ chấp nhận RS256 khi kiểm, bằng khóa công khai suy ra từ khóa bí mật; chỉ backend giữ khóa bí mật, thành phần khác muốn kiểm chữ ký chỉ cần khóa công khai. API gateway là thành phần như vậy: nó nhận `JWT_PUBLIC_KEY` (nửa công khai của cùng cặp khóa) và kiểm token với cùng luật trước khi chuyển tiếp ([`09-api-gateway.md`](09-api-gateway.md) mục 9.5).
 - `BCryptPasswordHasher`, `HmacVerificationCodeProvider` tương ứng với mật khẩu và mã OTP.
 - `security/ratelimit` gồm `AuthRateLimitFilter`, `AuthRequestRateLimiter` và cấu hình liên quan đến giới hạn request xác thực.
 - Role nghiệp vụ được biểu diễn bằng `RoleName`; code hiện có các thành phần quản lý role/SUPER_ADMIN. Quyền truy cập cụ thể phải lấy từ `SecurityConfig` và service tương ứng.
@@ -258,7 +258,7 @@ Việc ánh xạ lỗi sang HTTP 400/401/403/404/409 phải căn cứ vào handl
 
 ### Database
 
-Ứng dụng sử dụng **PostgreSQL**; phần `data` sử dụng **Spring Data JPA** cùng **JdbcTemplate** cho OTP/quản lý role; `email_verifications` không có JPA Entity riêng. `Flyway` lưu lịch sử thay đổi schema trong `src/main/resources/db/migration/` với các file V1–V16 theo cây source được cung cấp.
+Ứng dụng sử dụng **PostgreSQL**; phần `data` sử dụng **Spring Data JPA** cùng **JdbcTemplate** cho OTP/quản lý role; `email_verifications` không có JPA Entity riêng. `Flyway` lưu lịch sử thay đổi schema trong `src/main/resources/db/migration/` với các file V1–V18 theo cây source được cung cấp.
 
 Tài liệu thiết kế bảng, khóa ngoại, constraint và index: [`02-database-design.md`](02-database-design.md).
 
@@ -272,6 +272,16 @@ flowchart LR
 ```
 
 - **Chạy ứng dụng:** có thể thực thi Spring Boot trên máy hoặc trong container; chi tiết port, biến môi trường, health check và các service của Docker Compose phải lấy từ cấu hình triển khai thực tế.
-- **Docker/Compose:** phục vụ đóng gói và khởi chạy môi trường phát triển/đánh giá. Không mặc định mọi thành phần ở sơ đồ đều có container riêng.
+- **Docker/Compose:** phục vụ đóng gói và khởi chạy môi trường phát triển/đánh giá. Trong `compose.yaml`, API gateway đứng trước backend và là service **duy nhất** publish cổng ra máy (`8080`); backend, PostgreSQL và Mailpit chỉ nằm trên mạng `internal`, không truy cập được từ máy host:
+
+  ```mermaid
+  flowchart LR
+      C["HTTP Client"] -->|":8080 (edge)"| GW["API Gateway"]
+      GW -->|"app (internal), từ 172.28.10.10"| APP["Spring Boot Backend"]
+      APP -->|"JDBC, data (internal)"| PG[(PostgreSQL)]
+      APP -->|"SMTP, data (internal)"| MAIL["Mailpit"]
+  ```
+
+  Gateway trả lời CORS, kiểm chữ ký access token RS256 trên các route bảo vệ bằng **khóa công khai** (`JWT_PUBLIC_KEY`) và trả `401` ngay ở biên cho token không thể xác thực (backend vẫn tự kiểm token và phân quyền), và ghi `X-Forwarded-For` bằng địa chỉ TCP thật của client; backend chỉ tin header này khi kết nối tới từ địa chỉ cố định của gateway, nên rate limit vẫn tính theo từng client. File `compose.dev.yaml` (chỉ dùng khi chỉ định bằng `-f`) mở lại PostgreSQL `5435`, Mailpit UI `8026` và backend `8086` cho phát triển local, đồng thời bỏ sự cô lập này. Chi tiết: [`09-api-gateway.md`](09-api-gateway.md) mục 9.10 và [`06-running-guide.md`](06-running-guide.md) mục 6.4.
 - **Kaggle CPU:** bài kiểm thử tải Pha 1 chạy Java, PostgreSQL và Locust trong notebook, **không phải sơ đồ triển khai Docker production**. Xem [`../load-tests/README.md`](../load-tests/README.md) để biết baseline.
 

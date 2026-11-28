@@ -1,0 +1,2 @@
+org.springframework.boot.EnvironmentPostProcessor=\
+com.example.busbooking.gateway.support.TestJwtEnvironmentPostProcessor

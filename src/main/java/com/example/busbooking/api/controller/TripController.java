@@ -1,5 +1,8 @@
 package com.example.busbooking.api.controller;
 
+import com.example.busbooking.api.dto.common.PageResponse;
+import com.example.busbooking.business.paging.PageQuery;
+import io.swagger.v3.oas.annotations.Operation;
 import com.example.busbooking.api.dto.trip.TripResponse;
 import com.example.busbooking.api.mapper.TripDtoMapper;
 import com.example.busbooking.business.service.TripService;
@@ -26,20 +29,20 @@ public class TripController {
     }
 
     @GetMapping
-    public ResponseEntity<List<TripResponse>> searchTrips(
+    @Operation(summary = "Search scheduled trips that are still open for booking",
+            description = "Ordered by departure time. Pages are zero-based; size 1-100 (default 20).")
+    public ResponseEntity<PageResponse<TripResponse>> searchTrips(
             @RequestParam(required = false) Long originId,
             @RequestParam(required = false) Long destinationId,
             @RequestParam(required = false)
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
-            LocalDate departureDate) {
+            LocalDate departureDate,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
 
-        List<TripResponse> responses = tripService
-                .searchTrips(originId, destinationId, departureDate)
-                .stream()
-                .map(tripDtoMapper::toResponse)
-                .toList();
-
-        return ResponseEntity.ok(responses);
+        return ResponseEntity.ok(PageResponse.of(
+                tripService.searchTrips(originId, destinationId, departureDate, PageQuery.of(page, size)),
+                tripDtoMapper::toResponse));
     }
 
     @GetMapping("/{tripId}")

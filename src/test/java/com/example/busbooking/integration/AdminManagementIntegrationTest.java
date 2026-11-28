@@ -8,6 +8,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.ObjectMapper;
 import com.example.busbooking.business.command.SaveTripCommand;
@@ -28,6 +29,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class AdminManagementIntegrationTest {
+    // Fixtures use trips departing 2026-11-10; pin "now" before that so they stay bookable.
+    @TestBean java.time.Clock clock;
+
+    static java.time.Clock clock() {
+        return java.time.Clock.fixed(java.time.Instant.parse("2026-11-01T01:00:00Z"), java.time.ZoneOffset.UTC);
+    }
+
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
     @Autowired JwtService jwt;
@@ -98,9 +106,9 @@ class AdminManagementIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, id)).isEqualTo(10);
         assertThat(jdbc.queryForObject("SELECT status FROM trips WHERE id = ?", String.class, id)).isEqualTo("SCHEDULED");
         mvc.perform(get("/api/admin/trips").header("Authorization", token(superAdmin)).param("routeId", route.toString()))
-                .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(id))
-                .andExpect(jsonPath("$[0].route.origin").value("Origin " + suffix))
-                .andExpect(jsonPath("$[0].vehicle.seatCapacity").value(10));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content[0].id").value(id))
+                .andExpect(jsonPath("$.content[0].route.origin").value("Origin " + suffix))
+                .andExpect(jsonPath("$.content[0].vehicle.seatCapacity").value(10));
     }
 
     @Test void listIncludesAllStatesAndCombinesOptionalFilters() throws Exception {
@@ -108,12 +116,12 @@ class AdminManagementIntegrationTest {
         jdbc.update("UPDATE trips SET status = 'COMPLETED' WHERE id = ?", id);
         createTrip();
         mvc.perform(get("/api/admin/trips").header("Authorization", token(admin)).param("routeId", route.toString()))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(2));
         mvc.perform(get("/api/admin/trips").header("Authorization", token(admin)).param("routeId", route.toString())
                 .param("status", "COMPLETED").param("departureDate", "2026-11-10"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(id));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(1)).andExpect(jsonPath("$.content[0].id").value(id));
         mvc.perform(get("/api/admin/trips").header("Authorization", token(admin)).param("routeId", route.toString())
-                .param("departureDate", "2026-11-11")).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+                .param("departureDate", "2026-11-11")).andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(0));
         mvc.perform(get("/api/admin/trips").header("Authorization", token(admin)))
                 .andExpect(status().isOk());
     }
@@ -155,8 +163,8 @@ class AdminManagementIntegrationTest {
 
     @Test void updateVehicleKeepsConfirmedSeatsAndReturnsFreshVehicleMapping() throws Exception {
         Long id = createTrip();
-        var confirmed = bookings.create(user, id, "Passenger", "0901234567", 3);
-        var cancelled = bookings.create(otherUser, id, "Other", "0901234567", 2);
+        var confirmed = bookings.create(user, id, "Passenger", "0901234567", 3, null);
+        var cancelled = bookings.create(otherUser, id, "Other", "0901234567", 2, null);
         bookings.cancel(otherUser, false, cancelled.getId());
         Long replacement = insertVehicle(5);
         mvc.perform(put("/api/admin/trips/" + id).header("Authorization", token(superAdmin))
@@ -173,7 +181,7 @@ class AdminManagementIntegrationTest {
 
     @Test void updatingSameVehiclePreservesReservedSeatsAndBookingPrices() throws Exception {
         Long id = createTrip();
-        bookings.create(user, id, "Passenger", "0901234567", 4);
+        bookings.create(user, id, "Passenger", "0901234567", 4, null);
         mvc.perform(put("/api/admin/trips/" + id).header("Authorization", token(admin))
                 .contentType(APPLICATION_JSON).content(body(vehicle).replace("150000", "200000")))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.availableSeats").value(6));
@@ -182,7 +190,7 @@ class AdminManagementIntegrationTest {
 
     @Test void insufficientCapacityRollsBackTripAndPreservesBooking() throws Exception {
         Long id = createTrip();
-        var booking = bookings.create(user, id, "Passenger", "0901234567", 4);
+        var booking = bookings.create(user, id, "Passenger", "0901234567", 4, null);
         Long replacement = insertVehicle(3);
         mvc.perform(put("/api/admin/trips/" + id).header("Authorization", token(admin))
                 .contentType(APPLICATION_JSON).content(body(replacement).replace("150000", "200000")))
@@ -277,10 +285,10 @@ class AdminManagementIntegrationTest {
 
     @Test @Tag("concurrency") void bookingWaitsForVehicleChangeAndCannotOversellNewCapacity() throws Exception {
         Long id = createTrip();
-        bookings.create(user, id, "First", "0901234567", 3);
+        bookings.create(user, id, "First", "0901234567", 3, null);
         Long replacement = insertVehicle(5);
         Throwable failure = compete(() -> trips.update(id, command(replacement)),
-                () -> bookings.create(otherUser, id, "Other", "0901234567", 3));
+                () -> bookings.create(otherUser, id, "Other", "0901234567", 3, null));
         assertThat(failure).isInstanceOf(InsufficientSeatsException.class);
         assertThat(jdbc.queryForObject("SELECT vehicle_id FROM trips WHERE id = ?", Long.class, id)).isEqualTo(replacement);
         assertSeatInvariant(id, 5, 3);
@@ -289,7 +297,7 @@ class AdminManagementIntegrationTest {
     @Test @Tag("concurrency") void vehicleChangeWaitsForBookingThenRejectsInsufficientCapacity() throws Exception {
         Long id = createTrip();
         Long replacement = insertVehicle(3);
-        Throwable failure = compete(() -> bookings.create(user, id, "First", "0901234567", 4),
+        Throwable failure = compete(() -> bookings.create(user, id, "First", "0901234567", 4, null),
                 () -> trips.update(id, command(replacement)));
         assertThat(failure).isInstanceOf(TripConflictException.class);
         assertThat(jdbc.queryForObject("SELECT vehicle_id FROM trips WHERE id = ?", Long.class, id)).isEqualTo(vehicle);
@@ -298,7 +306,7 @@ class AdminManagementIntegrationTest {
 
     @Test void softCancelIsIdempotentAndKeepsCancelledBookingHistory() throws Exception {
         Long id = createTrip();
-        var cancelledBooking = bookings.create(user, id, "Passenger", "0901234567", 2);
+        var cancelledBooking = bookings.create(user, id, "Passenger", "0901234567", 2, null);
         bookings.cancel(user, false, cancelledBooking.getId());
         for (Long actor : List.of(admin, superAdmin)) {
             mvc.perform(delete("/api/admin/trips/" + id).header("Authorization", token(actor)))
@@ -312,7 +320,7 @@ class AdminManagementIntegrationTest {
 
     @Test void confirmedBookingPreventsCancellationWithoutChangingAnything() throws Exception {
         Long id = createTrip();
-        var confirmed = bookings.create(user, id, "Passenger", "0901234567", 2);
+        var confirmed = bookings.create(user, id, "Passenger", "0901234567", 2, null);
         mvc.perform(delete("/api/admin/trips/" + id).header("Authorization", token(admin)))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("TRIP_CONFLICT"));
         assertThat(jdbc.queryForObject("SELECT status FROM trips WHERE id = ?", String.class, id)).isEqualTo("SCHEDULED");
@@ -334,7 +342,7 @@ class AdminManagementIntegrationTest {
     @Test @Tag("concurrency") void bookingWaitsForCancellationAndCannotBookCancelledTrip() throws Exception {
         Long id = createTrip();
         Throwable failure = compete(() -> trips.cancel(id),
-                () -> bookings.create(user, id, "Passenger", "0901234567", 1));
+                () -> bookings.create(user, id, "Passenger", "0901234567", 1, null));
         assertThat(failure).isInstanceOf(BusinessException.class);
         assertThat(jdbc.queryForObject("SELECT status FROM trips WHERE id = ?", String.class, id)).isEqualTo("CANCELLED");
         assertSeatInvariant(id, 10, 0);
@@ -342,7 +350,7 @@ class AdminManagementIntegrationTest {
 
     @Test @Tag("concurrency") void cancellationWaitsForBookingAndThenRejectsConfirmedBooking() throws Exception {
         Long id = createTrip();
-        Throwable failure = compete(() -> bookings.create(user, id, "Passenger", "0901234567", 1),
+        Throwable failure = compete(() -> bookings.create(user, id, "Passenger", "0901234567", 1, null),
                 () -> trips.cancel(id));
         assertThat(failure).isInstanceOf(TripConflictException.class);
         assertThat(jdbc.queryForObject("SELECT status FROM trips WHERE id = ?", String.class, id)).isEqualTo("SCHEDULED");
@@ -351,9 +359,9 @@ class AdminManagementIntegrationTest {
 
     @Test @Tag("concurrency") void twoDifferentUsersCannotBookTheFinalSeat() throws Exception {
         Long id = createTrip();
-        bookings.create(user, id, "Existing", "0901234567", 9);
-        Throwable failure = compete(() -> bookings.create(user, id, "First", "0901234567", 1),
-                () -> bookings.create(otherUser, id, "Second", "0901234567", 1));
+        bookings.create(user, id, "Existing", "0901234567", 9, null);
+        Throwable failure = compete(() -> bookings.create(user, id, "First", "0901234567", 1, null),
+                () -> bookings.create(otherUser, id, "Second", "0901234567", 1, null));
         assertThat(failure).isInstanceOf(InsufficientSeatsException.class);
         assertSeatInvariant(id, 10, 10);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM bookings WHERE trip_id = ? AND user_id = ?", Integer.class, id, otherUser)).isZero();
@@ -361,24 +369,24 @@ class AdminManagementIntegrationTest {
 
     @Test void adminBookingListIncludesMultipleUsersAndCombinesFiltersWithoutSecrets() throws Exception {
         Long id = createTrip();
-        var first = bookings.create(user, id, "First", "0901234567", 2);
-        var second = bookings.create(otherUser, id, "Second", "0901234567", 1);
+        var first = bookings.create(user, id, "First", "0901234567", 2, null);
+        var second = bookings.create(otherUser, id, "Second", "0901234567", 1, null);
         bookings.cancel(otherUser, false, second.getId());
         for (Long actor : List.of(admin, superAdmin)) {
             mvc.perform(get("/api/admin/bookings").header("Authorization", token(actor)).param("tripId", id.toString()))
-                    .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2))
-                    .andExpect(jsonPath("$[0].password").doesNotExist())
-                    .andExpect(jsonPath("$[0].email").doesNotExist())
-                    .andExpect(jsonPath("$[0].user").doesNotExist());
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(2))
+                    .andExpect(jsonPath("$.content[0].password").doesNotExist())
+                    .andExpect(jsonPath("$.content[0].email").doesNotExist())
+                    .andExpect(jsonPath("$.content[0].user").doesNotExist());
         }
         mvc.perform(get("/api/admin/bookings").header("Authorization", token(admin)).param("userId", user.toString())
                 .param("tripId", id.toString()).param("status", "CONFIRMED"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
-                .andExpect(jsonPath("$[0].id").value(first.getId()));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].id").value(first.getId()));
         mvc.perform(get("/api/admin/bookings").header("Authorization", token(admin)).param("status", "CANCELLED")
-                .param("userId", otherUser.toString())).andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(second.getId()));
+                .param("userId", otherUser.toString())).andExpect(status().isOk()).andExpect(jsonPath("$.content[0].id").value(second.getId()));
         mvc.perform(get("/api/admin/bookings").header("Authorization", token(admin)).param("userId", user.toString())
-                .param("status", "CANCELLED")).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+                .param("status", "CANCELLED")).andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(0));
         mvc.perform(get("/api/admin/bookings").header("Authorization", token(superAdmin))).andExpect(status().isOk());
     }
 
@@ -395,7 +403,7 @@ class AdminManagementIntegrationTest {
     @Test void bothAdminRolesUseExistingBookingDetailAndCancellationWhileUserOwnershipRemainsEnforced() throws Exception {
         Long id = createTrip();
         for (Long actor : List.of(admin, superAdmin)) {
-            var booking = bookings.create(user, id, "Passenger", "0901234567", 1);
+            var booking = bookings.create(user, id, "Passenger", "0901234567", 1, null);
             mvc.perform(get("/api/bookings/" + booking.getId()).header("Authorization", token(otherUser)))
                     .andExpect(status().isForbidden());
             mvc.perform(delete("/api/bookings/" + booking.getId()).header("Authorization", token(otherUser)))
@@ -428,7 +436,7 @@ class AdminManagementIntegrationTest {
 
     @Test void flushedTripUpdateRollsBackVehicleSeatsAndPriceWhenTransactionFails() throws Exception {
         Long id = createTrip();
-        bookings.create(user, id, "Passenger", "0901234567", 3);
+        bookings.create(user, id, "Passenger", "0901234567", 3, null);
         Long replacement = insertVehicle(5);
         assertThatThrownBy(() -> new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
             trips.update(id, command(replacement));
@@ -440,7 +448,7 @@ class AdminManagementIntegrationTest {
 
     @Test void refreshingChangedTripPreservesOtherManagedEntitiesAndTheirPendingChanges() throws Exception {
         Long id = createTrip();
-        var booking = bookings.create(user, id, "Passenger", "0901234567", 3);
+        var booking = bookings.create(user, id, "Passenger", "0901234567", 3, null);
         Long replacement = insertVehicle(5);
         new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
             var managedBooking = entityManager.find(com.example.busbooking.data.entity.BookingEntity.class, booking.getId());
