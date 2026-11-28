@@ -4,16 +4,22 @@ import com.example.busbooking.gateway.error.GatewayErrorHandler;
 import com.example.busbooking.gateway.error.GatewayErrorWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.cloud.gateway.route.Route;
 import org.springframework.cloud.gateway.support.ServerWebExchangeUtils;
 import org.springframework.core.Ordered;
+import org.reactivestreams.Publisher;
+import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.server.reactive.ServerHttpResponseDecorator;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebFilter;
 import org.springframework.web.server.WebFilterChain;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
 
@@ -52,9 +58,77 @@ public class AccessLogFilter implements WebFilter, Ordered {
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
         long started = System.nanoTime();
-        return chain.filter(exchange)
-                .onErrorResume(ex -> errorHandler.handle(exchange, ex))
-                .doFinally(signal -> log(exchange, started, signal));
+        ServerWebExchange observed = exchange.mutate().response(new AbortDetectingResponse(exchange)).build();
+        return chain.filter(observed)
+                .onErrorResume(ex -> errorHandler.handle(observed, ex))
+                .doFinally(signal -> log(observed, started, signal));
+    }
+
+    /**
+     * Marks the exchange as a client abort when the body being written to the client is cancelled
+     * before it ended. That only happens when the client connection goes away mid-response. How the
+     * exchange then ends depends on the platform: with kqueue (macOS) the server cancels it, which
+     * {@link #log} sees as {@link SignalType#CANCEL}; on Linux the failed write is absorbed and the
+     * exchange completes normally, so without this mark a reset mid-response would be logged as
+     * {@code status=200}.
+     *
+     * <p>A cancel that arrives once the body has ended is not a client abort, and is ignored: Spring's
+     * {@code ChannelSendOperator} passes a body error on and then cancels the body anyway
+     * ({@code WriteCompletionBarrier.onError}), and under {@link #writeAndFlushWith} {@code concatMap}
+     * cancels the group being written when the outer publisher fails (and the outer publisher when a
+     * group fails). Each write therefore keeps its own {@link BodyState}. The operators recording the
+     * terminal signals sit upstream of the cancel hook, so a completion or error is recorded before the
+     * downstream reacts to it with a cancel.
+     */
+    static final class AbortDetectingResponse extends ServerHttpResponseDecorator {
+
+        private final ServerWebExchange exchange;
+
+        AbortDetectingResponse(ServerWebExchange exchange) {
+            super(exchange.getResponse());
+            this.exchange = exchange;
+        }
+
+        @Override
+        public Mono<Void> writeWith(Publisher<? extends DataBuffer> body) {
+            return super.writeWith(new BodyState().watch(body));
+        }
+
+        @Override
+        public Mono<Void> writeAndFlushWith(Publisher<? extends Publisher<? extends DataBuffer>> body) {
+            BodyState state = new BodyState();
+            return super.writeAndFlushWith(state.watch(body).map(state::watch));
+        }
+
+        /**
+         * What one write has seen of its body: how many of its publishers (the body, or the outer
+         * publisher and each group it emitted) have been handed to the write and not yet completed, and
+         * whether any of them failed. The body is unfinished while one is open and none failed; only
+         * then is a cancel a client abort.
+         */
+        private final class BodyState {
+
+            private final AtomicInteger open = new AtomicInteger();
+            private final AtomicBoolean failed = new AtomicBoolean();
+
+            <T> Flux<T> watch(Publisher<T> publisher) {
+                // Counted when handed over rather than on subscribe, so a group the outer publisher
+                // emitted but concatMap has not subscribed to yet still counts as unfinished body.
+                open.incrementAndGet();
+                return Flux.from(publisher)
+                        .doOnComplete(open::decrementAndGet)
+                        .doOnError(ex -> failed.set(true))
+                        .doOnCancel(() -> {
+                            if (!failed.get() && open.get() > 0) {
+                                markClientAbort();
+                            }
+                        });
+            }
+        }
+
+        private void markClientAbort() {
+            exchange.getAttributes().put(GatewayErrorHandler.CLIENT_ABORT_ATTRIBUTE, Boolean.TRUE);
+        }
     }
 
     private static void log(ServerWebExchange exchange, long started, SignalType signal) {
@@ -64,13 +138,17 @@ public class AccessLogFilter implements WebFilter, Ordered {
         String method = exchange.getRequest().getMethod().name();
         String rawPath = exchange.getRequest().getURI().getRawPath();
         String routeId = route != null ? route.getId() : "-";
-        if (signal == SignalType.CANCEL
-                || Boolean.TRUE.equals(exchange.getAttribute(GatewayErrorHandler.CLIENT_ABORT_ATTRIBUTE))) {
+        String error = exchange.getAttribute(GatewayErrorWriter.ERROR_ATTRIBUTE);
+        // A gateway error whose response was already committed is what the client got (or, once body
+        // bytes went out, what cut the response short): a later cancel or abort mark must not hide it.
+        // GatewayErrorHandler never records an error when it classifies the failure as CLIENT_ABORT.
+        boolean errorWritten = error != null && exchange.getResponse().isCommitted();
+        if (!errorWritten && (signal == SignalType.CANCEL
+                || Boolean.TRUE.equals(exchange.getAttribute(GatewayErrorHandler.CLIENT_ABORT_ATTRIBUTE)))) {
             write(requestId, method, rawPath, routeId, 499, durationMs, "CLIENT_ABORT", false);
             return;
         }
         HttpStatusCode status = exchange.getResponse().getStatusCode();
-        String error = exchange.getAttribute(GatewayErrorWriter.ERROR_ATTRIBUTE);
         write(requestId, method, rawPath, routeId, status != null ? status.value() : 200, durationMs, error,
                 error != null);
     }

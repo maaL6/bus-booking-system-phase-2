@@ -75,7 +75,7 @@ src/main/java/com/example/busbooking/
 **Cần có:** JDK 21, PostgreSQL, SMTP (có thể dùng Mailpit) và source code chứa `pom.xml`, `mvnw.cmd`.
 
 1. Chuẩn bị database PostgreSQL và SMTP; xác nhận địa chỉ/cổng đang sử dụng.
-2. Cấu hình biến môi trường `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_PRIVATE_KEY`, `EMAIL_OTP_SECRET` và `SMTP_*` theo [Running Guide](docs/06-running-guide.md). `JWT_PRIVATE_KEY` là khóa bí mật RSA (PKCS#8, tối thiểu 2048 bit, Base64 một dòng) dùng ký access token RS256, độc lập với secret OTP; biến secret HS256 cũ đã bị bỏ, người dùng có token cũ phải đăng nhập lại; **Spring Boot chạy trực tiếp không tự đọc `.env`**.
+2. Cấu hình biến môi trường `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_PRIVATE_KEY`, `EMAIL_OTP_SECRET` và `SMTP_*` theo [Running Guide](docs/06-running-guide.md). `JWT_PRIVATE_KEY` là khóa bí mật RSA (PKCS#8, tối thiểu 2048 bit, Base64 một dòng) dùng ký access token RS256, độc lập với secret OTP; biến secret HS256 cũ đã bị bỏ, người dùng có token cũ phải đăng nhập lại. API gateway (Docker Compose) chỉ nhận nửa công khai của cùng cặp khóa qua `JWT_PUBLIC_KEY` để kiểm token ở biên; hai khóa lệch cặp làm mọi request tới endpoint cần đăng nhập nhận `401` tại gateway; **Spring Boot chạy trực tiếp không tự đọc `.env`**.
 3. Từ thư mục gốc repository, chạy:
 
    ```powershell
@@ -83,7 +83,7 @@ src/main/java/com/example/busbooking/
    .\mvnw.cmd spring-boot:run
    ```
 
-Khi kết nối database thành công, **Flyway kiểm tra/áp dụng các migration** khi ứng dụng khởi động. Với cấu hình local cổng `8085`, mở [Swagger UI](http://localhost:8085/swagger-ui/index.html) để thử API. Repository có `compose.yaml` cho PostgreSQL, backend và Mailpit; backend publish cổng `8086`. Xem cổng, bootstrap và hạn chế SMTP của profile `dev` tại [Running Guide](docs/06-running-guide.md).
+Khi kết nối database thành công, **Flyway kiểm tra/áp dụng các migration** khi ứng dụng khởi động. Với cấu hình local cổng `8085`, mở [Swagger UI](http://localhost:8085/swagger-ui/index.html) để thử API. Repository có `compose.yaml` với các service `gateway` (API gateway), `redis-edge` (Redis của rate limit ở gateway, chỉ gateway kết nối được), `backend`, `postgres` và `mailpit`; biến môi trường cho Compose lấy từ `.env.docker.example` (`.env.example` dành cho chạy bằng Maven). Chỉ gateway publish cổng `8080` (API tại `http://localhost:8080/api`); `redis-edge`, backend, PostgreSQL và Mailpit không truy cập được từ máy host. Khi cần truy cập trực tiếp cho phát triển local, chạy kèm `compose.dev.yaml` (`docker compose -f compose.yaml -f compose.dev.yaml up -d`) để mở lại backend `8086`, PostgreSQL `5435` và Mailpit UI `8026`; overlay này bỏ sự cô lập mạng, chỉ dùng ở máy phát triển. Xem cổng, bootstrap và hạn chế SMTP của profile `dev` tại [Running Guide](docs/06-running-guide.md), gateway và mạng Compose tại [API Gateway](docs/09-api-gateway.md).
 
 ## 5. API và kiểm thử
 

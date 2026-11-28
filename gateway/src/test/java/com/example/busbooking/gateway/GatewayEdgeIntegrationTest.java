@@ -12,6 +12,7 @@ import com.example.busbooking.gateway.support.RawHttp;
 import com.example.busbooking.gateway.support.StubBackend;
 import com.example.busbooking.gateway.support.StubBackend.RecordedRequest;
 import com.example.busbooking.gateway.support.StubBackend.StubResponse;
+import com.example.busbooking.gateway.support.TestJwt;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -40,7 +41,10 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "management.server.port=0")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "management.server.port=0",
+        // The Origin pass-through test needs an origin the edge CORS check allows.
+        "gateway.cors.allowed-origins=https://app.example.test"})
 class GatewayEdgeIntegrationTest {
 
     static final StubBackend stub = StubBackend.start();
@@ -117,6 +121,29 @@ class GatewayEdgeIntegrationTest {
         assertThat(response.statusCode()).isEqualTo(200);
         String requestId = assertEdgeResponseHeaders(headers(response));
         assertThat(requestId).isEqualTo(stub.onlyRequest().header("X-Request-Id").orElseThrow());
+    }
+
+    @Test
+    void plainHttpResponsesHaveNoHsts() {
+        HttpResponse<String> routed = http.get("/api/trips");
+        HttpResponse<String> notFound = http.get("/api/unknown");
+
+        assertThat(routed.statusCode()).isEqualTo(200);
+        assertThat(headers(routed).apply("Strict-Transport-Security")).isEmpty();
+        assertThat(notFound.statusCode()).isEqualTo(404);
+        assertThat(headers(notFound).apply("Strict-Transport-Security")).isEmpty();
+    }
+
+    @Test
+    void hstsFromTheBackendIsRemovedOverPlainHttp() {
+        // HSTS over plain HTTP is meaningless, and the backend is not the one who decides it.
+        stub.respond("GET", "/api/trips", StubResponse.json(200, "{\"content\":[]}")
+                .withHeader("Strict-Transport-Security", "max-age=31536000"));
+
+        HttpResponse<String> response = http.get("/api/trips");
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(headers(response).apply("Strict-Transport-Security")).isEmpty();
     }
 
     @Test
@@ -199,16 +226,17 @@ class GatewayEdgeIntegrationTest {
 
     @Test
     void authorizationIdempotencyKeyAndOriginReachBackendUnchanged() {
+        String authorization = TestJwt.bearer();
         HttpResponse<String> response = http.send(http.request("/api/bookings")
                 .header("Content-Type", "application/json")
-                .header("Authorization", "Bearer aaa.bbb.ccc")
+                .header("Authorization", authorization)
                 .header("Idempotency-Key", "6f1c2e8a-key")
                 .header("Origin", "https://app.example.test")
                 .POST(HttpRequest.BodyPublishers.ofString("{}")).build());
 
         assertThat(response.statusCode()).isEqualTo(200);
         RecordedRequest received = stub.onlyRequest();
-        assertThat(received.headers("Authorization")).containsExactly("Bearer aaa.bbb.ccc");
+        assertThat(received.headers("Authorization")).containsExactly(authorization);
         assertThat(received.headers("Idempotency-Key")).containsExactly("6f1c2e8a-key");
         assertThat(received.headers("Origin")).containsExactly("https://app.example.test");
     }
@@ -287,25 +315,32 @@ class GatewayEdgeIntegrationTest {
 
     @Test
     void bodiesOnBodylessRoutesAre413() {
-        RawHttp.Response declared = RawHttp.exchange(port, """
+        // Rejected from the declared length alone, so the body is never sent.
+        RawHttp.Response declared = RawHttp.headOnly(port, """
                 GET /api/trips HTTP/1.1\r
                 Host: 127.0.0.1\r
-                Content-Length: 5""", "hello".getBytes(StandardCharsets.US_ASCII));
+                Content-Length: 5""");
         assertGatewayError(declared.status(), declared::headers, declared.bodyText(),
                 413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/trips");
 
+        // A chunked body is only counted while it is forwarded, which on a protected route happens after
+        // RequireJwt: with a valid token it is a 413 (without one it is a 401, see EdgeJwtIntegrationTest).
         RawHttp.Response chunkedDelete = RawHttp.exchange(port, """
                 DELETE /api/bookings/1 HTTP/1.1\r
                 Host: 127.0.0.1\r
-                Transfer-Encoding: chunked""", chunked("x".repeat(100).getBytes(StandardCharsets.US_ASCII), 50));
+                Authorization: %s\r
+                Transfer-Encoding: chunked""".formatted(TestJwt.bearer()),
+                chunked("x".repeat(100).getBytes(StandardCharsets.US_ASCII), 50));
         assertGatewayError(chunkedDelete.status(), chunkedDelete::headers, chunkedDelete.bodyText(),
                 413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/bookings/1");
 
-        RawHttp.Response selfRead = RawHttp.exchange(port, """
+        // A declared Content-Length over the limit is a 413 before the token is looked at (none is sent).
+        RawHttp.Response selfRead = RawHttp.headOnly(port, """
                 GET /api/users/me HTTP/1.1\r
                 Host: 127.0.0.1\r
-                Content-Length: 2""", "{}".getBytes(StandardCharsets.US_ASCII));
-        assertThat(selfRead.status()).isEqualTo(413);
+                Content-Length: 2""");
+        assertGatewayError(selfRead.status(), selfRead::headers, selfRead.bodyText(),
+                413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/users/me");
 
         Awaitility.await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2))
                 .untilAsserted(() -> assertThat(stub.requests()).isEmpty());
@@ -317,23 +352,48 @@ class GatewayEdgeIntegrationTest {
                 GET /api/trips HTTP/1.1\r
                 Host: 127.0.0.1\r
                 Content-Length: 0""", new byte[0]).status()).isEqualTo(200);
-        assertThat(RawHttp.get(port, "/api/users/me").status()).isEqualTo(200);
-        assertThat(RawHttp.exchange(port, "DELETE /api/bookings/1 HTTP/1.1\r\nHost: 127.0.0.1", new byte[0])
-                .status()).isEqualTo(200);
+        assertThat(RawHttp.exchange(port, "GET /api/users/me HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: "
+                + TestJwt.bearer(), new byte[0]).status()).isEqualTo(200);
+        assertThat(RawHttp.exchange(port, "DELETE /api/bookings/1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: "
+                + TestJwt.bearer(), new byte[0]).status()).isEqualTo(200);
         assertThat(stub.requests()).hasSize(3);
     }
 
     @Test
     void declaredBodyOverLimitIs413() {
-        RawHttp.Response response = RawHttp.exchange(port, """
+        // Rejected from the declared length alone: the body is never sent, and the read would time out
+        // if the gateway waited for it.
+        RawHttp.Response response = RawHttp.headOnly(port, """
                 POST /api/auth/login HTTP/1.1\r
                 Host: 127.0.0.1\r
                 Content-Type: application/json\r
-                Content-Length: 4097""", jsonOfSize(4097));
+                Content-Length: 4097""");
 
         assertGatewayError(response.status(), response::headers, response.bodyText(),
                 413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/auth/login");
         assertThat(stub.requests()).isEmpty();
+    }
+
+    @Test
+    void keepAliveClientSendingACompleteOverLimitBodyReads413AndKeepsItsConnection() throws IOException {
+        // The common real case: a keep-alive client writes the whole body it declared before reading.
+        byte[] body = jsonOfSize(4097);
+        try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)) {
+            RawHttp.Response response = RawHttp.exchange(socket, """
+                    POST /api/auth/login HTTP/1.1\r
+                    Host: 127.0.0.1\r
+                    Content-Type: application/json\r
+                    Content-Length: %d""".formatted(body.length), body);
+            assertGatewayError(response.status(), response::headers, response.bodyText(),
+                    413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/auth/login");
+            assertThat(stub.requests()).isEmpty();
+
+            // The unread body was discarded, not parsed as a request: the same connection serves the next one.
+            RawHttp.Response next = RawHttp.exchange(socket, "GET /api/trips HTTP/1.1\r\nHost: 127.0.0.1",
+                    new byte[0]);
+            assertThat(next.status()).isEqualTo(200);
+            assertThat(stub.onlyRequest().rawPath()).isEqualTo("/api/trips");
+        }
     }
 
     @Test
@@ -378,6 +438,7 @@ class GatewayEdgeIntegrationTest {
         byte[] atLimit = jsonOfSize(16384);
         HttpResponse<String> passes = http.send(http.request("/api/admin/locations")
                 .header("Content-Type", "application/json")
+                .header("Authorization", TestJwt.bearer())
                 .POST(HttpRequest.BodyPublishers.ofByteArray(atLimit)).build());
         assertThat(passes.statusCode()).isEqualTo(200);
         assertThat(stub.onlyRequest().body()).isEqualTo(atLimit);
@@ -418,6 +479,7 @@ class GatewayEdgeIntegrationTest {
     void jsonWithCharsetPasses() {
         HttpResponse<String> response = http.send(http.request("/api/bookings")
                 .header("Content-Type", "application/json;charset=UTF-8")
+                .header("Authorization", TestJwt.bearer())
                 .POST(HttpRequest.BodyPublishers.ofString("{}")).build());
 
         assertThat(response.statusCode()).isEqualTo(200);
@@ -426,12 +488,15 @@ class GatewayEdgeIntegrationTest {
 
     @Test
     void bodylessDeleteNeedsNoContentType() {
-        assertThat(http.send(http.request("/api/bookings/1").DELETE().build()).statusCode()).isEqualTo(200);
+        assertThat(http.send(http.request("/api/bookings/1").header("Authorization", TestJwt.bearer()).DELETE().build())
+                .statusCode()).isEqualTo(200);
         assertThat(stub.onlyRequest().method()).isEqualTo("DELETE");
 
         stub.reset();
-        assertThat(http.send(http.request("/api/admin/trips/1").DELETE().build()).statusCode()).isEqualTo(200);
-        assertThat(http.get("/api/admin/trips?page=0").statusCode()).isEqualTo(200);
+        assertThat(http.send(http.request("/api/admin/trips/1").header("Authorization", TestJwt.bearer()).DELETE().build())
+                .statusCode()).isEqualTo(200);
+        assertThat(http.send(http.request("/api/admin/trips?page=0").header("Authorization", TestJwt.bearer()).GET().build())
+                .statusCode()).isEqualTo(200);
         assertThat(stub.requests()).hasSize(2);
     }
 

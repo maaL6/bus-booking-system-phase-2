@@ -12,11 +12,14 @@ import reactor.core.publisher.Mono;
  * Marks errors raised by the upstream call itself, so {@link GatewayErrorHandler} can tell them from
  * bugs in the gateway.
  *
- * <p>It runs immediately before {@link NettyRoutingFilter}, so the only work inside the span it
- * observes is sending the request to the backend and receiving the response headers. Failures
- * there include connect errors, resets, and the backend client codec rejecting a malformed response
- * (an {@code IllegalArgumentException} for a bad status line, a {@code TooLongHttpHeaderException}
- * for oversized headers). Those exception types alone cannot be told apart from a gateway bug, which
+ * <p>It runs immediately before {@link NettyRoutingFilter}, so the work inside the span it observes
+ * is sending the request to the backend and receiving the response headers, together with the
+ * {@code HttpHeadersFilter}s that {@link NettyRoutingFilter} applies to the request and response
+ * headers ({@code RemoveHopByHopHeadersFilter}, {@code ForwardedHeadersWriter},
+ * {@code UpstreamCorsHeadersFilter}): a bug in one of those is therefore reported as a 502, not a
+ * 500. Upstream failures include connect errors, resets, and the backend client codec rejecting a
+ * malformed response (an {@code IllegalArgumentException} for a bad status line, a
+ * {@code TooLongHttpHeaderException} for oversized headers). Those exception types alone cannot be told apart from a gateway bug, which
  * is why the marker exists. Writing the response to the client happens later, in
  * {@code NettyWriteResponseFilter} (order -1), outside this span.
  */

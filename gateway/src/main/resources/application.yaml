@@ -15,6 +15,15 @@ server:
 spring:
   application:
     name: busbooking-gateway
+  data:
+    redis:
+      # Redis for the edge rate limit only (docs/09-api-gateway.md). The password is never logged.
+      host: ${REDIS_EDGE_HOST:localhost}
+      port: ${REDIS_EDGE_PORT:6379}
+      password: ${REDIS_EDGE_PASSWORD:}
+      # Longest wait for Redis per request (command and, on a cold connection, connecting); then fail-open.
+      timeout: ${REDIS_EDGE_TIMEOUT_MS:50}ms
+      connect-timeout: 1s
   web:
     resources:
       # No static content: every path without a route is a JSON 404.
@@ -43,6 +52,9 @@ spring:
           # Route IDs are a contract (JWT and rate-limit filters attach by ID). Response timeouts
           # are per route (metadata.response-timeout, milliseconds). No retries, no circuit breaker.
           # The "docs" route is defined in GatewayApplication and exists only when gateway.docs-enabled=true.
+          # RequireJwt (protected routes) comes after them so 413 and 415 are decided before the token.
+          # EdgeRateLimit=<key>, <replenishRate>, <burstCapacity>, <requestedTokens> comes last: only
+          # requests that would reach the backend are counted, and a per-user key needs RequireJwt's subject.
           routes:
             - id: catalog-read
               uri: ${gateway.backend-uri}
@@ -52,6 +64,7 @@ spring:
               filters:
                 # No body is expected on this route; any body is a 413.
                 - MaxBodySize=0
+                - EdgeRateLimit=ip, 20, 40, 1
               metadata:
                 response-timeout: 3000
             - id: auth-register
@@ -62,6 +75,7 @@ spring:
               filters:
                 - MaxBodySize=4096
                 - RequireJson
+                - EdgeRateLimit=ip, 1, 60, 12
               metadata:
                 response-timeout: 10000
             - id: auth-login
@@ -72,6 +86,7 @@ spring:
               filters:
                 - MaxBodySize=4096
                 - RequireJson
+                - EdgeRateLimit=ip, 1, 60, 6
               metadata:
                 response-timeout: 10000
             - id: auth-verify-email
@@ -82,6 +97,7 @@ spring:
               filters:
                 - MaxBodySize=4096
                 - RequireJson
+                - EdgeRateLimit=ip, 1, 60, 3
               metadata:
                 response-timeout: 10000
             - id: auth-resend-verification
@@ -92,6 +108,7 @@ spring:
               filters:
                 - MaxBodySize=4096
                 - RequireJson
+                - EdgeRateLimit=ip, 1, 60, 12
               metadata:
                 response-timeout: 10000
             - id: self-read
@@ -102,6 +119,8 @@ spring:
               filters:
                 # No body is expected on this route; any body is a 413.
                 - MaxBodySize=0
+                - RequireJwt
+                - EdgeRateLimit=user, 10, 20, 1
               metadata:
                 response-timeout: 3000
             - id: self-update
@@ -112,6 +131,8 @@ spring:
               filters:
                 - MaxBodySize=4096
                 - RequireJson
+                - RequireJwt
+                - EdgeRateLimit=user, 10, 20, 1
               metadata:
                 response-timeout: 3000
             - id: booking-create
@@ -122,6 +143,8 @@ spring:
               filters:
                 - MaxBodySize=4096
                 - RequireJson
+                - RequireJwt
+                - EdgeRateLimit=user, 1, 10, 2
               metadata:
                 response-timeout: 5000
             - id: booking-read-cancel
@@ -132,6 +155,8 @@ spring:
               filters:
                 # No body is expected on this route; any body is a 413.
                 - MaxBodySize=0
+                - RequireJwt
+                - EdgeRateLimit=user, 10, 20, 1
               metadata:
                 response-timeout: 5000
             - id: admin
@@ -145,6 +170,8 @@ spring:
                 # Only POST and PUT must carry JSON (RequireJson also checks PATCH, which this route does not
                 # accept); GET and DELETE pass without a body.
                 - RequireJson
+                - RequireJwt
+                - EdgeRateLimit=user, 20, 40, 1
               metadata:
                 response-timeout: 5000
 
@@ -153,6 +180,23 @@ gateway:
   upstream-read-idle-timeout: 30s
   backend-uri: ${BACKEND_URI:http://localhost:8085}
   docs-enabled: ${GATEWAY_DOCS_ENABLED:false}
+  rate-limit:
+    # Off: EdgeRateLimit lets every request through and Redis is never contacted.
+    enabled: ${GATEWAY_RATE_LIMIT_ENABLED:true}
+    # At most one "rate limiter unavailable" warning per interval, with the count of suppressed ones.
+    failure-log-interval: 10s
+  tls:
+    # Strict-Transport-Security max-age, only ever sent over a TLS connection (profile "tls").
+    # 0 sends no HSTS header at all; use it for local/dev. A negative value fails startup.
+    hsts-max-age-seconds: ${GATEWAY_HSTS_MAX_AGE_SECONDS:31536000}
+  jwt:
+    # Base64 (one line) of the backend's RSA public key, X.509 DER. Required: startup fails without it.
+    # The gateway only rejects tokens that could never authenticate; the backend still verifies them.
+    public-key: ${JWT_PUBLIC_KEY}
+    issuer: ${JWT_ISSUER:busbooking}
+  cors:
+    # Comma-separated exact origins for /api/** (no wildcard). Empty: every cross-origin request is a 403.
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:}
 
 management:
   server:
@@ -162,6 +206,10 @@ management:
     web:
       exposure:
         include: health
+  health:
+    redis:
+      # A rate-limiter outage degrades the gateway (fail-open) but must not take it out of service.
+      enabled: false
   endpoint:
     health:
       probes:
@@ -175,3 +223,6 @@ logging:
     reactor.netty.http.client.HttpClientConnect: ERROR
     # Deprecation notice about Spring Cloud Gateway's own property classes, three times per start.
     org.hibernate.validator.internal.metadata.aggregated.CascadingMetaDataBuilder: ERROR
+    # macOS only (development machines): Lettuce's DNS resolver logs an ERROR at startup because the
+    # native macOS DNS library is absent, then falls back to the system resolver, which is fine.
+    io.netty.resolver.dns.DnsServerAddressStreamProviders: OFF

@@ -74,7 +74,7 @@ jobs:
           retention-days: 7
 
   # The gateway is a separate Maven project (gateway/pom.xml); its tests use a stub backend and
-  # need no database.
+  # need no database. The rate-limit tests start redis:7.4 with Testcontainers (Docker on the runner).
   gateway:
     name: Gateway build & test
     runs-on: ubuntu-latest
@@ -100,9 +100,44 @@ jobs:
           path: gateway/target/surefire-reports/
           retention-days: 7
 
+  # Builds both images and starts the whole stack from compose.yaml with throwaway secrets, then
+  # checks isolation behind the gateway, client-address forwarding and the gateway container.
+  compose-smoke:
+    name: Compose smoke test
+    needs: [test, gateway]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # Every supported combination of Compose files must render (base, dev, TLS, all three).
+      # Dummy values for the required variables; nothing is built or started.
+      - name: Render Compose files
+        env:
+          DB_PASSWORD: dummy
+          EMAIL_OTP_SECRET: dummy
+          JWT_PRIVATE_KEY: dummy
+          JWT_PUBLIC_KEY: dummy
+          REDIS_EDGE_PASSWORD: dummy
+          GATEWAY_TLS_KEYSTORE_PASSWORD: dummy
+        run: |
+          set -euo pipefail
+          for files in "compose.yaml" "compose.yaml compose.dev.yaml" "compose.yaml compose.tls.yaml" \
+                       "compose.yaml compose.dev.yaml compose.tls.yaml"; do
+            args=()
+            for file in $files; do args+=(-f "$file"); done
+            echo "docker compose ${args[*]} config --quiet"
+            docker compose "${args[@]}" config --quiet
+          done
+
+      - name: Run Compose smoke test
+        run: ./scripts/compose-smoke.sh
+
+  # Images are published only once the whole stack has passed the Compose smoke test.
   docker:
     name: Docker image
-    needs: [test, gateway]
+    needs: [test, gateway, compose-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

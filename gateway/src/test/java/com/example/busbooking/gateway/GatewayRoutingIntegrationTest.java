@@ -1,18 +1,28 @@
 package com.example.busbooking.gateway;
 
 import static com.example.busbooking.gateway.support.GatewayAssertions.JSON;
+import static com.example.busbooking.gateway.support.GatewayAssertions.assertGatewayError;
 import static com.example.busbooking.gateway.support.GatewayAssertions.assertNotFound;
 import static com.example.busbooking.gateway.support.GatewayHttp.headers;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertAll;
 
 import com.example.busbooking.gateway.support.GatewayHttp;
 import com.example.busbooking.gateway.support.RawHttp;
 import com.example.busbooking.gateway.support.StubBackend;
 import com.example.busbooking.gateway.support.StubBackend.RecordedRequest;
+import com.example.busbooking.gateway.support.TestJwt;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -20,6 +30,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -44,9 +55,26 @@ class GatewayRoutingIntegrationTest {
 
     static final StubBackend stub = StubBackend.start();
 
+    /**
+     * Where Redis would be: a socket that never answers. Rate limiting is off in the test defaults
+     * (src/test/resources/config/application.yaml), so nothing may ever connect to it.
+     */
+    static final ServerSocket redisTrap = listen();
+
     @DynamicPropertySource
     static void backend(DynamicPropertyRegistry registry) {
         registry.add("gateway.backend-uri", stub::uri);
+        registry.add("spring.data.redis.host", () -> "127.0.0.1");
+        registry.add("spring.data.redis.port", redisTrap::getLocalPort);
+    }
+
+    static ServerSocket listen() {
+        try {
+            return new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+        }
+        catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
     }
 
     @LocalServerPort int port;
@@ -81,12 +109,35 @@ class GatewayRoutingIntegrationTest {
         assertAll(checks);
     }
 
+    /**
+     * An operation the OpenAPI document marks as secured is refused at the edge without a token and
+     * reaches the backend with a valid one; any other operation reaches it without a token.
+     */
     private void assertRouted(String method, String path, JsonNode operation) {
         stub.reset();
+        boolean secured = operation.has("security");
+        if (secured) {
+            HttpResponse<String> anonymous = http.send(request(method, path, operation, null));
+            assertThat(anonymous.statusCode()).as("%s %s without a token", method, path).isEqualTo(401);
+            assertThat(stub.requests()).as("%s %s without a token reaches backend", method, path).isEmpty();
+        }
+
+        HttpResponse<String> response = http.send(request(method, path, operation, secured ? TestJwt.bearer() : null));
+
+        assertThat(response.statusCode()).as("%s %s status", method, path).isEqualTo(200);
+        RecordedRequest received = stub.onlyRequest();
+        assertThat(received.method()).as("%s %s method at backend", method, path).isEqualTo(method);
+        assertThat(received.rawPath()).as("%s %s path at backend", method, path).isEqualTo(path);
+    }
+
+    private HttpRequest request(String method, String path, JsonNode operation, String authorization) {
         HttpRequest.Builder request = http.request(path);
         boolean hasBody = operation.has("requestBody");
         if (hasBody) {
             request.header("Content-Type", "application/json");
+        }
+        if (authorization != null) {
+            request.header("Authorization", authorization);
         }
         for (JsonNode parameter : operation.path("parameters")) {
             if (parameter.get("in").asString().equals("header")) {
@@ -94,13 +145,7 @@ class GatewayRoutingIntegrationTest {
             }
         }
         request.method(method, hasBody ? HttpRequest.BodyPublishers.ofString("{}") : HttpRequest.BodyPublishers.noBody());
-
-        HttpResponse<String> response = http.send(request.build());
-
-        assertThat(response.statusCode()).as("%s %s status", method, path).isEqualTo(200);
-        RecordedRequest received = stub.onlyRequest();
-        assertThat(received.method()).as("%s %s method at backend", method, path).isEqualTo(method);
-        assertThat(received.rawPath()).as("%s %s path at backend", method, path).isEqualTo(path);
+        return request.build();
     }
 
     @Test
@@ -109,6 +154,7 @@ class GatewayRoutingIntegrationTest {
         HttpResponse<String> response = http.send(http.request("/api/bookings?source=app&note=a%20b%2Fc")
                 .header("Content-Type", "application/json")
                 .header("Idempotency-Key", "key-1")
+                .header("Authorization", TestJwt.bearer())
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build());
 
@@ -244,6 +290,34 @@ class GatewayRoutingIntegrationTest {
             assertNotFound(post.statusCode(), headers(post), post.body(), "/v3/api-docs");
             assertThat(stub.requests()).isEmpty();
         }
+
+        @Test
+        void docsRouteRejectsAnyRequestBody() {
+            stub.reset();
+            // Rejected from the declared length alone, so the body is never sent.
+            RawHttp.Response declared = RawHttp.headOnly(docsPort, """
+                    GET /v3/api-docs HTTP/1.1\r
+                    Host: 127.0.0.1\r
+                    Content-Length: 5""");
+            assertGatewayError(declared.status(), declared::headers, declared.bodyText(),
+                    413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/v3/api-docs");
+
+            // A chunked body is counted while it is forwarded and cut at its first byte.
+            RawHttp.Response chunked = RawHttp.exchange(docsPort, """
+                    GET /swagger-ui/index.html HTTP/1.1\r
+                    Host: 127.0.0.1\r
+                    Transfer-Encoding: chunked""", "5\r\nhello\r\n0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            assertGatewayError(chunked.status(), chunked::headers, chunked.bodyText(),
+                    413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/swagger-ui/index.html");
+
+            // The backend may have seen the start of the chunked request, but never a complete one.
+            Awaitility.await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2))
+                    .untilAsserted(() -> assertThat(stub.requests()).isEmpty());
+
+            // A bodyless request still passes.
+            assertThat(new GatewayHttp(docsPort).get("/v3/api-docs").statusCode()).isEqualTo(200);
+            assertThat(stub.onlyRequest().rawPath()).isEqualTo("/v3/api-docs");
+        }
     }
 
     @Test
@@ -258,6 +332,25 @@ class GatewayRoutingIntegrationTest {
         assertThat(management.get("/actuator/health/liveness").statusCode()).isEqualTo(200);
         assertThat(management.get("/actuator/health/readiness").statusCode()).isEqualTo(200);
         assertThat(stub.requests()).isEmpty();
+    }
+
+    @Test
+    void gatewayStartsWithoutRedisWhenRateLimitIsDisabled() throws IOException {
+        // Every rate-limited route kind is served: public, per IP, per user.
+        assertThat(http.get("/api/trips").statusCode()).isEqualTo(200);
+        assertThat(http.json("POST", "/api/auth/login", "{}").statusCode()).isEqualTo(200);
+        assertThat(http.send(http.request("/api/users/me").header("Authorization", TestJwt.bearer()).GET().build())
+                .statusCode()).isEqualTo(200);
+        assertThat(stub.requests()).hasSize(3);
+
+        GatewayHttp management = new GatewayHttp(managementPort);
+        HttpResponse<String> health = management.get("/actuator/health");
+        assertThat(health.statusCode()).isEqualTo(200);
+        assertThat(JSON.readTree(health.body()).get("status").asString()).isEqualTo("UP");
+
+        // No connection was ever attempted to the Redis address, at startup or per request.
+        redisTrap.setSoTimeout(200);
+        assertThatThrownBy(redisTrap::accept).isInstanceOf(SocketTimeoutException.class);
     }
 
     static JsonNode openApiPaths() {

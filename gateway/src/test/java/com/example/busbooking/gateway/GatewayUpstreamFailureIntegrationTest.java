@@ -10,6 +10,7 @@ import com.example.busbooking.gateway.support.GatewayHttp;
 import com.example.busbooking.gateway.support.RawBackend;
 import com.example.busbooking.gateway.support.StubBackend;
 import com.example.busbooking.gateway.support.StubBackend.StubResponse;
+import com.example.busbooking.gateway.support.TestJwt;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -230,18 +231,21 @@ class GatewayUpstreamFailureIntegrationTest {
 
     @Test
     void clientGoingAwayMidResponseIsAClientAbort(CapturedOutput output) throws IOException {
-        byte[] large = new byte[8 * 1024 * 1024];
-        Arrays.fill(large, (byte) 'q');
-        stub.respond("GET", "/api/trips/8", new StubResponse(200, Map.of("Content-Type", List.of("application/octet-stream")),
-                large, Duration.ZERO));
+        // The backend body never ends, so the gateway cannot finish the response before the client goes
+        // away, whatever the kernel's socket buffers can absorb (a fixed 8 MB body fitted into them on Linux).
+        byte[] block = new byte[64 * 1024];
+        Arrays.fill(block, (byte) 'q');
+        stub.respond("GET", "/api/trips/8", StubResponse.endless("application/octet-stream", block));
         int mark = output.getAll().length();
 
         try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)) {
-            socket.setReceiveBufferSize(1024);
+            socket.setSoTimeout(10_000);
             socket.getOutputStream().write("GET /api/trips/8 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
                     .getBytes(StandardCharsets.US_ASCII));
             socket.getOutputStream().flush();
-            socket.getInputStream().readNBytes(1024);
+            // Read the response head and some body: the exchange is demonstrably mid-response.
+            byte[] received = socket.getInputStream().readNBytes(128 * 1024);
+            assertThat(new String(received, 0, 15, StandardCharsets.US_ASCII)).isEqualTo("HTTP/1.1 200 OK");
             socket.setSoLinger(true, 0); // reset instead of a graceful close
         }
 
@@ -249,6 +253,8 @@ class GatewayUpstreamFailureIntegrationTest {
                 .lines().filter(line -> line.contains("AccessLogFilter") && line.contains("path=/api/trips/8 ")))
                 .singleElement().satisfies(line -> assertThat(line)
                         .contains("INFO", "status=499", "reason=CLIENT_ABORT")));
+        // The gateway dropped the upstream exchange too, so the stub stopped writing.
+        Awaitility.await().atMost(Duration.ofSeconds(5)).until(() -> stub.endlessInProgress() == 0);
         String logged = output.getAll().substring(mark);
         assertThat(logged).doesNotContain("Upstream exchange failed", "UPSTREAM_ERROR", "\tat ");
         assertThat(logged.lines().filter(line -> line.contains(" ERROR "))
@@ -312,6 +318,7 @@ class GatewayUpstreamFailureIntegrationTest {
 
         HttpResponse<String> response = http.send(http.request("/api/bookings")
                 .header("Content-Type", "application/json")
+                .header("Authorization", TestJwt.bearer())
                 .POST(HttpRequest.BodyPublishers.ofString("{}")).build());
 
         assertThat(response.statusCode()).isEqualTo(500);
@@ -326,6 +333,7 @@ class GatewayUpstreamFailureIntegrationTest {
 
         HttpResponse<String> response = http.send(http.request("/api/bookings")
                 .header("Content-Type", "application/json")
+                .header("Authorization", TestJwt.bearer())
                 .POST(HttpRequest.BodyPublishers.ofString("{}")).build());
 
         assertGatewayError(response.statusCode(), headers(response), response.body(),
@@ -348,7 +356,8 @@ class GatewayUpstreamFailureIntegrationTest {
     }
 
     @Test
-    void gatewayErrorAfterBackendHeadersDropsTheBackendHeaders() {
+    void gatewayErrorAfterBackendHeadersDropsTheBackendHeaders(CapturedOutput output) {
+        int mark = output.getAll().length();
         stub.respond("GET", "/api/trips/1", StubResponse.json(200, "{\"never\":\"sent\"}")
                 .withHeader("Set-Cookie", "session=abc")
                 .withHeader("Content-Encoding", "gzip")
@@ -364,6 +373,8 @@ class GatewayUpstreamFailureIntegrationTest {
             assertThat(response.headers().allValues(backendHeader)).as(backendHeader).isEmpty();
         }
         assertEdgeResponseHeaders(headers(response));
+        // Spring cancels the failed body after passing its error on; that cancel is not a client abort.
+        assertAccessLine(output, mark, response, "WARN", "status=502", "reason=UPSTREAM_ERROR");
     }
 
     @Test
@@ -433,9 +444,42 @@ class GatewayUpstreamFailureIntegrationTest {
                     .filter(line -> line.contains("AccessLogFilter") && line.contains("path=/api/trips/9 ")))
                     .singleElement().satisfies(line -> assertThat(line)
                             .contains("WARN", "status=200", "reason=UPSTREAM_TIMEOUT")));
+            assertThat(output.getAll().lines().filter(line -> line.contains("path=/api/trips/9 ")))
+                    .noneMatch(line -> line.contains("CLIENT_ABORT"));
             // That WARN line is the only log of the cut exchange.
             assertThat(output.getAll()).doesNotContain("ReadTimeoutException", "Error finishing response", "\tat ");
         }
+
+        @Test
+        void backendStallingAfterItsHeadersIs504LoggedAsUpstreamTimeout(CapturedOutput output) {
+            int mark = output.getAll().length();
+            // A one-byte body: the stub sends the headers and "half" of it (nothing), then stalls.
+            stub.respond("GET", "/api/trips/10", new StubResponse(200,
+                    Map.of("Content-Type", List.of("application/json")), new byte[] {'1'}, Duration.ZERO)
+                    .withBodyStall(Duration.ofSeconds(4)));
+
+            HttpResponse<String> response = new GatewayHttp(stallPort).get("/api/trips/10");
+
+            assertGatewayError(response.statusCode(), headers(response), response.body(),
+                    504, "UPSTREAM_TIMEOUT", "Service did not respond in time", "/api/trips/10");
+            assertAccessLine(output, mark, response, "WARN", "status=504", "reason=UPSTREAM_TIMEOUT");
+        }
+    }
+
+    /**
+     * The request's access line, written in a doFinally that may run after the client got the response,
+     * is exactly one line with {@code expected}, and no line about the request says CLIENT_ABORT.
+     */
+    private static void assertAccessLine(CapturedOutput output, int mark, HttpResponse<String> response,
+                                         String... expected) {
+        String requestId = response.headers().firstValue("X-Request-Id").orElseThrow();
+        Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            List<String> lines = output.getAll().substring(mark).lines()
+                    .filter(line -> line.contains("requestId=" + requestId)).toList();
+            assertThat(lines.stream().filter(line -> line.contains("AccessLogFilter")))
+                    .singleElement().satisfies(line -> assertThat(line).contains(expected));
+            assertThat(lines).noneMatch(line -> line.contains("CLIENT_ABORT"));
+        });
     }
 
     private static void assertNoInternals(HttpResponse<String> response, int backendPort) {
