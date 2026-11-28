@@ -10,6 +10,7 @@ import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponse;
+import io.netty.handler.ssl.SslHandler;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.UUID;
@@ -94,7 +95,7 @@ public class LowLevelErrorResponder implements NettyServerCustomizer {
                 RequestLine line = next();
                 if (msg instanceof FullHttpResponse full && full.status().code() >= 400
                         && !full.headers().contains(EdgeHeadersFilter.REQUEST_ID_HEADER)) {
-                    ctx.write(rewrite(full, line), promise);
+                    ctx.write(rewrite(full, line, ctx.pipeline().get(SslHandler.class) != null), promise);
                     return;
                 }
             }
@@ -112,7 +113,7 @@ public class LowLevelErrorResponder implements NettyServerCustomizer {
             return RequestLine.UNKNOWN;
         }
 
-        private FullHttpResponse rewrite(FullHttpResponse original, RequestLine line) {
+        private FullHttpResponse rewrite(FullHttpResponse original, RequestLine line, boolean https) {
             int status = original.status().code();
             String error = status == 413 ? "PAYLOAD_TOO_LARGE" : status < 500 ? "INVALID_REQUEST" : "INTERNAL_ERROR";
             String message = status == 413 ? "Request body is too large"
@@ -132,6 +133,9 @@ public class LowLevelErrorResponder implements NettyServerCustomizer {
                     .set(HttpHeaderNames.CACHE_CONTROL, "no-store")
                     .set(EdgeHeadersFilter.REQUEST_ID_HEADER, requestId);
             EdgeHeadersFilter.SECURITY_HEADERS.forEach(replacement.headers()::set);
+            if (https) {
+                replacement.headers().set(EdgeHeadersFilter.HSTS_HEADER, EdgeHeadersFilter.HSTS_VALUE);
+            }
             original.release();
 
             AccessLogFilter.write(requestId, line.method(), line.rawPath(), "-", status, 0, error, true);

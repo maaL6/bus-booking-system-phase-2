@@ -27,7 +27,10 @@ import reactor.core.publisher.Mono;
  * upstream call, by {@link ForwardedHeadersWriter}.
  *
  * <p>Outgoing: right before the response is committed, sets the request id and exactly one value of
- * each security header and removes {@code Server}. {@code Cache-Control} is never touched here.
+ * each security header and removes {@code Server}. {@code Strict-Transport-Security} is set (never
+ * appended, so a value from the backend cannot add a second one) when the client connection is TLS,
+ * and removed otherwise: the gateway, not the backend, decides HSTS. {@code Cache-Control} is never
+ * touched here.
  *
  * <p>Runs before {@link PathGuardFilter} so that rejected requests also get these headers.
  */
@@ -37,6 +40,9 @@ public class EdgeHeadersFilter implements WebFilter, Ordered {
     public static final String REQUEST_ID_ATTRIBUTE = "edge.requestId";
     public static final String REQUEST_ID_HEADER = "X-Request-Id";
     public static final int ORDER = AccessLogFilter.ORDER + 1;
+
+    public static final String HSTS_HEADER = "Strict-Transport-Security";
+    public static final String HSTS_VALUE = "max-age=31536000; includeSubDomains";
 
     /** Set with exactly one value on every response leaving the gateway. */
     public static final Map<String, String> SECURITY_HEADERS = Map.of(
@@ -54,17 +60,32 @@ public class EdgeHeadersFilter implements WebFilter, Ordered {
         return ORDER;
     }
 
+    /**
+     * Whether the client connection itself is TLS, as seen by Reactor Netty (an SSL handler in the
+     * channel). Never derived from a request header.
+     */
+    public static boolean isHttps(ServerHttpRequest request) {
+        return request.getSslInfo() != null;
+    }
+
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
         String requestId = UUID.randomUUID().toString();
         exchange.getAttributes().put(REQUEST_ID_ATTRIBUTE, requestId);
 
         ServerHttpResponse response = exchange.getResponse();
+        boolean https = isHttps(exchange.getRequest());
         response.beforeCommit(() -> {
             HttpHeaders headers = response.getHeaders();
             headers.set(REQUEST_ID_HEADER, requestId);
             SECURITY_HEADERS.forEach(headers::set);
             headers.remove(HttpHeaders.SERVER);
+            if (https) {
+                headers.set(HSTS_HEADER, HSTS_VALUE);
+            }
+            else {
+                headers.remove(HSTS_HEADER);
+            }
             return Mono.empty();
         });
 

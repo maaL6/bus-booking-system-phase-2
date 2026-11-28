@@ -73,6 +73,7 @@ Hai filter forwarded có sẵn của Spring Cloud Gateway bị tắt (`forwarded
 - Thêm `X-Request-Id` (cùng giá trị đã gửi backend).
 - Đặt đúng một giá trị cho `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, kể cả khi backend đã gửi các header này.
 - Xóa `Server`.
+- `Strict-Transport-Security: max-age=31536000; includeSubDomains`: **đặt** (không nối thêm) đúng một giá trị khi kết nối của client là TLS, kể cả khi backend đã gửi giá trị khác (khi gateway báo `https`, Spring Security của backend cũng bắt đầu gửi HSTS). Qua HTTP thường gateway **không** thêm HSTS và còn xóa HSTS do backend gửi (HSTS qua HTTP vô nghĩa, và không phải backend quyết định). Xem mục 9.8.
 - **Không** đụng `Cache-Control` của backend. Gateway chỉ đặt `Cache-Control: no-store` trên lỗi do chính nó sinh ra.
 - Nén gzip phản hồi `application/json` từ 1 KB trở lên khi client gửi `Accept-Encoding: gzip`.
 
@@ -133,6 +134,9 @@ WARN  ... AccessLogFilter : requestId=1b7e... method=GET path=/api/unknown route
 | `GATEWAY_DOCS_ENABLED` | `gateway.docs-enabled` | `false` | Bật route `docs` (chỉ dùng ở dev) |
 | `GATEWAY_PORT` | `server.port` | `8080` | Cổng biên, cổng duy nhất nên publish |
 | `GATEWAY_MANAGEMENT_PORT` | `management.server.port` | `8081` | Cổng actuator, chỉ mở `health` (`/actuator/health`, `/liveness`, `/readiness`); không publish |
+| `GATEWAY_TLS_PORT` | `server.port` | `8443` | Chỉ khi bật profile `tls` (mục 9.8): cổng biên HTTPS, thay cho `GATEWAY_PORT` |
+| `GATEWAY_TLS_KEYSTORE` | `server.ssl.key-store` | không có | Chỉ khi bật profile `tls`, bắt buộc: đường dẫn file keystore PKCS12 |
+| `GATEWAY_TLS_KEYSTORE_PASSWORD` | `server.ssl.key-store-password` | không có | Chỉ khi bật profile `tls`, bắt buộc: mật khẩu keystore |
 
 Trên cổng biên, `/actuator/**` trả `404` như mọi đường dẫn không có route.
 
@@ -165,12 +169,58 @@ docker run --rm -p 8080:8080 -e BACKEND_URI=http://host.docker.internal:8085 bus
 
 Image chạy bằng user `10001`, healthcheck gọi `http://localhost:8081/actuator/health/liveness`. CI có job `gateway` chạy test của gateway và job `docker` build thêm image `<IMAGE_NAME>-gateway`.
 
-## 9.8. Những gì chưa có
+## 9.8. TLS (profile `tls`)
+
+Mặc định gateway nghe HTTP ở cổng `8080` và không gửi HSTS. Bật profile `tls` (`SPRING_PROFILES_ACTIVE=tls`, file `gateway/src/main/resources/application-tls.yaml`) để gateway kết thúc TLS ở cổng biên:
+
+| Thuộc tính | Giá trị |
+|---|---|
+| `server.port` | `${GATEWAY_TLS_PORT:8443}` |
+| `server.ssl.key-store` | `${GATEWAY_TLS_KEYSTORE}` (không có mặc định) |
+| `server.ssl.key-store-password` | `${GATEWAY_TLS_KEYSTORE_PASSWORD}` (không có mặc định) |
+| `server.ssl.key-store-type` | `PKCS12` |
+| `server.ssl.enabled-protocols` | `TLSv1.3`, `TLSv1.2` (TLS 1.1 trở xuống bị từ chối) |
+| `management.server.ssl.enabled` | `false`: cổng quản trị (health) **vẫn là HTTP thường**; nếu không đặt, Spring Boot cho cổng quản trị kế thừa `server.ssl` và healthcheck qua HTTP sẽ hỏng |
+
+Không có keystore, chứng chỉ, khóa hay mật khẩu nào nằm trong repository; thiếu `GATEWAY_TLS_KEYSTORE` hoặc `GATEWAY_TLS_KEYSTORE_PASSWORD` thì gateway không khởi động được (không có profile `tls` thì hai biến này không được đọc).
+
+**Với request tới qua HTTPS:**
+
+- Backend nhận `X-Forwarded-Proto: https`; qua HTTP thường là `http`. Giá trị lấy từ chính kết nối (Reactor Netty có SSL handler trên kênh, tức `ServerHttpRequest.getSslInfo() != null`), không bao giờ từ header của client: client gửi `X-Forwarded-Proto: http` qua HTTPS vẫn thấy backend nhận `https`.
+- Phản hồi có đúng một `Strict-Transport-Security: max-age=31536000; includeSubDomains`, kể cả `404` và các lỗi mức thấp do `LowLevelErrorResponder` thay thế. Header này được đặt đè, không nối: backend nhận `https` nên Spring Security của nó cũng gửi HSTS, và client chỉ được thấy giá trị của gateway.
+
+**Sinh chứng chỉ tự ký cho máy dev:**
+
+```bash
+export GATEWAY_TLS_KEYSTORE_PASSWORD='mat-khau-tu-chon'   # bắt buộc, ít nhất 6 ký tự; script không in ra
+scripts/generate-dev-cert.sh            # ghi .certs/gateway.p12; thêm --force để ghi đè
+```
+
+Script chạy được từ thư mục nào cũng được, ghi vào `.certs/` ở thư mục gốc repository (đã nằm trong `.gitignore`): RSA 2048, hạn 30 ngày, `CN=localhost`, SAN `dns:localhost,ip:127.0.0.1`. Mật khẩu được `keytool` đọc từ biến môi trường (`-storepass:env`), không nằm trên dòng lệnh. Script từ chối ghi đè keystore đã có nếu không có `--force`. Chỉ dùng cho phát triển.
+
+Chạy gateway qua HTTPS:
+
+```bash
+SPRING_PROFILES_ACTIVE=tls GATEWAY_TLS_KEYSTORE="$PWD/.certs/gateway.p12" \
+  BACKEND_URI=http://localhost:8085 java -jar gateway/target/busbooking-gateway-0.0.1-SNAPSHOT.jar
+curl -ik https://localhost:8443/api/trips        # -k vì chứng chỉ tự ký; có Strict-Transport-Security
+curl -i http://localhost:8081/actuator/health    # cổng quản trị vẫn là HTTP
+```
+
+**Client gửi HTTP thường vào cổng TLS** thì không bao giờ nhận được `2xx`: gateway đọc các byte đầu như một TLS record, thấy không phải TLS và đóng kết nối mà không gửi byte nào, request không tới backend. Client thấy kết nối bị đóng trống: `curl http://localhost:8443/api/trips` thoát với mã 52 (`Empty reply from server`), client Java báo `IOException` (`HTTP/1.1 header parser received no bytes`). Gateway không chuyển hướng `http` sang `https` và cũng không mở cổng HTTP thứ hai.
+
+**Kiểm TLS 1.1 bị từ chối.** JDK hiện đại đã đưa TLSv1.1 vào `jdk.tls.disabledAlgorithms`, nên client Java không thể chào TLSv1.1 nếu không nới thuộc tính bảo mật cho cả JVM. Test `tls11IsRefused` vì vậy không đổi cấu hình JVM mà kiểm: giao thức bật trên server đúng là `TLSv1.3`, `TLSv1.2`; một `ClientHello` TLSv1.1 dựng tay bị trả lời bằng TLS alert, còn đúng các byte đó với phiên bản TLSv1.2 được trả lời bằng `ServerHello`; và test `tls12AndTls13ClientsBothConnect` xác nhận client chỉ TLSv1.2 và client chỉ TLSv1.3 đều kết nối được.
+
+**Mật khẩu keystore sai** làm gateway thoát khi khởi động với `keystore password was incorrect` (kèm stack trace của Spring Boot); mật khẩu không xuất hiện trong log.
+
+Test `TlsProfileIntegrationTest` sinh keystore tạm bằng `keytool` của JDK đang chạy test, với mật khẩu ngẫu nhiên; client trong test chỉ tin đúng chứng chỉ đó và chỉ trong lớp test này.
+
+## 9.9. Những gì chưa có
 
 Các phần sau thuộc những bước tiếp theo của đợt 2, chưa có trong gateway hiện tại:
 
 - **CORS:** gateway chưa xử lý preflight; request `OPTIONS` hiện trả `404`.
-- **TLS:** gateway mới nghe HTTP; chưa kết thúc TLS, chưa có HSTS.
+- **TLS trong Compose:** profile `tls` đã có, nhưng chưa có file Compose nào bật nó; mặc định gateway vẫn nghe HTTP.
 - **Kiểm JWT ở biên:** các route bảo vệ (`self-*`, `booking-*`, `admin`) chưa kiểm token; backend vẫn kiểm như cũ.
 - **Rate limit trên Redis:** chưa có; backend vẫn giữ rate limit trong bộ nhớ cho các endpoint auth.
 

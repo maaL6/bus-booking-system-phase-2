@@ -37,3 +37,6 @@ build/
 
 ### VS Code ###
 .vscode/
+
+### Local TLS material (scripts/generate-dev-cert.sh) ###
+.certs/

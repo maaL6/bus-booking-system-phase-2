@@ -1,0 +1,17 @@
+# Opt-in profile "tls": the edge port terminates TLS. The keystore and its password come from the
+# environment only; nothing is committed.
+server:
+  port: ${GATEWAY_TLS_PORT:8443}
+  ssl:
+    enabled: true
+    key-store: ${GATEWAY_TLS_KEYSTORE}
+    key-store-password: ${GATEWAY_TLS_KEYSTORE_PASSWORD}
+    key-store-type: PKCS12
+    enabled-protocols: TLSv1.3,TLSv1.2
+
+management:
+  server:
+    ssl:
+      # Without this the management server inherits server.ssl; health probes (Docker healthcheck,
+      # orchestrator) must keep working over plain HTTP on the management port.
+      enabled: false
