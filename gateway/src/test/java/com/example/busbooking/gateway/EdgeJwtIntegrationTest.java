@@ -9,9 +9,9 @@ import com.example.busbooking.gateway.support.GatewayHttp;
 import com.example.busbooking.gateway.support.RawHttp;
 import com.example.busbooking.gateway.support.StubBackend;
 import com.example.busbooking.gateway.support.StubBackend.RecordedRequest;
+import com.example.busbooking.gateway.support.StubBackend.StubResponse;
 import com.example.busbooking.gateway.support.TestJwt;
 import io.jsonwebtoken.Jwts;
-import java.io.ByteArrayOutputStream;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -36,11 +36,14 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
+import org.springframework.core.Ordered;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "management.server.port=0")
@@ -79,18 +82,31 @@ class EdgeJwtIntegrationTest {
             return Clock.fixed(NOW, ZoneOffset.UTC);
         }
 
-        /** Test-only: exposes the verified subject (set by RequireJwt) as a response header. */
         @Bean
         GlobalFilter subjectProbe() {
-            return (exchange, chain) -> {
-                exchange.getResponse().beforeCommit(() -> Mono.fromRunnable(() -> {
-                    String subject = exchange.getAttribute(RequireJwtGatewayFilterFactory.SUBJECT_ATTRIBUTE);
-                    if (subject != null) {
-                        exchange.getResponse().getHeaders().set(SUBJECT_HEADER, subject);
-                    }
-                }));
-                return chain.filter(exchange);
-            };
+            return new SubjectProbe();
+        }
+    }
+
+    /**
+     * Test-only: exposes the verified subject (set by RequireJwt) as a response header. Explicitly
+     * ordered first, far from the UpstreamFailureMarker span just before NettyRoutingFilter.
+     */
+    static final class SubjectProbe implements GlobalFilter, Ordered {
+        @Override
+        public int getOrder() {
+            return Ordered.HIGHEST_PRECEDENCE;
+        }
+
+        @Override
+        public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
+            exchange.getResponse().beforeCommit(() -> Mono.fromRunnable(() -> {
+                String subject = exchange.getAttribute(RequireJwtGatewayFilterFactory.SUBJECT_ATTRIBUTE);
+                if (subject != null) {
+                    exchange.getResponse().getHeaders().set(SUBJECT_HEADER, subject);
+                }
+            }));
+            return chain.filter(exchange);
         }
     }
 
@@ -268,13 +284,13 @@ class EdgeJwtIntegrationTest {
 
     @Test
     void chunkedBodyOverLimitWithoutTokenIs401() {
-        // A chunked body is counted only while it is forwarded, which happens after RequireJwt.
-        byte[] body = ("{\"pad\":\"" + "p".repeat(6000) + "\"}").getBytes(StandardCharsets.US_ASCII);
-        RawHttp.Response response = RawHttp.exchange(port, """
+        // A chunked body is counted only while it is forwarded, which happens after RequireJwt: without a
+        // token the request is rejected from its headers alone, before any chunk of the (over-limit) body.
+        RawHttp.Response response = RawHttp.headOnly(port, """
                 POST /api/bookings HTTP/1.1\r
                 Host: 127.0.0.1\r
                 Content-Type: application/json\r
-                Transfer-Encoding: chunked""", chunked(body, 1000));
+                Transfer-Encoding: chunked""");
 
         assertUnauthorized(response.status(), response::headers, response.bodyText(), "/api/bookings");
         Awaitility.await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2))
@@ -303,6 +319,24 @@ class EdgeJwtIntegrationTest {
     }
 
     @Test
+    void edge401IsNeverReportedAsAnUpstreamFailure() {
+        // RequireJwt answers before the upstream call, so a backend that would drop the connection (a 502
+        // if reached, see GatewayUpstreamFailureIntegrationTest) cannot turn the edge 401 into an upstream error.
+        for (Protected target : PROTECTED) {
+            stub.respond(target.method(), target.path(), StubResponse.dropConnection());
+        }
+        for (Protected target : PROTECTED) {
+            HttpResponse<String> response = send(target, null);
+            assertUnauthorized(response.statusCode(), headers(response), response.body(), target.path());
+        }
+        assertThat(stub.requests()).isEmpty();
+
+        // Positive control: with a valid token the same request does reach the dropping backend.
+        HttpResponse<String> forwarded = send(PROTECTED.getFirst(), "Bearer " + token("42"));
+        assertThat(forwarded.statusCode()).isEqualTo(502);
+    }
+
+    @Test
     void verifiedSubjectIsStoredInTheExchangeForLaterFilters() {
         HttpResponse<String> response = send(PROTECTED.getFirst(), "Bearer " + token("9001"));
         assertThat(response.statusCode()).isEqualTo(200);
@@ -316,18 +350,6 @@ class EdgeJwtIntegrationTest {
     private static void assertUnauthorized(int status, Function<String, List<String>> header, String body, String path) {
         assertGatewayError(status, header, body, 401, "UNAUTHORIZED", "Authentication is required", path);
         assertThat(header.apply("WWW-Authenticate")).containsExactly("Bearer");
-    }
-
-    private static byte[] chunked(byte[] body, int chunkSize) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        for (int offset = 0; offset < body.length; offset += chunkSize) {
-            int length = Math.min(chunkSize, body.length - offset);
-            out.writeBytes((Integer.toHexString(length) + "\r\n").getBytes(StandardCharsets.US_ASCII));
-            out.write(body, offset, length);
-            out.writeBytes("\r\n".getBytes(StandardCharsets.US_ASCII));
-        }
-        out.writeBytes("0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
-        return out.toByteArray();
     }
 
     private static Set<String> headerNames(RecordedRequest request) {
