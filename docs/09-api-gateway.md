@@ -34,9 +34,9 @@ ID route là hợp đồng: các bước sau (kiểm JWT, rate limit) gắn filt
 | `booking-create` | `POST /api/bookings` | 4 KB | có | có | 5 s |
 | `booking-read-cancel` | `GET`, `DELETE /api/bookings/{id}` | 0 | — | có | 5 s |
 | `admin` | `GET`, `POST`, `PUT`, `DELETE /api/admin/**` | 16 KB | có, với `POST`/`PUT` | có | 5 s |
-| `docs` | `GET /swagger-ui/**`, `/swagger-ui.html`, `/v3/api-docs`, `/v3/api-docs/**` | — | — | — | 5 s |
+| `docs` (tùy chọn) | `GET /swagger-ui/**`, `/swagger-ui.html`, `/v3/api-docs`, `/v3/api-docs/**` | 0 | — | — | 5 s |
 
-- Route `docs` **chỉ tồn tại** khi `GATEWAY_DOCS_ENABLED=true` (khai báo trong `GatewayApplication`, không nằm trong `application.yaml`). Mặc định nó không có, nên các đường dẫn tài liệu trả `404`.
+- Route `docs` là route thứ 11, **chỉ tồn tại** khi `GATEWAY_DOCS_ENABLED=true` (khai báo trong `GatewayApplication`, không nằm trong `application.yaml`). Mặc định nó không có, nên các đường dẫn tài liệu trả `404`. Khi bật, nó có cùng filter với `catalog-read`, dựng bằng chính các filter factory đó: `MaxBodySize=0` và `EdgeRateLimit=ip, 20, 40, 1` (mục 9.6).
 - Mười route còn lại khai báo trong `gateway/src/main/resources/application.yaml` dưới `spring.cloud.gateway.server.webflux.routes`. Khóa cũ `spring.cloud.gateway.routes` bị bỏ qua mà không báo lỗi, vì vậy test `everyOpenApiOperationIsRouted` kiểm cả hai chiều: tập ID route nạp được đúng bằng bảng trên, và mọi operation trong `docs/openapi.json` đều tới được backend. Thêm endpoint vào OpenAPI mà quên thêm route thì build hỏng. Với operation có `security` trong OpenAPI, test còn kiểm rằng thiếu token thì gateway trả `401` mà không gọi backend.
 - Body tối đa `0`: request trên các route này không được mang body. Có `Content-Length` lớn hơn 0 hoặc body chunked thì trả `413`; không có `Content-Length` hoặc `Content-Length: 0` thì đi qua bình thường. Trên route cần JWT, body chunked mà không có token hợp lệ nhận `401` (mục 9.5).
 - Route `admin` chỉ nhận đúng các phương thức mà API quản trị dùng trong `docs/openapi.json` (`GET`, `POST`, `PUT`, `DELETE`). Mọi route đều có điều kiện phương thức, nên `HEAD`, `OPTIONS`, `TRACE`, `CONNECT` (và `PATCH`) trả `404` ở biên trên mọi đường dẫn.
@@ -160,7 +160,7 @@ Khóa sai thì gateway **không khởi động**, với thông điệp cố đ�
 
 ## 9.6. Rate limit
 
-Filter `EdgeRateLimit` gắn vào **cả 10 route** trong `application.yaml`, luôn là filter **cuối cùng** của route: sau `MaxBodySize`, `RequireJson` và (trên route bảo vệ) `RequireJwt`. Vì vậy request bị `413`/`415`/`401` không bị đếm và không tốn một lệnh Redis; chỉ request sắp tới backend mới bị đếm.
+Filter `EdgeRateLimit` gắn vào **cả 10 route** trong `application.yaml` và vào route tùy chọn `docs` khi route này được bật (mục 9.2), luôn là filter **cuối cùng** của route: sau `MaxBodySize`, `RequireJson` và (trên route bảo vệ) `RequireJwt`. Vì vậy request bị `415`/`401`, và request bị `413` vì `Content-Length` khai báo vượt hạn mức, không bị đếm và không tốn một lệnh Redis; chỉ request sắp tới backend mới bị đếm. Riêng body chunked (không khai báo độ dài) vượt hạn mức thì **có** bị đếm: `MaxBodySize` chỉ đếm byte khi body được chuyển tiếp, tức là sau `EdgeRateLimit`, nên request đó đã lấy token rồi mới nhận `413`.
 
 Cú pháp: `EdgeRateLimit=<key>, <replenishRate>, <burstCapacity>, <requestedTokens>`. Mỗi request lấy `requestedTokens` token từ một bucket chứa tối đa `burstCapacity` token, bucket được nạp lại `replenishRate` token mỗi giây.
 
@@ -168,7 +168,7 @@ Cú pháp: `EdgeRateLimit=<key>, <replenishRate>, <burstCapacity>, <requestedTok
 
 | Route | Khóa | `replenishRate` / `burstCapacity` / `requestedTokens` | Tương đương | `Retry-After` |
 |---|---|---|---|---|
-| `catalog-read` | IP | 20 / 40 / 1 | 20 req/s, burst 40 | 1 |
+| `catalog-read`, `docs` (khi bật) | IP | 20 / 40 / 1 | 20 req/s, burst 40 | 1 |
 | `auth-register` | IP | 1 / 60 / 12 | 5 lần/phút | 12 |
 | `auth-login` | IP | 1 / 60 / 6 | 10 lần/phút | 6 |
 | `auth-verify-email` | IP | 1 / 60 / 3 | 20 lần/phút | 3 |
@@ -256,7 +256,7 @@ Kèm `Content-Type: application/json` và `Cache-Control: no-store`.
 - `502` khác `500`: `502 UPSTREAM_ERROR` nghĩa là gateway mất backend giữa chừng (backend đóng kết nối trước hoặc trong khi trả header, ví dụ khi backend khởi động lại). Không kèm `Retry-After`, vì request có thể đã được backend xử lý. Lỗi này ghi một dòng WARN gồm request ID và tên lớp exception, không có stack trace. `500 INTERNAL_ERROR` chỉ dành cho lỗi thật bên trong gateway và được ghi ERROR kèm stack trace.
 - Nếu backend đã gửi header (kể cả `Set-Cookie`, `Content-Encoding`, `ETag`, `Location`) rồi mới hỏng trước byte body đầu tiên, lỗi gateway bỏ toàn bộ header đó. Client chỉ nhận body JSON chuẩn cùng các header của gateway. Riêng `Vary` và mọi header `Access-Control-*` đang có trên phản hồi lúc ghi lỗi thì được giữ: đó là header CORS do gateway đặt trước khi định tuyến, để trình duyệt vẫn đọc được status, `Retry-After` và `X-Request-Id` của lỗi.
 - Cách phân biệt lỗi phía backend và phía client:
-  - Lỗi xảy ra ngay trong lời gọi backend (gửi request, nhận header phản hồi) được `UpstreamFailureMarker`, một global filter đứng ngay trước `NettyRoutingFilter`, đánh dấu. Lỗi đó, `PrematureCloseException` của Reactor Netty client, hoặc lỗi I/O sau khi đã định tuyến trong lúc client vẫn còn kết nối, cho ra `502`.
+  - Lỗi xảy ra ngay trong lời gọi backend (gửi request, nhận header phản hồi) được `UpstreamFailureMarker`, một global filter đứng ngay trước `NettyRoutingFilter`, đánh dấu. Khoảng nó theo dõi cũng gồm các `HttpHeadersFilter` mà `NettyRoutingFilter` chạy trên header request và header phản hồi (`RemoveHopByHopHeadersFilter`, `ForwardedHeadersWriter`, `UpstreamCorsHeadersFilter`), nên một lỗi lập trình trong các filter đó cũng bị báo là `502` chứ không phải `500`. Lỗi đó, `PrematureCloseException` của Reactor Netty client, hoặc lỗi I/O sau khi đã định tuyến trong lúc client vẫn còn kết nối, cho ra `502`.
   - Nếu kết nối client đã đóng (ví dụ client reset khi gateway đang gửi phản hồi), gateway không trả gì và ghi access log `status=499 reason=CLIENT_ABORT`. Ghi thất bại xuống client luôn làm kênh client đóng, nên cách kiểm này là chắc chắn.
   - Mọi lỗi khác là lỗi của gateway (`500`).
 - `message` cố định theo mã lỗi; body lỗi không bao giờ chứa địa chỉ backend, tên exception hay stack trace.
@@ -395,7 +395,7 @@ Không có keystore, chứng chỉ, khóa hay mật khẩu nào nằm trong repo
 **HSTS và những gì nó kéo theo.** HSTS gắn với **tên máy**, không gắn với cổng, và gateway luôn gửi kèm `includeSubDomains`; `preload` được cố ý **không** gửi. Hệ quả:
 
 - Trên môi trường thật: sau khi trình duyệt thấy header này một lần, nó ép HTTPS cho cả tên miền và **mọi tên miền con** trong suốt `max-age` (mặc định 1 năm), và rất khó gỡ (phải chờ hết hạn hoặc từng người dùng tự xóa mục HSTS). Khi triển khai lần đầu hãy bắt đầu bằng giá trị nhỏ (ví dụ `GATEWAY_HSTS_MAX_AGE_SECONDS=300`), kiểm tra mọi tên miền con đều phục vụ được HTTPS rồi mới tăng dần.
-- Trên máy dev (`localhost`, chứng chỉ tự ký): sau khi trình duyệt vào `https://localhost:8443` một lần, nó sẽ ép HTTPS cho `http://localhost:8080`, các cổng dev của backend và mọi `*.localhost` trong một năm. Vì vậy khi chạy local hãy đặt `GATEWAY_HSTS_MAX_AGE_SECONDS=0`: gateway không gửi HSTS (không gửi `max-age=0`) và vẫn xóa HSTS do backend gửi. Overlay Compose TLS sẽ đặt giá trị này ở bước sau.
+- Trên máy dev (`localhost`, chứng chỉ tự ký): sau khi trình duyệt vào `https://localhost:8443` một lần, nó sẽ ép HTTPS cho `http://localhost:8080`, các cổng dev của backend và mọi `*.localhost` trong một năm. Vì vậy khi chạy local hãy đặt `GATEWAY_HSTS_MAX_AGE_SECONDS=0`: gateway không gửi HSTS (không gửi `max-age=0`) và vẫn xóa HSTS do backend gửi. Overlay Compose TLS (`compose.tls.yaml`) đã đặt sẵn giá trị này (mặc định `0`, mục 9.12).
 - Đằng sau một load balancer kết thúc TLS thì gateway chỉ thấy HTTP thường (và `X-Forwarded-Proto` do client gửi luôn bị bỏ), nên gateway **không** gửi HSTS; khi đó phải đặt HSTS ở load balancer.
 
 **Sinh chứng chỉ tự ký cho máy dev:**
@@ -446,3 +446,12 @@ Test `TlsProfileIntegrationTest` sinh keystore tạm bằng `keytool` của JDK 
 ## 9.13. Những gì chưa có
 
 Mọi hạng mục của đợt 2 đã có (danh sách trắng route, làm sạch request, CORS, kiểm JWT ở biên, cô lập mạng, rate limit trên Redis, profile TLS tùy chọn). Ngoài phạm vi đợt 2 (chưa làm): retry và circuit breaker ở gateway; `kid`/JWKS và xoay khóa; refresh token; header HMAC chống đi vòng; giới hạn route `admin` theo mạng; kiểm hình dạng body ở biên; Gateway Aggregation; rate limit tầng L2 (theo tài khoản, cần Redis của ứng dụng) và L3 (throttle toàn cục); giới hạn số request đồng thời; danh sách IP chặn; nhiều instance backend; đo tải S0/S6.
+
+**Giới hạn đã biết** (hành vi hiện tại, kèm hướng xử lý dự kiến):
+
+- **`Connection: close` kèm body bị từ chối trước khi đọc.** Client gửi `Connection: close` cùng một body mà gateway từ chối trước khi đọc hết (`413`, `415`, `401`, `429`, `403`, `404`) có thể nhận TCP reset thay vì body lỗi JSON: gateway đóng kết nối ngay sau phản hồi, các byte body chưa đọc còn trong bộ đệm làm kernel gửi reset, và reset có thể hủy phản hồi trước khi client đọc được. Client giữ kết nối (trình duyệt, đa số thư viện HTTP) không bị ảnh hưởng. Bị ảnh hưởng: proxy HTTP/1.0 hoặc proxy gửi `Connection: close` đặt trước gateway (ví dụ nginx với cấu hình upstream mặc định). Dự kiến: đóng kết nối có chờ (lingering close) trong thời gian giới hạn.
+- **Không có hạn chót tổng cho việc nhận request.** Body gửi nhỏ giọt hoặc header gửi từng chút không bị cắt miễn là không im lặng quá 30 s (`server.netty.idle-timeout` chỉ đo khoảng im lặng). Dự kiến: timeout đọc request/tổng thời gian request ở server Netty.
+- **Body phản hồi sai định dạng từ backend.** Backend gửi header hợp lệ rồi body sai khung (ví dụ chunk sai) bị báo `500 INTERNAL_ERROR` thay vì `502 UPSTREAM_ERROR`. Dự kiến: đánh dấu cả lỗi đọc body phản hồi là lỗi upstream.
+- **Client reset giữa body.** Trong một khoảng race hẹp, client reset khi đang gửi body có thể được ghi access log là `UPSTREAM_ERROR` thay vì `CLIENT_ABORT`. Dự kiến: phân loại theo trạng thái kênh client tại thời điểm lỗi.
+- **Khóa `ip` giả định client kết nối thẳng tới gateway** (mục 9.6). Có proxy hoặc load balancer đứng trước thì mọi client chung một bucket. Dự kiến: hỗ trợ đọc địa chỉ client từ proxy tin cậy khi triển khai sau load balancer.
+- **Khóa IPv6 khác nhau giữa hai lớp limiter.** Khi Redis lỗi (fail-open), chỉ còn limiter trong bộ nhớ của backend cho 4 endpoint auth; limiter này khóa IPv6 theo **cả địa chỉ**, trong khi gateway khóa theo **/64**, nên trong lúc Redis lỗi một client IPv6 đổi địa chỉ trong /64 của mình sẽ né được lớp backend. Dự kiến: thống nhất khóa /64 ở backend.
