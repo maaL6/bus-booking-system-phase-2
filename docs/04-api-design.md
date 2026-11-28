@@ -122,7 +122,7 @@ Content-Type: application/json
 - `resend-verification` dùng phản hồi chung để hạn chế dò tìm tài khoản. OTP mới vô hiệu hóa mã trước đó.
 - Mật khẩu lưu dưới dạng hash BCrypt; không trả hash trong JSON. Đăng ký yêu cầu mật khẩu không trắng, tối thiểu 8 ký tự và tối đa 72 byte UTF-8; login yêu cầu mật khẩu không rỗng, tối đa 72 byte UTF-8. JWT chỉ được cấp khi đăng nhập thành công.
 - JWT được xác minh ở security filter; quyền và tình trạng tài khoản được kiểm tra theo dữ liệu hiện hành. Mặc định TTL được mô tả là 24 giờ; giá trị triển khai lấy theo cấu hình.
-- Các endpoint auth còn áp dụng giới hạn tần suất theo IP/endpoint trong cấu hình hiện tại (mặc định trong tài liệu cũ: register 5, login 10, verify 20, resend 5 yêu cầu/60 giây). Đây là bộ đếm trong bộ nhớ; **không phải rate limiter dùng chung nhiều instance**.
+- Các endpoint auth còn áp dụng giới hạn tần suất theo IP/endpoint trong cấu hình hiện tại (mặc định trong tài liệu cũ: register 5, login 10, verify 20, resend 5 yêu cầu/60 giây). Đây là bộ đếm trong bộ nhớ; **không phải rate limiter dùng chung nhiều instance**. Khóa đếm là địa chỉ client do Tomcat cung cấp: chạy độc lập là địa chỉ kết nối TCP, header `X-Forwarded-For`/`Forwarded`/`X-Real-IP` do client gửi bị bỏ qua; sau gateway (`FORWARD_HEADERS_STRATEGY=native`, `TRUSTED_PROXY_REGEX` khớp địa chỉ gateway) là địa chỉ client do gateway tin cậy chuyển tiếp trong `X-Forwarded-For`. Khi bảng đếm đủ `AUTH_RATE_MAX_KEYS` khóa, khóa mới loại cửa sổ được tạo sớm nhất thay vì bị từ chối.
 
 ### 4.3.2. User Profile, Booking History
 | API | Ý nghĩa | Quy tắc chính |
@@ -316,7 +316,7 @@ Biển số được chuẩn hóa, là duy nhất; sức chứa phải hợp l�
 | 429 | Vượt rate limit xác thực hoặc OTP |
 | 503 | Email delivery tạm không khả dụng; `SERVICE_BUSY` (`"Service is busy; retry shortly"`, header `Retry-After: 1`) khi xung đột khóa (chờ quá `lock_timeout` hoặc deadlock), câu lệnh chạy quá `statement_timeout` hoặc hết connection trong pool quá `connection-timeout`; transaction đã bị rollback nên thử lại an toàn, client có thể thử lại sau 1 giây (với POST Booking nên gửi lại cùng `Idempotency-Key`) |
 
-Kết quả lỗi phải được chuẩn hóa bởi exception/security boundary, không để lộ password hash, OTP, JWT hoặc thông tin nội bộ vào response. CORS chỉ cho phép origin theo cấu hình hiện tại; thông số triển khai kiểm tra tại `SecurityConfig`.
+Kết quả lỗi phải được chuẩn hóa bởi exception/security boundary, không để lộ password hash, OTP, JWT hoặc thông tin nội bộ vào response. CORS chỉ cho phép origin theo cấu hình hiện tại; thông số triển khai kiểm tra tại `SecurityConfig`. Sau gateway, CORS được giao cho gateway: backend chạy với `CORS_ENABLED=false`, không đăng ký `CorsFilter`, request có `Origin` được xử lý như request thường và không nhận header CORS từ backend.
 
 ## 4.5. OpenAPI, Swagger
 
