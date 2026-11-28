@@ -52,6 +52,8 @@ import org.testcontainers.utility.DockerImageName;
         "management.server.port=0",
         "gateway.rate-limit.enabled=true",
         "gateway.cors.allowed-origins=" + EdgeRateLimitIntegrationTest.ALLOWED_ORIGIN,
+        // The optional docs route is limited like the catalog.
+        "gateway.docs-enabled=true",
         // Generous, so a cold connection never turns into a fail-open that would hide a real bug.
         "spring.data.redis.timeout=2000ms"})
 class EdgeRateLimitIntegrationTest {
@@ -235,7 +237,22 @@ class EdgeRateLimitIntegrationTest {
 
     @Test
     void catalogAllowsABurstOf40ThenLimits() {
-        Burst burst = burst(200, () -> http.request("/api/trips").GET().build());
+        assertBurstOf40Then20PerSecond("/api/trips");
+    }
+
+    @Test
+    void docsRouteIsLimitedLikeTheCatalog() throws Exception {
+        assertBurstOf40Then20PerSecond("/v3/api-docs");
+
+        List<String> keys = Arrays.asList(redisCli("--raw", "KEYS", "*").getStdout().strip().split("\n"));
+        assertThat(keys).containsExactlyInAnyOrder(
+                "request_rate_limiter.{docs.127.0.0.1}.tokens",
+                "request_rate_limiter.{docs.127.0.0.1}.timestamp");
+    }
+
+    /** 200 concurrent GETs from one address against an {@code ip, 20, 40, 1} bucket. */
+    void assertBurstOf40Then20PerSecond(String path) {
+        Burst burst = burst(200, () -> http.request(path).GET().build());
         long elapsedCeil = (burst.elapsed().toMillis() + 999) / 1000;
         long bound = 40 + 20 * (elapsedCeil + 1);
         if (bound >= 200) {
@@ -248,7 +265,7 @@ class EdgeRateLimitIntegrationTest {
         assertThat(burst.count(429)).isGreaterThanOrEqualTo(1);
         assertThat(allowed + burst.count(429)).as("every response is 200 or 429").isEqualTo(200);
         burst.responses().stream().filter(response -> response.statusCode() != 200)
-                .forEach(response -> assertRateLimited(response, "/api/trips", "1"));
+                .forEach(response -> assertRateLimited(response, path, "1"));
         assertThat(stub.requests()).hasSize((int) allowed);
     }
 
