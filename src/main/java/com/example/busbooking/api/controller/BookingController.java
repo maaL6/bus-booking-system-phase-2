@@ -37,7 +37,7 @@ public class BookingController {
             description = "With an Idempotency-Key, repeating the same request returns the booking created first "
                     + "(201, current status); reusing the key with a different request is rejected with 422.")
     // Declaring any @ApiResponse replaces springdoc's generated default, so the success response is kept explicitly.
-    @ApiResponse(responseCode = "200", description = "OK",
+    @ApiResponse(responseCode = "201", description = "Created",
             content = @Content(schema = @Schema(implementation = BookingResponse.class)))
     @ApiResponse(responseCode = "422", description = "IDEMPOTENCY_KEY_REUSED: the key was already used for a different request",
             content = @Content(schema = @Schema(implementation = ErrorResponse.class)))

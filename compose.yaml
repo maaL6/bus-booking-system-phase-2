@@ -1,4 +1,81 @@
+# Only the gateway publishes a port (8080). The backend, PostgreSQL and Mailpit sit on internal
+# networks and cannot be reached from the host; compose.dev.yaml opens them again for local work.
+#
+#   edge  - the gateway's public side (published port 8080) and redis-edge, the gateway's rate-limit
+#           store (no published port, password required; the backend cannot reach it)
+#   app   - internal: gateway -> backend; the gateway has the fixed address 172.28.10.10, which is
+#           the only proxy the backend trusts for X-Forwarded-For
+#   data  - internal: backend -> PostgreSQL and Mailpit
 services:
+  gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+
+    restart: unless-stopped
+
+    ports:
+      - "8080:8080"
+
+    environment:
+      BACKEND_URI: http://backend:8085
+      # Public half of the backend's JWT_PRIVATE_KEY (Base64 X.509 DER); the gateway never gets the private key.
+      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?JWT_PUBLIC_KEY_required}
+      JWT_ISSUER: ${JWT_ISSUER:-busbooking}
+      # Comma-separated exact origins allowed to call /api/** from a browser; empty rejects all.
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      # Rate limiting at the edge (docs/09-api-gateway.md 9.6). If Redis fails, requests pass (fail-open).
+      GATEWAY_RATE_LIMIT_ENABLED: ${GATEWAY_RATE_LIMIT_ENABLED:-true}
+      REDIS_EDGE_HOST: redis-edge
+      REDIS_EDGE_PASSWORD: ${REDIS_EDGE_PASSWORD:?REDIS_EDGE_PASSWORD_required}
+      REDIS_EDGE_TIMEOUT_MS: ${REDIS_EDGE_TIMEOUT_MS:-50}
+
+    # Read-only root filesystem; the JVM and Netty only write temporary files under /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid
+
+    # Health comes from the image's HEALTHCHECK (management port 8081, not published).
+    networks:
+      edge: {}
+      app:
+        ipv4_address: 172.28.10.10
+
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis-edge:
+        condition: service_healthy
+
+  # Token buckets of the gateway's rate limit; only on the edge network, so the backend, PostgreSQL
+  # and Mailpit cannot reach it. Nothing worth keeping: no snapshot, no AOF. Under memory pressure it
+  # evicts buckets (all keys have a TTL) instead of failing every script call with -OOM.
+  redis-edge:
+    image: redis:7.4
+    restart: unless-stopped
+
+    environment:
+      REDIS_EDGE_PASSWORD: ${REDIS_EDGE_PASSWORD:?REDIS_EDGE_PASSWORD_required}
+      # Read by redis-cli in the healthcheck, so the password never appears in a command line.
+      REDISCLI_AUTH: ${REDIS_EDGE_PASSWORD:?REDIS_EDGE_PASSWORD_required}
+
+    # The password is expanded by the container's shell ($$), not written into the command by Compose.
+    command:
+      - sh
+      - -c
+      - >-
+        exec redis-server --requirepass "$$REDIS_EDGE_PASSWORD" --save '' --appendonly no
+        --maxmemory 64mb --maxmemory-policy volatile-ttl
+
+    networks:
+      - edge
+
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   postgres:
     image: postgres:16
     container_name: busbooking-db
@@ -9,11 +86,11 @@ services:
       POSTGRES_USER: busbooking_user
       POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD_required}
 
-    ports:
-      - "5435:5432"
-
     volumes:
       - busbooking_data:/var/lib/postgresql/data
+
+    networks:
+      - data
 
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U busbooking_user -d busbooking_dev_fresh"]
@@ -29,9 +106,6 @@ services:
     container_name: busbooking-backend
     restart: unless-stopped
 
-    ports:
-      - "8086:8085"
-
     environment:
       SPRING_PROFILES_ACTIVE: dev
 
@@ -39,7 +113,9 @@ services:
       DB_USERNAME: busbooking_user
       DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD_required}
 
-      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET_required}
+      # Signs access tokens; only the backend gets it. The gateway verifies with JWT_PUBLIC_KEY.
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?JWT_PRIVATE_KEY_required}
+      JWT_ISSUER: ${JWT_ISSUER:-busbooking}
       EMAIL_OTP_SECRET: ${EMAIL_OTP_SECRET:?EMAIL_OTP_SECRET_required}
 
       DB_LOCK_TIMEOUT_MS: ${DB_LOCK_TIMEOUT_MS:-2000}
@@ -47,6 +123,8 @@ services:
       DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-3000}
 
       SMTP_HOST: mailpit
+      # The dev profile pins spring.mail.host=localhost; this environment variable takes precedence.
+      SPRING_MAIL_HOST: mailpit
       SMTP_PORT: 1025
       SMTP_AUTH: "false"
       SMTP_STARTTLS: "false"
@@ -54,7 +132,17 @@ services:
 
       BOOTSTRAP_SUPER_ADMIN_ENABLED: "false"
 
+      # Behind the gateway: CORS is answered at the edge, and the client address is taken from
+      # X-Forwarded-For only when the connection comes from the gateway's fixed address.
+      CORS_ENABLED: "false"
+      FORWARD_HEADERS_STRATEGY: native
+      TRUSTED_PROXY_REGEX: '172\.28\.10\.10'
+
       JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh"
+
+    networks:
+      - app
+      - data
 
     depends_on:
       postgres:
@@ -66,8 +154,18 @@ services:
     image: axllent/mailpit:v1.32.0
     container_name: busbooking-docker-mailpit
 
-    ports:
-      - "8026:8025"
+    networks:
+      - data
+
+networks:
+  edge: {}
+  app:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.10.0/24
+  data:
+    internal: true
 
 volumes:
   busbooking_data:
