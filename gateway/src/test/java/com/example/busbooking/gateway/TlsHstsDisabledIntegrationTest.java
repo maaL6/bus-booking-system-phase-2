@@ -97,6 +97,15 @@ class TlsHstsDisabledIntegrationTest {
     }
 
     @Test
+    void edge401HasNoHstsButKeepsTheBearerChallenge() throws Exception {
+        HttpResponse<String> response = get("GET", "/api/users/me");
+
+        assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(headers(response).apply("WWW-Authenticate")).containsExactly("Bearer");
+        assertThat(headers(response).apply("Strict-Transport-Security")).isEmpty();
+    }
+
+    @Test
     void corsPreflightAndRejectionHaveNoHsts() throws Exception {
         HttpResponse<String> preflight = get("OPTIONS", "/api/bookings", "Origin", ALLOWED_ORIGIN,
                 "Access-Control-Request-Method", "POST", "Access-Control-Request-Headers", "authorization");

@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.example.busbooking.gateway.support.GatewayAssertions;
 import com.example.busbooking.gateway.support.RawHttp;
 import com.example.busbooking.gateway.support.StubBackend;
+import com.example.busbooking.gateway.support.TestJwt;
 import com.example.busbooking.gateway.support.TestKeystore;
 import com.example.busbooking.gateway.support.StubBackend.StubResponse;
 import io.netty.buffer.ByteBufAllocator;
@@ -151,6 +152,25 @@ class TlsProfileIntegrationTest {
             assertThat(response.status()).isEqualTo(400);
             assertThat(response.headers("Strict-Transport-Security")).containsExactly(HSTS);
         }
+    }
+
+    @Test
+    void edge401OverHttpsCarriesHstsOnceAndBearerChallenge() throws Exception {
+        HttpResponse<String> response = send(null, "GET", "/api/users/me");
+
+        assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(headers(response).apply("WWW-Authenticate")).containsExactly("Bearer");
+        assertThat(headers(response).apply("Strict-Transport-Security")).containsExactly(HSTS);
+        assertThat(stub.requests()).isEmpty();
+    }
+
+    @Test
+    void protectedRouteWithValidTokenOverHttpsIsProxiedWithHsts() throws Exception {
+        HttpResponse<String> response = send(null, "GET", "/api/users/me", "Authorization", TestJwt.bearer());
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(headers(response).apply("Strict-Transport-Security")).containsExactly(HSTS);
+        assertThat(stub.onlyRequest().headers("X-Forwarded-Proto")).containsExactly("https");
     }
 
     @Test
