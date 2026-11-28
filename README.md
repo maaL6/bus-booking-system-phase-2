@@ -75,7 +75,7 @@ src/main/java/com/example/busbooking/
 **Cần có:** JDK 21, PostgreSQL, SMTP (có thể dùng Mailpit) và source code chứa `pom.xml`, `mvnw.cmd`.
 
 1. Chuẩn bị database PostgreSQL và SMTP; xác nhận địa chỉ/cổng đang sử dụng.
-2. Cấu hình biến môi trường `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET`, `EMAIL_OTP_SECRET` và `SMTP_*` theo [Running Guide](docs/06-running-guide.md). Hai secret phải độc lập; **Spring Boot chạy trực tiếp không tự đọc `.env`**.
+2. Cấu hình biến môi trường `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_PRIVATE_KEY`, `EMAIL_OTP_SECRET` và `SMTP_*` theo [Running Guide](docs/06-running-guide.md). `JWT_PRIVATE_KEY` là khóa bí mật RSA (PKCS#8, tối thiểu 2048 bit, Base64 một dòng) dùng ký access token RS256, độc lập với secret OTP; biến secret HS256 cũ đã bị bỏ, người dùng có token cũ phải đăng nhập lại; **Spring Boot chạy trực tiếp không tự đọc `.env`**.
 3. Từ thư mục gốc repository, chạy:
 
    ```powershell

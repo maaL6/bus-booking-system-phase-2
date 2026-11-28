@@ -207,7 +207,7 @@ sequenceDiagram
 2. Business sử dụng `UserRepository`, `EmailVerificationRepository` và các port mật khẩu/OTP.
 3. `BCryptPasswordHasher` và `HmacVerificationCodeProvider` là các thành phần hiện thực xử lý bảo mật tương ứng.
 4. `SmtpEmailVerificationSender` kết nối tới dịch vụ SMTP; **Mailpit** có thể đóng vai trò SMTP kiểm thử trong môi trường phát triển.
-5. Khi đăng nhập, JWT được cấp và các request tiếp theo được kiểm tra ở tầng Security.
+5. Khi đăng nhập, JWT được cấp (ký RS256 bằng khóa bí mật RSA của backend) và các request tiếp theo được kiểm tra ở tầng Security.
 
 Cây source có `BootstrapSuperAdminService` và `RoleManagementService`; chi tiết điều kiện tạo SUPER_ADMIN, nâng/hạ quyền và quy tắc xác minh email cần tham chiếu API/kiểm thử hiện hành, thay vì suy ra chỉ từ tên class.
 
@@ -216,7 +216,7 @@ Cây source có `BootstrapSuperAdminService` và `RoleManagementService`; chi ti
 ### Authentication & Authorization
 
 - `SecurityConfig` tổ chức các thành phần Spring Security và quy tắc truy cập HTTP.
-- `JwtAuthenticationFilter`, `JwtService` và `CurrentUserLoader` tham gia xử lý request có Bearer token.
+- `JwtAuthenticationFilter`, `JwtService` và `CurrentUserLoader` tham gia xử lý request có Bearer token. `JwtService` ký token bằng RS256 với khóa bí mật RSA từ `JWT_PRIVATE_KEY` (PKCS#8, tối thiểu 2048 bit) và chỉ chấp nhận RS256 khi kiểm, bằng khóa công khai suy ra từ khóa bí mật; chỉ backend giữ khóa bí mật, thành phần khác muốn kiểm chữ ký chỉ cần khóa công khai.
 - `BCryptPasswordHasher`, `HmacVerificationCodeProvider` tương ứng với mật khẩu và mã OTP.
 - `security/ratelimit` gồm `AuthRateLimitFilter`, `AuthRequestRateLimiter` và cấu hình liên quan đến giới hạn request xác thực.
 - Role nghiệp vụ được biểu diễn bằng `RoleName`; code hiện có các thành phần quản lý role/SUPER_ADMIN. Quyền truy cập cụ thể phải lấy từ `SecurityConfig` và service tương ứng.
