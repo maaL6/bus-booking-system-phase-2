@@ -41,12 +41,12 @@ docker compose version
 4. Chuẩn bị khóa ký JWT và secret OTP **độc lập** với nhau. `JWT_PRIVATE_KEY` là Base64 một dòng của khóa bí mật RSA dạng PKCS#8 DER, **tối thiểu 2048 bit**; backend ký access token bằng **RS256** và tự suy ra khóa công khai từ khóa này. `EMAIL_OTP_SECRET` là chuỗi Base64 giải mã ra **ít nhất 32 byte**. Cách sinh khóa JWT (chạy ở thư mục **ngoài repository** để không lỡ commit file khóa; trên Windows chạy các lệnh này trong **Git Bash**, vì bản cài mặc định của Git for Windows không đưa `openssl` vào `PATH` của PowerShell):
 
    ```sh
-   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out jwt-private.der
+   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 | openssl pkcs8 -topk8 -nocrypt -outform DER -out jwt-private.der
    base64 < jwt-private.der | tr -d '\n'                                  # JWT_PRIVATE_KEY (chỉ backend)
    openssl pkey -inform DER -in jwt-private.der -pubout -outform DER | base64 | tr -d '\n'   # JWT_PUBLIC_KEY (chỉ gateway)
    ```
 
-   Khóa bí mật chỉ cấp cho backend; thành phần chỉ cần kiểm chữ ký (gateway) nhận khóa công khai. Khóa sai định dạng làm backend dừng khi khởi động với thông điệp chỉ nêu tên biến, không in giá trị khóa: `JWT_PRIVATE_KEY must be valid Base64`, `JWT_PRIVATE_KEY must be a PKCS#8 RSA private key` hoặc `JWT_PRIVATE_KEY requires an RSA key of at least 2048 bits`.
+   Khóa bí mật chỉ cấp cho backend; thành phần chỉ cần kiểm chữ ký (gateway) nhận khóa công khai. Bước `openssl pkcs8 -topk8` là bắt buộc: trên OpenSSL 3.x (Linux, Git Bash), `openssl genpkey -outform DER` ghi dạng PKCS#1 truyền thống chứ không phải PKCS#8. Khóa sai định dạng làm backend dừng khi khởi động với thông điệp chỉ nêu tên biến, không in giá trị khóa: `JWT_PRIVATE_KEY must be valid Base64`, `JWT_PRIVATE_KEY must be a PKCS#8 RSA private key` hoặc `JWT_PRIVATE_KEY requires an RSA key of at least 2048 bits`.
 
    > **Thay đổi phá vỡ tương thích:** biến secret JWT cũ (HS256, khóa đối xứng dùng chung) đã bị bỏ và không còn được đọc. Mọi token HS256 phát trước đây đều bị từ chối (`401`); người dùng phải đăng nhập lại để nhận token RS256. Đổi `JWT_PRIVATE_KEY` cũng làm mọi token đã phát mất hiệu lực.
 
@@ -179,7 +179,11 @@ $jwtKeyFile = Join-Path $HOME "busbooking-jwt-private.der"
 # openssl.exe của Git for Windows (bản cài mặc định không đưa thư mục này vào PATH).
 $openssl = "C:\Program Files\Git\usr\bin\openssl.exe"
 if (-not (Test-Path $jwtKeyFile)) {
-  & $openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out $jwtKeyFile
+  # genpkey ghi PEM tạm, pkcs8 chuyển sang PKCS#8 DER (genpkey -outform DER của OpenSSL 3 ghi PKCS#1).
+  $jwtPemFile = "$jwtKeyFile.pem"
+  & $openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out $jwtPemFile
+  & $openssl pkcs8 -topk8 -nocrypt -in $jwtPemFile -outform DER -out $jwtKeyFile
+  Remove-Item $jwtPemFile
 }
 $env:JWT_PRIVATE_KEY = [Convert]::ToBase64String([IO.File]::ReadAllBytes($jwtKeyFile))
 $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
@@ -259,7 +263,7 @@ Baseline hiệu năng GET Trip / POST Booking Pha 1 trên Kaggle CPU, script Loc
 |---|---|
 | `Connection refused` PostgreSQL | `docker compose ps` hoặc `docker ps`; kiểm tra đúng **cổng host**, database, user, password và network. PostgreSQL của Compose chỉ mở `5435` ra máy khi chạy kèm `compose.dev.yaml` |
 | Flyway checksum mismatch / missing table | Đối chiếu migration **V1–V18** với lịch sử DB; **không tự ý sửa migration cũ, tắt validation hoặc chạy `flyway repair`** để che lỗi |
-| Backend không lên vì khóa JWT/OTP secret | Log báo `JWT_PRIVATE_KEY is required` nghĩa là biến chưa được đặt (hoặc rỗng) trong môi trường của backend. `JWT_PRIVATE_KEY` phải là Base64 một dòng (không xuống dòng) của khóa RSA PKCS#8 DER tối thiểu 2048 bit, sinh như mục 6.3; `EMAIL_OTP_SECRET` là Base64 tối thiểu 32 byte sau giải mã. Biến secret HS256 cũ không còn được dùng |
+| Backend không lên vì khóa JWT/OTP secret | Log báo `JWT_PRIVATE_KEY is required` nghĩa là biến chưa được đặt (hoặc rỗng) trong môi trường của backend. `JWT_PRIVATE_KEY` phải là Base64 một dòng (không xuống dòng) của khóa RSA PKCS#8 DER tối thiểu 2048 bit, sinh như mục 6.3. Lỗi `JWT_PRIVATE_KEY must be a PKCS#8 RSA private key` thường nghĩa là khóa ở dạng PKCS#1 truyền thống (dạng mà `openssl genpkey -outform DER` ghi ra trên OpenSSL 3.x, cũng như `openssl rsa -traditional` hoặc file PEM `BEGIN RSA PRIVATE KEY`); chuyển khóa sẵn có bằng `openssl pkcs8 -topk8 -nocrypt -inform DER -in jwt-private.der -outform DER -out jwt-private-pkcs8.der` (khóa PEM thì bỏ `-inform DER`) rồi Base64 lại file mới; `EMAIL_OTP_SECRET` là Base64 tối thiểu 32 byte sau giải mã. Biến secret HS256 cũ không còn được dùng |
 | `401` với token cũ sau khi nâng cấp | Token HS256 phát trước khi chuyển sang RS256, hoặc token ký bằng khóa đã thay: đăng nhập lại để nhận token mới |
 | Không nhận OTP | Kiểm tra SMTP và Mailpit; profile `dev` cố định host `localhost`, cần `SPRING_MAIL_HOST` để override. Compose chưa chuyển biến này; backend local cần SMTP publish ra host |
 | Swagger trả 404 | Kiểm tra profile `dev`, `API_DOCS_ENABLED` và cổng publish backend; qua gateway (`8080`) tài liệu API mặc định trả `404` (route `docs` tắt), dùng `8086` với `compose.dev.yaml` |

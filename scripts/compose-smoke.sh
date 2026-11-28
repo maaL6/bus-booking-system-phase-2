@@ -212,8 +212,9 @@ WORK_DIR="$(mktemp -d)"
 umask 077
 DB_PASSWORD="$(openssl rand -hex 24)"
 EMAIL_OTP_SECRET="$(openssl rand -base64 32 | tr -d '\n')"
-JWT_PRIVATE_KEY="$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER 2>/dev/null \
-    | base64 | tr -d '\n')"
+# PKCS#8 DER on every OpenSSL: genpkey -outform DER writes PKCS#1 on OpenSSL 3.x, so convert explicitly.
+JWT_PRIVATE_KEY="$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null \
+    | openssl pkcs8 -topk8 -nocrypt -outform DER | base64 | tr -d '\n')"
 [[ -n "$JWT_PRIVATE_KEY" ]] || { echo "could not generate the JWT key" >&2; exit 1; }
 cat > "$WORK_DIR/smoke.env" <<EOF
 DB_PASSWORD=$DB_PASSWORD
