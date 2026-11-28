@@ -97,6 +97,18 @@ docker compose -f compose.yaml -f compose.dev.yaml ps
 
 Overlay thêm mạng bridge thường `devaccess` cho `postgres`, `mailpit`, `backend` và publish lại PostgreSQL `127.0.0.1:5435`, Mailpit UI `127.0.0.1:8026`, backend `127.0.0.1:8086` (chỉ trên giao diện loopback, máy khác trong mạng không truy cập được). **Dùng overlay là bỏ sự cô lập mạng:** request tới thẳng `8086` đi vòng qua gateway (không kiểm CORS, không danh sách trắng route), database và Mailpit mở ra máy host (loopback). Chỉ dùng cho phát triển local, không dùng ở môi trường dùng chung hoặc triển khai.
 
+**Chạy gateway qua HTTPS cục bộ (`compose.tls.yaml`).** Overlay tùy chọn, cũng **không** được Compose tự nạp; phải chỉ định `-f compose.yaml -f compose.tls.yaml` trong **mọi** lệnh của phiên đó (kể cả `ps`, `logs`, `down`). Các biến dùng chung quy ước `.env` ở thư mục gốc như các biến khác (xem `.env.docker.example`):
+
+```bash
+read -rs GATEWAY_TLS_KEYSTORE_PASSWORD; export GATEWAY_TLS_KEYSTORE_PASSWORD   # bắt buộc, ít nhất 6 ký tự; dùng cùng shell cho các lệnh dưới
+scripts/generate-dev-cert.sh --container-readable                              # ghi .certs/gateway.p12; .certs/ đã nằm trong .gitignore
+docker compose -f compose.yaml -f compose.tls.yaml up -d --build
+curl -k https://localhost:8443/api/trips                                       # -k vì chứng chỉ tự ký
+docker compose -f compose.yaml -f compose.tls.yaml down                        # dùng đúng hai file đó
+```
+
+Ở chế độ này gateway chạy profile `tls` và publish `8443:8443` **thay cho** `8080:8080`: `curl http://localhost:8080/...` không kết nối được. `--container-readable` cần vì container gateway chạy UID `10001` và chỉ đọc file keystore được mount; keystore chỉ dùng cho dev. Overlay đặt `GATEWAY_HSTS_MAX_AGE_SECONDS=0` (không gửi HSTS) vì trình duyệt sẽ ghi nhớ HSTS theo tên máy `localhost` và ép HTTPS cho mọi cổng localhost khác; chỉ đặt giá trị dương cho tên miền thật. Có thể dùng thêm `compose.dev.yaml` làm file `-f` thứ ba. Chi tiết và cách xử lý lỗi khởi động: [`09-api-gateway.md`](09-api-gateway.md), mục 9.10.
+
 **Bước 3.** Xem log khởi động để kiểm tra kết nối database và Flyway:
 
 ```powershell

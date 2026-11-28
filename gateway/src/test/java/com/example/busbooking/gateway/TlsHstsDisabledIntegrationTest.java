@@ -4,6 +4,7 @@ import static com.example.busbooking.gateway.support.GatewayHttp.headers;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.example.busbooking.gateway.support.GatewayAssertions;
+import com.example.busbooking.gateway.support.RawHttp;
 import com.example.busbooking.gateway.support.StubBackend;
 import com.example.busbooking.gateway.support.StubBackend.StubResponse;
 import com.example.busbooking.gateway.support.TestKeystore;
@@ -11,7 +12,6 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import javax.net.ssl.SSLSocket;
@@ -32,9 +32,12 @@ import org.springframework.test.context.DynamicPropertySource;
  * It never sends {@code max-age=0}.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = { "management.server.port=0", "gateway.tls.hsts-max-age-seconds=0" })
+        properties = { "management.server.port=0", "gateway.tls.hsts-max-age-seconds=0",
+                "gateway.cors.allowed-origins=" + TlsHstsDisabledIntegrationTest.ALLOWED_ORIGIN })
 @ActiveProfiles("tls")
 class TlsHstsDisabledIntegrationTest {
+
+    static final String ALLOWED_ORIGIN = "https://app.example";
 
     static final StubBackend stub = StubBackend.start();
 
@@ -85,21 +88,40 @@ class TlsHstsDisabledIntegrationTest {
     @Test
     void lowLevelErrorHasNoHsts() throws Exception {
         try (SSLSocket socket = (SSLSocket) keystore.sslContext().getSocketFactory().createSocket("127.0.0.1", port)) {
-            socket.setSoTimeout(10_000);
-            socket.getOutputStream().write(("GET /api\\trips HTTP/1.1\r\nHost: 127.0.0.1:" + port
-                    + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
-            socket.getOutputStream().flush();
-            String text = new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            RawHttp.Response response = RawHttp.exchange(socket,
+                    "GET /api\\trips HTTP/1.1\r\nHost: 127.0.0.1:" + port, new byte[0]);
 
-            assertThat(text).startsWith("HTTP/1.1 400");
-            assertThat(text.toLowerCase()).doesNotContain("strict-transport-security");
+            assertThat(response.status()).isEqualTo(400);
+            assertThat(response.headers("Strict-Transport-Security")).isEmpty();
         }
     }
 
+    @Test
+    void corsPreflightAndRejectionHaveNoHsts() throws Exception {
+        HttpResponse<String> preflight = get("OPTIONS", "/api/bookings", "Origin", ALLOWED_ORIGIN,
+                "Access-Control-Request-Method", "POST", "Access-Control-Request-Headers", "authorization");
+        assertThat(preflight.statusCode()).isBetween(200, 299);
+        assertThat(headers(preflight).apply("Access-Control-Allow-Origin")).containsExactly(ALLOWED_ORIGIN);
+        assertThat(headers(preflight).apply("Strict-Transport-Security")).isEmpty();
+
+        HttpResponse<String> rejected = get("GET", "/api/trips", "Origin", "https://evil.example");
+        assertThat(rejected.statusCode()).isEqualTo(403);
+        assertThat(headers(rejected).apply("Strict-Transport-Security")).isEmpty();
+        assertThat(stub.requests()).isEmpty();
+    }
+
     private HttpResponse<String> get(String path) throws Exception {
+        return get("GET", path);
+    }
+
+    private HttpResponse<String> get(String method, String path, String... extraHeaders) throws Exception {
         HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(5)).sslContext(keystore.sslContext()).build();
-        return client.send(HttpRequest.newBuilder(URI.create("https://127.0.0.1:" + port + path))
-                .timeout(Duration.ofSeconds(15)).GET().build(), HttpResponse.BodyHandlers.ofString());
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("https://127.0.0.1:" + port + path))
+                .timeout(Duration.ofSeconds(15)).method(method, HttpRequest.BodyPublishers.noBody());
+        for (int i = 0; i < extraHeaders.length; i += 2) {
+            request.header(extraHeaders[i], extraHeaders[i + 1]);
+        }
+        return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 }

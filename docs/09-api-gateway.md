@@ -170,13 +170,14 @@ WARN  ... AccessLogFilter : requestId=1b7e... method=GET path=/api/unknown route
 | `GATEWAY_TLS_PORT` | `server.port` | `8443` | Chỉ khi bật profile `tls` (mục 9.10): cổng biên HTTPS, thay cho `GATEWAY_PORT` |
 | `GATEWAY_TLS_KEYSTORE` | `server.ssl.key-store` | không có | Chỉ khi bật profile `tls`, bắt buộc: đường dẫn file keystore PKCS12 |
 | `GATEWAY_TLS_KEYSTORE_PASSWORD` | `server.ssl.key-store-password` | không có | Chỉ khi bật profile `tls`, bắt buộc: mật khẩu keystore |
-| `GATEWAY_HSTS_MAX_AGE_SECONDS` | `gateway.tls.hsts-max-age-seconds` | `31536000` (1 năm) | `max-age` của HSTS, chỉ có tác dụng với kết nối TLS (mục 9.10). `0` = không gửi HSTS. Số âm hoặc không phải số thì gateway không khởi động |
+| `GATEWAY_TLS_KEYSTORE_FILE` | (chỉ Compose) | `./.certs/gateway.p12` | Chỉ `compose.tls.yaml`: đường dẫn keystore trên máy host, mount chỉ đọc vào container |
+| `GATEWAY_HSTS_MAX_AGE_SECONDS` | `gateway.tls.hsts-max-age-seconds` | `31536000` (1 năm; `0` trong `compose.tls.yaml`) | `max-age` của HSTS, chỉ có tác dụng với kết nối TLS (mục 9.10). `0` = không gửi HSTS. Số âm hoặc không phải số thì gateway không khởi động |
 
 Trên cổng biên, `/actuator/**` trả `404` như mọi đường dẫn không có route.
 
 ## 9.8. Mạng trong Docker Compose
 
-`compose.yaml` chạy gateway trước backend, và gateway là service **duy nhất** publish cổng ra máy (`8080:8080`):
+`compose.yaml` chạy gateway trước backend, và gateway là service **duy nhất** publish cổng ra máy (`8080:8080`; khi chạy kèm `compose.tls.yaml` là `8443:8443`, xem mục 9.10):
 
 | Mạng | Loại | Thành viên | Vai trò |
 |---|---|---|---|
@@ -280,6 +281,23 @@ SPRING_PROFILES_ACTIVE=tls GATEWAY_TLS_KEYSTORE="$PWD/.certs/gateway.p12" GATEWA
 curl -ik https://localhost:8443/api/trips        # -k vì chứng chỉ tự ký; bỏ GATEWAY_HSTS_MAX_AGE_SECONDS=0 thì phản hồi có Strict-Transport-Security
 curl -i http://localhost:8081/actuator/health    # cổng quản trị vẫn là HTTP
 ```
+
+**Chạy bằng Docker Compose (`compose.tls.yaml`).** Overlay này chỉ dùng khi chỉ định rõ bằng `-f` (Compose không tự nạp). Gateway chạy với profile `tls`, mount keystore chỉ đọc vào `/etc/gateway/tls/gateway.p12`, và publish `8443:8443` **thay cho** `8080:8080` (overlay dùng thẻ `!override` để thay chứ không nối thêm vào danh sách `ports` của `compose.yaml`), nên cổng `8080` không được publish ở chế độ này:
+
+```bash
+read -rs GATEWAY_TLS_KEYSTORE_PASSWORD; export GATEWAY_TLS_KEYSTORE_PASSWORD   # cùng shell cho cả ba lệnh dưới
+scripts/generate-dev-cert.sh --container-readable                              # ghi .certs/gateway.p12 (0644)
+docker compose -f compose.yaml -f compose.tls.yaml up -d --build
+curl -ik https://localhost:8443/api/trips                                      # -k vì chứng chỉ tự ký
+docker compose -f compose.yaml -f compose.tls.yaml down                        # dùng đúng hai file đó; thêm -v để xóa cả volume dữ liệu
+```
+
+- `GATEWAY_TLS_KEYSTORE_PASSWORD` bắt buộc: thiếu thì `docker compose ... config` báo `required variable GATEWAY_TLS_KEYSTORE_PASSWORD is missing a value`. Compose đọc được biến này từ `.env` ở thư mục gốc (cùng quy ước với các biến khác, xem `.env.docker.example`), nhưng `scripts/generate-dev-cert.sh` chỉ đọc biến môi trường của shell: dùng cùng một giá trị cho cả hai và `export` trước khi chạy script.
+- `GATEWAY_TLS_KEYSTORE_FILE` (mặc định `./.certs/gateway.p12`) là đường dẫn trên máy host của keystore. Thiếu file thì `up` báo lỗi mount (overlay đặt `create_host_path: false`, không tự tạo một thư mục giả).
+- Container gateway chạy UID `10001` với hệ thống tệp gốc chỉ đọc nên file mount phải đọc được bởi UID đó: sinh keystore dev bằng `scripts/generate-dev-cert.sh --container-readable` (quyền `0644`; chỉ dùng cho dev). Với quyền mặc định `0600` (chủ file là người dùng trên máy host) UID `10001` trong container không đọc được keystore.
+- `GATEWAY_HSTS_MAX_AGE_SECONDS` mặc định là `0` trong overlay (không gửi HSTS): chứng chỉ tự ký trên `localhost`, và HSTS gắn với tên máy chứ không gắn với cổng, nên trình duyệt thấy một lần sẽ ép HTTPS cho mọi cổng `localhost` khác trong cả `max-age`. Muốn bật, đặt một giá trị dương trong `.env` (ví dụ `GATEWAY_HSTS_MAX_AGE_SECONDS=300`) và chỉ dùng với tên miền thật, chứng chỉ thật.
+- `HEALTHCHECK` của image gọi `http://localhost:8081/actuator/health/liveness` bằng HTTP thường; cổng quản trị không bị profile `tls` đổi (`management.server.ssl.enabled=false`), nên overlay không ảnh hưởng healthcheck.
+- Có thể thêm `compose.dev.yaml` làm file `-f` thứ ba (`-f compose.yaml -f compose.tls.yaml -f compose.dev.yaml`): hai overlay không đụng nhau, và cũng áp dụng cùng danh sách ba file cho `ps`, `logs`, `down`.
 
 **Client gửi HTTP thường vào cổng TLS** thì không bao giờ nhận được `2xx`: gateway đọc các byte đầu như một TLS record, thấy không phải TLS và đóng kết nối mà không gửi byte nào, request không tới backend. Client thấy kết nối bị đóng trống: `curl http://localhost:8443/api/trips` thoát với mã 52 (`Empty reply from server`), client Java báo `IOException` (`HTTP/1.1 header parser received no bytes`). Gateway không chuyển hướng `http` sang `https` và cũng không mở cổng HTTP thứ hai.
 

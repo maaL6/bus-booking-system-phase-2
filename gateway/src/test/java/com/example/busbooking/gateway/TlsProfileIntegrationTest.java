@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.example.busbooking.gateway.support.GatewayAssertions;
+import com.example.busbooking.gateway.support.RawHttp;
 import com.example.busbooking.gateway.support.StubBackend;
 import com.example.busbooking.gateway.support.TestKeystore;
 import com.example.busbooking.gateway.support.StubBackend.StubResponse;
@@ -24,7 +25,6 @@ import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
@@ -55,11 +55,13 @@ import org.springframework.test.context.DynamicPropertySource;
  * runtime with the {@code keytool} of the running JDK; nothing is committed. The test client trusts
  * only that one certificate, and only inside this class.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "management.server.port=0")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = { "management.server.port=0", "gateway.cors.allowed-origins=" + TlsProfileIntegrationTest.ALLOWED_ORIGIN })
 @ActiveProfiles("tls")
 class TlsProfileIntegrationTest {
 
     static final String HSTS = "max-age=31536000; includeSubDomains";
+    static final String ALLOWED_ORIGIN = "https://app.example";
 
     static final StubBackend stub = StubBackend.start();
 
@@ -143,17 +145,34 @@ class TlsProfileIntegrationTest {
     void lowLevelErrorsOverHttpsCarryHstsToo() throws Exception {
         // A backslash in the path is rejected by Reactor Netty before any WebFilter runs.
         try (SSLSocket socket = (SSLSocket) sslContext().getSocketFactory().createSocket("127.0.0.1", port)) {
-            socket.setSoTimeout(10_000);
-            socket.getOutputStream().write(("GET /api\\trips HTTP/1.1\r\nHost: 127.0.0.1:" + port
-                    + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
-            socket.getOutputStream().flush();
-            String text = new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            RawHttp.Response response = RawHttp.exchange(socket,
+                    "GET /api\\trips HTTP/1.1\r\nHost: 127.0.0.1:" + port, new byte[0]);
 
-            assertThat(text).startsWith("HTTP/1.1 400");
-            assertThat(text.toLowerCase(Locale.ROOT).split("strict-transport-security: ", -1))
-                    .as("exactly one HSTS header").hasSize(2);
-            assertThat(text).contains("Strict-Transport-Security: " + HSTS + "\r\n");
+            assertThat(response.status()).isEqualTo(400);
+            assertThat(response.headers("Strict-Transport-Security")).containsExactly(HSTS);
         }
+    }
+
+    @Test
+    void corsPreflightOverHttpsCarriesHsts() throws Exception {
+        HttpResponse<String> response = send(null, "OPTIONS", "/api/bookings", "Origin", ALLOWED_ORIGIN,
+                "Access-Control-Request-Method", "POST",
+                "Access-Control-Request-Headers", "authorization,content-type");
+
+        assertThat(response.statusCode()).isBetween(200, 299);
+        assertThat(headers(response).apply("Access-Control-Allow-Origin")).containsExactly(ALLOWED_ORIGIN);
+        assertThat(headers(response).apply("Strict-Transport-Security")).containsExactly(HSTS);
+        assertThat(stub.requests()).isEmpty();
+    }
+
+    @Test
+    void corsRejectionOverHttpsCarriesHsts() throws Exception {
+        HttpResponse<String> response = send(null, "GET", "/api/trips", "Origin", "https://evil.example");
+
+        assertThat(response.statusCode()).isEqualTo(403);
+        assertThat(headers(response).apply("Access-Control-Allow-Origin")).isEmpty();
+        assertThat(headers(response).apply("Strict-Transport-Security")).containsExactly(HSTS);
+        assertThat(stub.requests()).isEmpty();
     }
 
     @Test
@@ -246,6 +265,11 @@ class TlsProfileIntegrationTest {
 
     /** Request to the TLS port; {@code protocol} limits the client to one TLS version when not null. */
     private HttpResponse<String> https(String protocol, String path, String... extraHeaders) throws Exception {
+        return send(protocol, "GET", path, extraHeaders);
+    }
+
+    private HttpResponse<String> send(String protocol, String method, String path, String... extraHeaders)
+            throws Exception {
         HttpClient.Builder client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(5)).sslContext(sslContext());
         if (protocol != null) {
@@ -254,7 +278,7 @@ class TlsProfileIntegrationTest {
             client.sslParameters(parameters);
         }
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("https://127.0.0.1:" + port + path))
-                .timeout(Duration.ofSeconds(15)).GET();
+                .timeout(Duration.ofSeconds(15)).method(method, HttpRequest.BodyPublishers.noBody());
         for (int i = 0; i < extraHeaders.length; i += 2) {
             request.header(extraHeaders[i], extraHeaders[i + 1]);
         }
