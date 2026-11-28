@@ -72,7 +72,7 @@ docker compose version
 
 ## 6.4. Cách 1: Chạy bằng Docker Compose (khuyến nghị)
 
-**Bước 1.** Kiểm tra Compose hợp lệ và xem tên service thực tế: `compose.yaml` có `gateway`, `backend`, `postgres`, `mailpit`. **Chỉ gateway publish cổng** (`8080:8080`); backend, PostgreSQL và Mailpit nằm trên mạng `internal` và không truy cập được từ máy host (chi tiết mạng: [`09-api-gateway.md`](09-api-gateway.md), mục 9.8). Backend sau gateway chạy với `CORS_ENABLED=false`, `FORWARD_HEADERS_STRATEGY=native`, `TRUSTED_PROXY_REGEX=172\.28\.10\.10` (địa chỉ cố định của gateway); CORS cho trình duyệt cấu hình ở gateway bằng `CORS_ALLOWED_ORIGINS` trong `.env.docker`.
+**Bước 1.** Kiểm tra Compose hợp lệ và xem tên service thực tế: `compose.yaml` có `gateway`, `backend`, `postgres`, `mailpit`. **Chỉ gateway publish cổng** (`8080:8080`); backend, PostgreSQL và Mailpit nằm trên mạng `internal` và không truy cập được từ máy host (chi tiết mạng: [`09-api-gateway.md`](09-api-gateway.md), mục 9.8). Backend sau gateway chạy với `CORS_ENABLED=false`, `FORWARD_HEADERS_STRATEGY=native`, `TRUSTED_PROXY_REGEX=172\.28\.10\.10` (địa chỉ cố định của gateway); CORS cho trình duyệt cấu hình ở gateway bằng `CORS_ALLOWED_ORIGINS` trong `.env` (Compose tự đọc `.env` ở thư mục gốc repository; các lệnh trong mục này không dùng `--env-file`). Danh sách biến Compose cần có nằm trong `.env.docker.example`.
 
 ```powershell
 docker compose config --quiet
@@ -95,7 +95,7 @@ docker compose -f compose.yaml -f compose.dev.yaml up -d --build
 docker compose -f compose.yaml -f compose.dev.yaml ps
 ```
 
-Overlay thêm mạng bridge thường `devaccess` cho `postgres`, `mailpit`, `backend` và publish lại PostgreSQL `5435:5432`, Mailpit UI `8026:8025`, backend `8086:8085`. **Dùng overlay là bỏ sự cô lập mạng:** request tới thẳng `8086` đi vòng qua gateway (không kiểm CORS, không danh sách trắng route), database và Mailpit mở ra máy host. Chỉ dùng cho phát triển local, không dùng ở môi trường dùng chung hoặc triển khai.
+Overlay thêm mạng bridge thường `devaccess` cho `postgres`, `mailpit`, `backend` và publish lại PostgreSQL `127.0.0.1:5435`, Mailpit UI `127.0.0.1:8026`, backend `127.0.0.1:8086` (chỉ trên giao diện loopback, máy khác trong mạng không truy cập được). **Dùng overlay là bỏ sự cô lập mạng:** request tới thẳng `8086` đi vòng qua gateway (không kiểm CORS, không danh sách trắng route), database và Mailpit mở ra máy host (loopback). Chỉ dùng cho phát triển local, không dùng ở môi trường dùng chung hoặc triển khai.
 
 **Bước 3.** Xem log khởi động để kiểm tra kết nối database và Flyway:
 

@@ -97,13 +97,15 @@ Gateway xử lý CORS cho `/api/**`; backend sau gateway chạy với `CORS_ENAB
 | Credentials | Không (`allowCredentials=false`) |
 | `Access-Control-Max-Age` | `600` |
 
-- Preflight (`OPTIONS` kèm `Access-Control-Request-Method`) từ origin được phép được trả lời ngay tại gateway, không tới backend.
+- Preflight (`OPTIONS` kèm `Origin` và `Access-Control-Request-Method`) từ origin được phép được trả lời ngay tại gateway, không tới backend, kể cả trên đường dẫn mà `OPTIONS` thường trả `404` (mọi route đều có điều kiện phương thức). `OPTIONS` không phải preflight vẫn là `404`.
+- Preflight xin một phương thức không có trong danh sách (ví dụ `PATCH`), hoặc xin **bất kỳ** header nào ngoài danh sách cho phép, bị từ chối `403` như origin không được phép (chặt hơn mặc định của Spring, vốn trả lời bằng tập con header được phép).
 - Origin không được phép (preflight hoặc request thật): `403`, `error` `FORBIDDEN`, `message` `Cross-origin request is not allowed`; request không được chuyển tới backend.
-- Request không có `Origin` (hoặc cùng origin) đi qua như thường, không có header CORS.
+- Request không có `Origin` (hoặc cùng origin) đi qua như thường, không có header CORS. Ngoài `/api/**` không có quyết định CORS: một `Origin` lạ nhận đúng phản hồi như request không có `Origin` (ví dụ `404` cho đường dẫn không có route).
+- Lỗi do gateway sinh cho request từ origin được phép (`404`, `413`, `415`, `502`/`503`/`504`...) vẫn mang đúng một `Access-Control-Allow-Origin`, `Vary: Origin` và `Access-Control-Expose-Headers`, để mã trình duyệt đọc được body lỗi; riêng phản hồi `403` từ chối CORS không có `Access-Control-Allow-Origin`.
 - Client luôn thấy đúng một `Access-Control-Allow-Origin`, của gateway, kể cả khi backend cũng trả header này.
 - Origin chứa `*` làm gateway dừng khi khởi động với thông điệp `CORS origins must use explicit origins without wildcards`.
 
-Kiểm CORS là một `CorsWebFilter` chạy sau `EdgeHeadersFilter` và `PathGuardFilter`, trước định tuyến; vì vậy phản hồi bị từ chối vẫn có `X-Request-Id`, các header bảo mật và một dòng access log (`reason=FORBIDDEN`).
+Kiểm CORS là một `CorsWebFilter` chạy sau `EdgeHeadersFilter` và `PathGuardFilter`, trước định tuyến; vì vậy phản hồi bị từ chối vẫn có `X-Request-Id`, các header bảo mật và một dòng access log mức WARN (`reason=FORBIDDEN`). Lỗi `400` của `PathGuardFilter` sinh ra trước bước kiểm CORS nên không có `Access-Control-Allow-Origin`, kể cả với origin được phép.
 
 ## 9.5. Mã lỗi
 
@@ -173,8 +175,8 @@ Trên cổng biên, `/actuator/**` trả `404` như mọi đường dẫn không
 
 - Backend, PostgreSQL và Mailpit không publish cổng nào; từ máy host và từ mạng `edge` đều không tới được chúng. Mạng `internal` cũng không có đường ra Internet.
 - Backend chạy với `FORWARD_HEADERS_STRATEGY=native` và `TRUSTED_PROXY_REGEX=172\.28\.10\.10`: Tomcat chỉ lấy địa chỉ client từ `X-Forwarded-For` khi kết nối tới từ đúng địa chỉ của gateway. Vì gateway luôn ghi `X-Forwarded-For` bằng địa chỉ TCP thật của client, rate limit đăng nhập của backend đếm theo từng client chứ không gộp mọi request vào địa chỉ của gateway, và client không đổi được khóa đếm bằng cách tự gửi `X-Forwarded-For`.
-- Container gateway chạy UID `10001`, `read_only: true` với `tmpfs` tại `/tmp` (JVM và Netty chỉ ghi file tạm ở đó). Healthcheck lấy từ `HEALTHCHECK` của image (cổng quản trị `8081`, không publish); gateway khởi động sau khi backend `healthy`.
-- `compose.dev.yaml` (chỉ dùng khi chỉ định rõ bằng `-f`) mở lại `5435`, `8026`, `8086` cho phát triển local và bỏ sự cô lập này; xem mục 6.4.
+- Container gateway chạy UID `10001`, `read_only: true` với `tmpfs` tại `/tmp` (`size=64m,mode=1777,noexec,nosuid`; JVM và Netty chỉ ghi file tạm ở đó). Healthcheck lấy từ `HEALTHCHECK` của image (cổng quản trị `8081`, không publish); gateway khởi động sau khi backend `healthy`.
+- `compose.dev.yaml` (chỉ dùng khi chỉ định rõ bằng `-f`) mở lại `5435`, `8026`, `8086` trên `127.0.0.1` cho phát triển local và bỏ sự cô lập này; xem mục 6.4.
 
 `scripts/compose-smoke.sh` dựng toàn bộ stack trong một project Compose riêng với secret sinh ngẫu nhiên rồi kiểm: API qua gateway trả `200`; chỉ gateway publish cổng; `/actuator/health` qua gateway trả `404`; từ mạng `edge` không tới được `backend:8085` và `postgres:5432`; 10 lần đăng nhập sai từ host trả `401`, lần thứ 11 trả `429` dù mỗi lần gửi một `X-Forwarded-For` khác; ngay sau đó một client khác trên mạng `edge` vẫn đăng nhập được (không `429`); gateway chạy UID `10001` với hệ thống tệp gốc chỉ đọc. Script luôn gỡ project của nó (`down -v`) khi kết thúc. CI chạy script này trong job `compose-smoke`.
 

@@ -5,46 +5,52 @@
 # below and always tears the project down again (containers, networks and volumes), also on failure.
 # Each check prints PASS or FAIL; the script exits non-zero if any check fails.
 #
-#   COMPOSE_PROJECT  Compose project name (default busbooking-smoke). Use a name of your own: the
-#                    project is removed with "down -v" at the end.
+#   COMPOSE_PROJECT  Compose project name (default busbooking-smoke). The project is removed with
+#                    "down -v" at the end, so the script refuses to start if a project with this
+#                    name already has containers, networks or volumes, unless --force is given.
 #
+# Usage: scripts/compose-smoke.sh [--force]
 # Needs bash, openssl, curl and docker compose v2. Port 8080 on the host must be free.
 set -euo pipefail
 
 PROJECT="${COMPOSE_PROJECT:-busbooking-smoke}"
+FORCE=false
+if [[ "${1:-}" == --force ]]; then
+    FORCE=true
+elif [[ $# -gt 0 ]]; then
+    echo "usage: $0 [--force]" >&2
+    exit 2
+fi
+
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-COMPOSE_FILE="$REPO_DIR/compose.yaml"
+COMPOSE_YAML="$REPO_DIR/compose.yaml"
 GATEWAY_URL="http://localhost:8080"
 CURL_IMAGE="curlimages/curl:8.17.0"
+APP_SUBNET="172.28.10.0/24"
+GATEWAY_APP_ADDRESS="172.28.10.10"
+EXPECTED_TRUSTED_PROXY_REGEX='172\.28\.10\.10'
 # Fixed container names in compose.yaml; another stack using them makes "up" fail.
 FIXED_CONTAINER_NAMES=(busbooking-db busbooking-backend busbooking-docker-mailpit)
 
-WORK_DIR="$(mktemp -d)"
-ENV_FILE="$WORK_DIR/smoke.env"
+WORK_DIR=""
+STARTED=false
+COMPLETED=false
 FAILURES=0
-
-DB_PASSWORD="$(openssl rand -hex 24)"
-EMAIL_OTP_SECRET="$(openssl rand -base64 32 | tr -d '\n')"
-JWT_PRIVATE_KEY="$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER 2>/dev/null \
-    | base64 | tr -d '\n')"
-umask 077
-cat > "$ENV_FILE" <<EOF
-DB_PASSWORD=$DB_PASSWORD
-EMAIL_OTP_SECRET=$EMAIL_OTP_SECRET
-JWT_PRIVATE_KEY=$JWT_PRIVATE_KEY
-EOF
+DB_PASSWORD=""
+EMAIL_OTP_SECRET=""
+JWT_PRIVATE_KEY=""
 
 compose() {
-    docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"
+    docker compose -p "$PROJECT" -f "$COMPOSE_YAML" --env-file "$WORK_DIR/smoke.env" "$@"
 }
 
-# Replaces the generated secrets in diagnostic output, in case a log line ever contains one.
+# Replaces the secrets in use in diagnostic output, in case a log line ever contains one.
 redact() {
-    local line
+    local line secret
     while IFS= read -r line || [[ -n "$line" ]]; do
-        line="${line//"$DB_PASSWORD"/<redacted>}"
-        line="${line//"$EMAIL_OTP_SECRET"/<redacted>}"
-        line="${line//"$JWT_PRIVATE_KEY"/<redacted>}"
+        for secret in "$DB_PASSWORD" "$EMAIL_OTP_SECRET" "$JWT_PRIVATE_KEY"; do
+            [[ -n "$secret" ]] && line="${line//"$secret"/<redacted>}"
+        done
         printf '%s\n' "$line"
     done
 }
@@ -52,18 +58,22 @@ redact() {
 cleanup() {
     local status=$?
     set +e
-    if [[ $status -ne 0 || $FAILURES -ne 0 ]]; then
-        echo "---- last gateway and backend log lines ----"
-        compose logs --no-color --tail 60 gateway backend 2>&1 | redact
+    if $STARTED; then
+        if [[ $status -ne 0 || $FAILURES -ne 0 ]]; then
+            echo "---- last gateway, backend and postgres log lines ----"
+            compose logs --no-color --tail 60 gateway backend postgres 2>&1 | redact
+        fi
+        echo "Tearing down project $PROJECT"
+        compose down -v --remove-orphans --timeout 10 >/dev/null 2>&1
     fi
-    echo "Tearing down project $PROJECT"
-    compose down -v --remove-orphans >/dev/null 2>&1
-    rm -rf "$WORK_DIR"
-    if [[ $status -eq 0 && $FAILURES -ne 0 ]]; then
+    [[ -n "$WORK_DIR" ]] && rm -rf "$WORK_DIR"
+    # Any exit before the end (including a shell error) is a failure.
+    if [[ $status -eq 0 && ( $FAILURES -ne 0 || $COMPLETED == false ) ]]; then
         status=1
     fi
     exit "$status"
 }
+# Installed before anything is created, so an early failure cannot leave the temp dir behind.
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
@@ -75,11 +85,18 @@ http_status() {
     curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$@" || true
 }
 
-# Network of this project with the given Compose network key (for example "edge").
+# Network ID of this project with the given Compose network key (for example "edge").
 project_network() {
     docker network ls -q \
         --filter "label=com.docker.compose.project=$PROJECT" \
         --filter "label=com.docker.compose.network=$1" | head -n 1
+}
+
+# Address of a service's container on one of this project's networks.
+service_address() {
+    local network_name
+    network_name="$(docker network inspect -f '{{.Name}}' "$(project_network "$2")")"
+    docker inspect -f "{{(index .NetworkSettings.Networks \"$network_name\").IPAddress}}" "$(compose ps -q "$1")"
 }
 
 # Runs curl in a throwaway container attached to this project's edge network.
@@ -87,7 +104,48 @@ edge_curl() {
     docker run --rm --network "$EDGE_NETWORK" "$CURL_IMAGE" "$@"
 }
 
+# True when no TCP connection to the URL could be made from the edge network (no name, no route,
+# refused or timed out). time_connect stays 0 unless a connection was established.
+edge_cannot_connect() {
+    local connect_time
+    connect_time="$(edge_curl -s -o /dev/null -w '%{time_connect}' --connect-timeout 3 --max-time 5 "$1" \
+        </dev/null || true)"
+    if [[ -z "$connect_time" || "$connect_time" == 0.000000 || "$connect_time" == 0 ]]; then
+        return 0
+    fi
+    echo "      $1 from the edge network: connected (time_connect=$connect_time)"
+    return 1
+}
+
+ip_to_int() {
+    local a b c d
+    IFS=. read -r a b c d <<< "$1"
+    echo $(( (a << 24) + (b << 16) + (c << 8) + d ))
+}
+
+# True when the IPv4 CIDRs $1 and $2 overlap.
+cidrs_overlap() {
+    local ip1="${1%/*}" len1="${1#*/}" ip2="${2%/*}" len2="${2#*/}"
+    [[ "$ip1" == *:* || "$ip2" == *:* ]] && return 1
+    local start1 start2 end1 end2
+    start1=$(( $(ip_to_int "$ip1") & (0xFFFFFFFF << (32 - len1)) & 0xFFFFFFFF ))
+    start2=$(( $(ip_to_int "$ip2") & (0xFFFFFFFF << (32 - len2)) & 0xFFFFFFFF ))
+    end1=$(( start1 + (1 << (32 - len1)) - 1 ))
+    end2=$(( start2 + (1 << (32 - len2)) - 1 ))
+    (( start1 <= end2 && start2 <= end1 ))
+}
+
 LOGIN_BODY='{"email":"smoke-nobody@example.com","password":"Wrong-password-1"}'
+
+# ---- Pre-flight: never take over or clash with something this run did not create. ----
+
+if [[ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT")$(docker network ls -q \
+        --filter "label=com.docker.compose.project=$PROJECT")$(docker volume ls -q \
+        --filter "label=com.docker.compose.project=$PROJECT")" ]] && ! $FORCE; then
+    echo "Compose project $PROJECT already has containers, networks or volumes; this run would remove" \
+        "them with 'down -v'. Choose another COMPOSE_PROJECT or pass --force." >&2
+    exit 2
+fi
 
 for name in "${FIXED_CONTAINER_NAMES[@]}"; do
     owner="$(docker ps -a --filter "name=^/${name}$" --format '{{.Label "com.docker.compose.project"}}')"
@@ -97,9 +155,44 @@ for name in "${FIXED_CONTAINER_NAMES[@]}"; do
     fi
 done
 
+for network in $(docker network ls -q); do
+    [[ "$(docker network inspect -f '{{index .Labels "com.docker.compose.project"}}' "$network")" == "$PROJECT" ]] \
+        && continue
+    for subnet in $(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$network"); do
+        if cidrs_overlap "$subnet" "$APP_SUBNET"; then
+            echo "Docker network $(docker network inspect -f '{{.Name}}' "$network") uses $subnet, which overlaps" \
+                "the app subnet $APP_SUBNET of compose.yaml; remove or stop that stack first." >&2
+            exit 2
+        fi
+    done
+done
+
+# ---- Throwaway configuration. ----
+
+WORK_DIR="$(mktemp -d)"
+umask 077
+DB_PASSWORD="$(openssl rand -hex 24)"
+EMAIL_OTP_SECRET="$(openssl rand -base64 32 | tr -d '\n')"
+JWT_PRIVATE_KEY="$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER 2>/dev/null \
+    | base64 | tr -d '\n')"
+[[ -n "$JWT_PRIVATE_KEY" ]] || { echo "could not generate the JWT key" >&2; exit 1; }
+cat > "$WORK_DIR/smoke.env" <<EOF
+DB_PASSWORD=$DB_PASSWORD
+EMAIL_OTP_SECRET=$EMAIL_OTP_SECRET
+JWT_PRIVATE_KEY=$JWT_PRIVATE_KEY
+CORS_ALLOWED_ORIGINS=
+EOF
+# Compose gives exported shell variables priority over --env-file: export the generated values and
+# drop anything else from the caller's environment that compose.yaml or Compose itself would read.
+export DB_PASSWORD EMAIL_OTP_SECRET JWT_PRIVATE_KEY
+export CORS_ALLOWED_ORIGINS=""
+unset DB_LOCK_TIMEOUT_MS DB_STATEMENT_TIMEOUT_MS DB_POOL_TIMEOUT_MS
+unset COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME
+
 echo "Project $PROJECT"
 
 # 1. The stack builds, starts and becomes healthy.
+STARTED=true
 if compose up -d --build --wait --wait-timeout 300; then
     pass "1 up -d --build --wait"
 else
@@ -107,25 +200,26 @@ else
     exit 1
 fi
 EDGE_NETWORK="$(project_network edge)"
-echo "      backend TRUSTED_PROXY_REGEX=$(compose exec -T backend printenv TRUSTED_PROXY_REGEX 2>/dev/null || true)"
 
 # 2. The public API answers through the gateway.
 status="$(http_status "$GATEWAY_URL/api/trips")"
 [[ "$status" == 200 ]] && pass "2 GET /api/trips via gateway -> 200" || fail "2 GET /api/trips via gateway" "got $status"
 
-# 3. Only the gateway publishes a port. Checked on the project's own containers, so a process of
-#    something else listening on 8086/5435/8026 on this machine cannot cause a false result.
-published_ok=true
-for container in $(compose ps -q); do
+# 3. The only published port of the whole project is the gateway's 8080. Checked on the project's
+#    own containers, so something else listening on 8086/5435/8026 on this machine cannot cause a
+#    false result.
+containers=()
+while IFS= read -r container; do
+    [[ -n "$container" ]] && containers+=("$container")
+done < <(compose ps -q)
+published=()
+for container in ${containers[@]+"${containers[@]}"}; do
     service="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$container")"
     while IFS= read -r mapping; do
-        [[ -z "$mapping" ]] && continue
-        if [[ "$service" != gateway || "$mapping" != "8080/tcp -> "* ]]; then
-            echo "      unexpected published port: $service $mapping"
-            published_ok=false
-        fi
+        [[ -n "$mapping" ]] && published+=("$service ${mapping%% -> *}")
     done < <(docker port "$container")
 done
+unexpected="$(printf '%s\n' "${published[@]+"${published[@]}"}" | grep -v '^gateway 8080/tcp$' | grep -v '^$' || true)"
 for port in 8086 5435 8026; do
     # time_connect stays 0 unless some process accepted the TCP connection.
     connect_time="$(curl -s -o /dev/null -w '%{time_connect}' --connect-timeout 2 --max-time 3 \
@@ -134,24 +228,30 @@ for port in 8086 5435 8026; do
         echo "      note: something listens on localhost:$port, but it is not a port of project $PROJECT"
     fi
 done
-$published_ok && pass "3 host cannot reach 8086/5435/8026 (only gateway 8080 is published)" \
-    || fail "3 host cannot reach 8086/5435/8026"
+if [[ ${#containers[@]} -eq 4 && ${#published[@]} -gt 0 && -z "$unexpected" ]]; then
+    pass "3 only the gateway publishes a port (8080); host cannot reach 8086/5435/8026"
+else
+    fail "3 published ports" "containers=${#containers[@]} published=[${published[*]+"${published[*]}"}]"
+fi
 
 # 4. Actuator is not exposed on the edge port.
 status="$(http_status "$GATEWAY_URL/actuator/health")"
 [[ "$status" == 404 ]] && pass "4 GET /actuator/health via gateway -> 404" || fail "4 /actuator/health via gateway" "got $status"
 
-# 5. From the edge network, the backend and PostgreSQL are unreachable (6: no name, 7: refused).
+# 5. From the edge network, the backend and PostgreSQL are unreachable: by their real addresses on
+#    the internal networks (L3 isolation) and by name (not resolvable outside their networks).
+backend_ip="$(service_address backend app)"
+postgres_ip="$(service_address postgres data)"
 edge_ok=true
-for target in "http://backend:8085/actuator/health" "telnet://postgres:5432"; do
-    code=0
-    edge_curl -s -o /dev/null --connect-timeout 3 --max-time 5 "$target" </dev/null || code=$?
-    if [[ $code -ne 6 && $code -ne 7 ]]; then
-        echo "      $target from the edge network: curl exit $code"
-        edge_ok=false
-    fi
+if [[ -z "$backend_ip" || -z "$postgres_ip" ]]; then
+    echo "      could not read addresses (backend=$backend_ip postgres=$postgres_ip)"
+    edge_ok=false
+fi
+for target in "http://$backend_ip:8085/actuator/health" "http://$postgres_ip:5432/" \
+        "http://backend:8085/actuator/health" "http://postgres:5432/"; do
+    edge_cannot_connect "$target" || edge_ok=false
 done
-$edge_ok && pass "5 edge network cannot reach backend:8085 or postgres:5432" \
+$edge_ok && pass "5 edge network cannot reach backend ($backend_ip:8085) or postgres ($postgres_ip:5432)" \
     || fail "5 edge network cannot reach backend:8085 or postgres:5432"
 
 # 6. The login limit (10 per minute per client) applies to the host's address; X-Forwarded-For sent
@@ -194,6 +294,16 @@ fi
     && pass "8 gateway runs as UID 10001 with a read-only root filesystem" \
     || fail "8 gateway user and filesystem" "uid=$uid readonly=$read_only writable=$writable"
 
+# 9. The backend trusts X-Forwarded-For only from the gateway: its regex is exactly the gateway's
+#    escaped address, and the gateway really has that address on the app network. Checks 6 and 7
+#    cannot catch a regex that is too broad, because the gateway always overwrites the header.
+trusted="$(compose exec -T backend printenv TRUSTED_PROXY_REGEX 2>/dev/null | tr -d '\r' || true)"
+gateway_ip="$(service_address gateway app || true)"
+[[ "$trusted" == "$EXPECTED_TRUSTED_PROXY_REGEX" && "$gateway_ip" == "$GATEWAY_APP_ADDRESS" ]] \
+    && pass "9 backend TRUSTED_PROXY_REGEX=$trusted matches only the gateway ($gateway_ip on app)" \
+    || fail "9 trusted proxy" "TRUSTED_PROXY_REGEX=$trusted gateway app address=$gateway_ip"
+
+COMPLETED=true
 if [[ $FAILURES -eq 0 ]]; then
     echo "All checks passed"
 else

@@ -2,6 +2,7 @@ package com.example.busbooking.gateway;
 
 import static com.example.busbooking.gateway.support.GatewayAssertions.assertEdgeResponseHeaders;
 import static com.example.busbooking.gateway.support.GatewayAssertions.assertGatewayError;
+import static com.example.busbooking.gateway.support.GatewayAssertions.assertNotFound;
 import static com.example.busbooking.gateway.support.GatewayHttp.headers;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -13,12 +14,17 @@ import com.example.busbooking.gateway.support.StubBackend.StubResponse;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -122,6 +128,100 @@ class EdgeCorsIntegrationTest {
     }
 
     @Test
+    void gatewayGeneratedErrorForAllowedOriginKeepsCorsHeaders() {
+        HttpResponse<String> notFound = http.send(http.request("/api/unknown").header("Origin", ALLOWED).GET().build());
+        assertNotFound(notFound.statusCode(), headers(notFound), notFound.body(), "/api/unknown");
+        assertCorsHeadersOfAllowedOrigin(notFound);
+
+        HttpResponse<String> tooLarge = http.send(http.request("/api/auth/login")
+                .header("Origin", ALLOWED)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"pad\":\"" + "p".repeat(5000) + "\"}")).build());
+        assertGatewayError(tooLarge.statusCode(), headers(tooLarge), tooLarge.body(),
+                413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/auth/login");
+        assertCorsHeadersOfAllowedOrigin(tooLarge);
+
+        stub.stop();
+        HttpResponse<String> unavailable = http.send(http.request("/api/trips").header("Origin", ALLOWED).GET().build());
+        assertGatewayError(unavailable.statusCode(), headers(unavailable), unavailable.body(),
+                503, "UPSTREAM_UNAVAILABLE", "Service is temporarily unavailable", "/api/trips");
+        assertThat(unavailable.headers().allValues("Retry-After")).containsExactly("1");
+        assertCorsHeadersOfAllowedOrigin(unavailable);
+        assertThat(stub.requests()).isEmpty();
+    }
+
+    @Test
+    void nonCorsOptionsIsNotFoundButPreflightToTheSamePathIsAnswered() {
+        HttpResponse<String> plain = http.send(http.request("/api/admin/users")
+                .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build());
+        assertNotFound(plain.statusCode(), headers(plain), plain.body(), "/api/admin/users");
+
+        HttpResponse<String> preflight = http.send(http.request("/api/admin/users")
+                .header("Origin", ALLOWED)
+                .header("Access-Control-Request-Method", "GET")
+                .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build());
+        assertThat(preflight.statusCode()).isEqualTo(200);
+        assertThat(preflight.headers().allValues("Access-Control-Allow-Origin")).containsExactly(ALLOWED);
+        assertEdgeResponseHeaders(headers(preflight));
+        assertThat(stub.requests()).isEmpty();
+    }
+
+    @Test
+    void proxiedResponseFromAllowedOriginVariesOnOrigin() {
+        stub.respond("GET", "/api/trips", StubResponse.json(200, "[]").withHeader("Vary", "Accept-Encoding"));
+
+        HttpResponse<String> response = http.send(http.request("/api/trips").header("Origin", ALLOWED).GET().build());
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(splitValues(response, "Vary")).contains("Origin", "Accept-Encoding");
+    }
+
+    @Test
+    void preflightAskingForDisallowedMethodIs403() {
+        HttpResponse<String> response = http.send(http.request("/api/bookings")
+                .header("Origin", ALLOWED)
+                .header("Access-Control-Request-Method", "PATCH")
+                .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build());
+
+        assertForbidden(response, "/api/bookings");
+        assertThat(stub.requests()).isEmpty();
+    }
+
+    @Test
+    void preflightAskingForDisallowedHeaderIs403() {
+        HttpResponse<String> response = http.send(http.request("/api/bookings")
+                .header("Origin", ALLOWED)
+                .header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "content-type,x-custom")
+                .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build());
+
+        assertForbidden(response, "/api/bookings");
+        assertThat(stub.requests()).isEmpty();
+    }
+
+    /** CORS applies to /api/** only: elsewhere a foreign Origin gets the ordinary 404 of an unrouted path. */
+    @Test
+    void pathOutsideApiWithForeignOriginIsOrdinaryNotFound() {
+        HttpResponse<String> response = http.send(http.request("/swagger-ui.html").header("Origin", UNKNOWN).GET().build());
+
+        assertNotFound(response.statusCode(), headers(response), response.body(), "/swagger-ui.html");
+        assertThat(response.headers().allValues("Access-Control-Allow-Origin")).isEmpty();
+        assertThat(stub.requests()).isEmpty();
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void corsRejectionIsAccessLoggedAsWarning(CapturedOutput output) {
+        HttpResponse<String> response = http.send(preflight(UNKNOWN));
+        String requestId = response.headers().firstValue("X-Request-Id").orElseThrow();
+
+        Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertThat(output.getAll().lines().filter(line -> line.contains(requestId)).toList())
+                        .singleElement().satisfies(line -> assertThat(line).contains("WARN", "method=OPTIONS",
+                                "path=/api/bookings ", "route=-", "status=403", "reason=FORBIDDEN")));
+    }
+
+    @Test
     void wildcardOriginFailsStartup() {
         new ApplicationContextRunner()
                 .withUserConfiguration(EdgeCorsConfig.class)
@@ -152,6 +252,13 @@ class EdgeCorsIntegrationTest {
         assertGatewayError(response.statusCode(), headers(response), response.body(),
                 403, "FORBIDDEN", "Cross-origin request is not allowed", path);
         assertThat(response.headers().allValues("Access-Control-Allow-Origin")).isEmpty();
+    }
+
+    private static void assertCorsHeadersOfAllowedOrigin(HttpResponse<?> response) {
+        assertThat(response.headers().allValues("Access-Control-Allow-Origin")).containsExactly(ALLOWED);
+        assertThat(splitValues(response, "Vary")).contains("Origin");
+        assertThat(splitValues(response, "Access-Control-Expose-Headers")).map(String::toLowerCase)
+                .contains("retry-after", "x-request-id");
     }
 
     private static List<String> splitValues(HttpResponse<?> response, String name) {

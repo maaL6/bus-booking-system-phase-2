@@ -24,7 +24,7 @@ services:
     # Read-only root filesystem; the JVM and Netty only write temporary files under /tmp.
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:size=64m,mode=1777,noexec,nosuid
 
     # Health comes from the image's HEALTHCHECK (management port 8081, not published).
     networks:
