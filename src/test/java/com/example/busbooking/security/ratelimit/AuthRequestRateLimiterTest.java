@@ -90,6 +90,28 @@ class AuthRequestRateLimiterTest {
     }
 
     @Test
+    void expiredWindowIsRecreatedAsTheNewestNotTheNextEvicted() {
+        var props = new AuthRateLimitProperties();
+        props.setMaxKeys(2);
+        props.setLoginLimit(2);
+        var clock = new MutableClock();
+        var limiter = new AuthRequestRateLimiter(props, clock);
+        assertThat(limiter.consume("ipX", LOGIN).allowed()).isTrue();
+        clock.advance(Duration.ofSeconds(10));
+        assertThat(limiter.consume("ipY", LOGIN).allowed()).isTrue();
+        clock.advance(Duration.ofSeconds(50));
+        assertThat(limiter.consume("ipX", LOGIN).allowed()).isTrue();
+
+        assertThat(limiter.consume("ipZ", LOGIN).allowed()).isTrue();
+
+        assertThat(limiter.consume("ipX", LOGIN).allowed()).isTrue();
+        assertThat(limiter.consume("ipX", LOGIN).allowed()).isFalse();
+        assertThat(limiter.consume("ipY", LOGIN).allowed()).isTrue();
+        assertThat(limiter.consume("ipY", LOGIN).allowed()).isTrue();
+        assertThat(limiter.consume("ipY", LOGIN).allowed()).isFalse();
+    }
+
+    @Test
     void concurrentRequestsNeverExceedTheQuota() throws Exception {
         var props = new AuthRateLimitProperties();
         props.setLoginLimit(5);

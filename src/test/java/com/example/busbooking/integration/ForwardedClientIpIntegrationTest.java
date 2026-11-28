@@ -38,6 +38,16 @@ class ForwardedClientIpIntegrationTest {
             assertThat(login(port, "198.51.100.1").statusCode()).isEqualTo(429);
             assertThat(login(port, "198.51.100.2").statusCode()).isNotEqualTo(429);
         }
+
+        @Test
+        void clientValuesPrependedToTheForwardedHeaderCannotChooseTheKey() throws Exception {
+            // Tomcat takes the rightmost value that does not match the trusted regex.
+            for (int i = 1; i <= 3; i++) {
+                assertThat(login(port, "203.0.113." + i + ", 198.51.100.9").statusCode()).isNotEqualTo(429);
+            }
+            assertThat(login(port, "203.0.113.4, 198.51.100.9").statusCode()).isEqualTo(429);
+            assertThat(login(port, "198.51.100.9").statusCode()).isEqualTo(429);
+        }
     }
 
     @Nested
@@ -48,6 +58,23 @@ class ForwardedClientIpIntegrationTest {
 
         @Test
         void forwardedHeaderFromUntrustedPeerIsIgnored() throws Exception {
+            assertForwardedHeadersCannotChooseTheKey(port);
+        }
+    }
+
+    /**
+     * An empty TRUSTED_PROXY_REGEX must reach RemoteIpValve.setInternalProxies("") and trust nobody. If it
+     * were ever dropped as "no value", the valve would keep its private-range default, which includes the
+     * 127.0.0.1 peer used here, and this test would fail.
+     */
+    @Nested
+    @TestPropertySource(properties = "FORWARD_HEADERS_STRATEGY=native")
+    @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+    class NativeWithoutTrustedProxy {
+        @Value("${local.server.port}") int port;
+
+        @Test
+        void nativeStrategyWithoutTrustedRegexTrustsNobody() throws Exception {
             assertForwardedHeadersCannotChooseTheKey(port);
         }
     }
