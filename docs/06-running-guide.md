@@ -75,7 +75,7 @@ docker compose version
 
 **Bước 1.** Kiểm tra Compose hợp lệ và xem tên service thực tế: `compose.yaml` có `gateway`, `redis-edge`, `backend`, `postgres`, `mailpit`. **Chỉ gateway publish cổng** (`8080:8080`); backend, PostgreSQL và Mailpit nằm trên mạng `internal` và không truy cập được từ máy host (chi tiết mạng: [`09-api-gateway.md`](09-api-gateway.md), mục 9.10). Backend sau gateway chạy với `CORS_ENABLED=false`, `FORWARD_HEADERS_STRATEGY=native`, `TRUSTED_PROXY_REGEX=172\.28\.10\.10` (địa chỉ cố định của gateway); CORS cho trình duyệt cấu hình ở gateway bằng `CORS_ALLOWED_ORIGINS` trong `.env` (Compose tự đọc `.env` ở thư mục gốc repository; các lệnh trong mục này không dùng `--env-file`). Compose cần `JWT_PRIVATE_KEY` (chỉ cấp cho backend) và `JWT_PUBLIC_KEY` (chỉ cấp cho gateway, sinh từ cùng khóa theo mục 6.3); thiếu một trong hai thì `docker compose` dừng ngay với thông báo `..._required`. Compose cũng cần `REDIS_EDGE_PASSWORD` cho `redis-edge`, Redis của rate limit ở gateway (chỉ ở mạng `edge`, không publish cổng, không lưu đĩa); thiếu thì dừng với `REDIS_EDGE_PASSWORD_required`. Danh sách biến Compose cần có nằm trong `.env.docker.example`.
 
-**Chạy không cần Redis:** đặt `GATEWAY_RATE_LIMIT_ENABLED=false` (trong `.env` với Compose, hoặc trong môi trường khi chạy gateway từ mã nguồn hay bằng `docker run`). Gateway khi đó không giới hạn tần suất và không mở kết nối Redis nào; limiter trong bộ nhớ của backend vẫn giữ 4 endpoint auth. Compose vẫn khởi động `redis-edge` và vẫn cần `REDIS_EDGE_PASSWORD`.
+**Chạy không cần Redis:** đặt `GATEWAY_RATE_LIMIT_ENABLED=false` (trong `.env` với Compose, hoặc trong môi trường khi chạy gateway từ mã nguồn hay bằng `docker run`). Gateway khi đó không giới hạn tần suất và không mở kết nối Redis nào; limiter trong bộ nhớ của backend vẫn giữ 4 endpoint auth. Compose vẫn khởi động `redis-edge`, gateway vẫn chờ nó `healthy` (`depends_on` của `compose.yaml` không đổi theo biến này) và vẫn cần `REDIS_EDGE_PASSWORD`; `compose.yaml` như hiện tại không hỗ trợ chạy thiếu service `redis-edge` (xem [`09-api-gateway.md`](09-api-gateway.md) mục 9.6).
 
 ```powershell
 docker compose config --quiet
@@ -141,7 +141,7 @@ docker inspect --format '{{.State.Health.Status}}' busbooking-backend
 curl http://localhost:8086/actuator/health/readiness   # chỉ khi chạy kèm compose.dev.yaml
 ```
 
-Gateway có `HEALTHCHECK` riêng (cổng quản trị `8081` trong container, không publish) và chỉ khởi động sau khi backend và `redis-edge` `healthy`. Health của gateway không phụ thuộc Redis: `redis-edge` dừng thì gateway vẫn `healthy` và cho request đi qua không giới hạn.
+Gateway có `HEALTHCHECK` riêng (cổng quản trị `8081` trong container, không publish) và chỉ khởi động sau khi backend và `redis-edge` `healthy`: lúc khởi động gateway chờ Redis, nên `redis-edge` không lên được thì API cũng không lên. Health của gateway không phụ thuộc Redis: `redis-edge` dừng thì gateway vẫn `healthy` và cho request đi qua không giới hạn.
 
 Image backend chạy bằng user không phải root (UID `10001`) và có `HEALTHCHECK` gọi readiness mỗi 10 giây (chờ khởi động 40 giây); `docker compose ps` hiển thị `healthy` khi readiness `UP`. Khi database lỗi hoặc cạn pool connection, probe của Docker (timeout 3 giây) thường hết giờ chờ chứ không kịp nhận `503`; kết quả vẫn như nhau: container chuyển `unhealthy` sau 5 lần thất bại liên tiếp.
 

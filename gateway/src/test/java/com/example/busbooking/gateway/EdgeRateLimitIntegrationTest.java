@@ -14,6 +14,13 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -111,6 +118,106 @@ class EdgeRateLimitIntegrationTest {
         assertNoRateLimitHeaders(response);
     }
 
+    /**
+     * Responses of a burst of requests sent concurrently, all released at once, and the time {@code T}
+     * from the release to the last response.
+     *
+     * <p>The bucket refills on Redis {@code TIME} seconds, so while a burst lasts {@code T} the script
+     * sees at most {@code floor(T) + 1} second boundaries: a route with capacity {@code C}, rate
+     * {@code R} and cost {@code K} can let through at most {@code floor((C + (floor(T) + 1) * R) / K)}
+     * requests. Asserting against that bound, instead of "request quota+1 is a 429", keeps the tests
+     * independent of how fast the client is.
+     */
+    record Burst(List<HttpResponse<String>> responses, Duration elapsed) {
+
+        long count(int status) {
+            return responses.stream().filter(response -> response.statusCode() == status).count();
+        }
+
+        HttpResponse<String> firstWith(int status) {
+            return responses.stream().filter(response -> response.statusCode() == status).findFirst().orElseThrow();
+        }
+
+        /** Most requests the bucket can allow during this burst (see the class comment of Burst). */
+        long maxAllowed(long capacity, int rate, int cost) {
+            return (capacity + (elapsed.toSeconds() + 1) * rate) / cost;
+        }
+    }
+
+    Burst burst(int count, Supplier<HttpRequest> request) {
+        ExecutorService clients = Executors.newFixedThreadPool(Math.min(count, 50));
+        try {
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<HttpResponse<String>>> futures = new ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                HttpRequest built = request.get();
+                futures.add(clients.submit(() -> {
+                    start.await();
+                    return http.send(built);
+                }));
+            }
+            long started = System.nanoTime();
+            start.countDown();
+            List<HttpResponse<String>> responses = new ArrayList<>();
+            for (Future<HttpResponse<String>> future : futures) {
+                responses.add(future.get(30, TimeUnit.SECONDS));
+            }
+            return new Burst(responses, Duration.ofNanos(System.nanoTime() - started));
+        }
+        catch (Exception ex) {
+            throw new IllegalStateException("burst failed", ex);
+        }
+        finally {
+            clients.shutdownNow();
+        }
+    }
+
+    HttpRequest loginRequest(String origin) {
+        HttpRequest.Builder builder = http.request("/api/auth/login")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{}"));
+        if (origin != null) {
+            builder.header("Origin", origin);
+        }
+        return builder.build();
+    }
+
+    HttpRequest postJsonRequest(String path) {
+        return http.request(path)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                .build();
+    }
+
+    HttpRequest bookingRequest(String subject) {
+        return http.request("/api/bookings")
+                .header("Authorization", bearer(subject))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                .build();
+    }
+
+    /**
+     * Checks a burst against one bucket that started full: at least {@code quota} requests passed, no
+     * more than the bucket can refill during the burst, every other one is the gateway's 429, and at
+     * least one was refused. Fails with an explicit message when the burst was so slow that the bound
+     * would allow every request, rather than with a misleading assertion.
+     */
+    static void assertBucket(Burst burst, String path, int quota, long capacity, int rate, int cost,
+                             String retryAfter) {
+        long sent = burst.responses().size();
+        long allowed = burst.count(200);
+        long max = burst.maxAllowed(capacity, rate, cost);
+        if (max >= sent) {
+            throw new AssertionError("runner too slow for this test to be meaningful: " + sent + " requests to "
+                    + path + " took " + burst.elapsed().toMillis() + " ms, so the bucket may legitimately allow all");
+        }
+        assertThat(allowed).as("allowed on %s (burst of %d in %d ms)", path, sent, burst.elapsed().toMillis())
+                .isBetween((long) quota, max);
+        assertThat(allowed + burst.count(429)).as("every response is 200 or 429").isEqualTo(sent);
+        assertRateLimited(burst.firstWith(429), path, retryAfter);
+    }
+
     @ParameterizedTest
     @CsvSource({
             "/api/auth/register, 5, 12",
@@ -118,50 +225,49 @@ class EdgeRateLimitIntegrationTest {
             "/api/auth/verify-email, 20, 3",
             "/api/auth/resend-verification, 5, 12"})
     void authRoutesAllowTheirPerMinuteQuotaThenAnswer429(String path, int quota, String retryAfter) {
-        for (int i = 1; i <= quota; i++) {
-            HttpResponse<String> response = postJson(path);
-            assertThat(response.statusCode()).as("request %d of %d on %s", i, quota, path).isEqualTo(200);
-        }
-        assertRateLimited(postJson(path), path, retryAfter);
-        assertThat(stub.requests()).hasSize(quota);
+        // Every auth route: burst 60, 1 token/s, quota = 60 / cost, Retry-After = cost.
+        int cost = Integer.parseInt(retryAfter);
+        Burst burst = burst(quota + 5, () -> postJsonRequest(path));
+
+        assertBucket(burst, path, quota, 60, 1, cost, retryAfter);
+        assertThat(stub.requests()).hasSize((int) burst.count(200));
     }
 
     @Test
     void catalogAllowsABurstOf40ThenLimits() {
-        int ok = 0;
-        int limited = 0;
-        for (int i = 0; i < 200; i++) {
-            HttpResponse<String> response = http.get("/api/trips");
-            if (response.statusCode() == 200) {
-                ok++;
-            }
-            else {
-                assertRateLimited(response, "/api/trips", "1");
-                limited++;
-            }
+        Burst burst = burst(200, () -> http.request("/api/trips").GET().build());
+        long elapsedCeil = (burst.elapsed().toMillis() + 999) / 1000;
+        long bound = 40 + 20 * (elapsedCeil + 1);
+        if (bound >= 200) {
+            throw new AssertionError("runner too slow for this test to be meaningful: 200 concurrent requests took "
+                    + burst.elapsed().toMillis() + " ms, so 20 tokens/s could legitimately allow all of them");
         }
-        assertThat(ok).isGreaterThanOrEqualTo(40);
-        assertThat(limited).isGreaterThanOrEqualTo(1);
-        assertThat(stub.requests()).hasSize(ok);
+        long allowed = burst.count(200);
+        System.out.printf("catalog burst: %d x 200, %d x 429 in %d ms (bound %d)%n",
+                allowed, burst.count(429), burst.elapsed().toMillis(), bound);
+
+        assertThat(allowed).isGreaterThanOrEqualTo(40).isLessThanOrEqualTo(bound);
+        assertThat(burst.count(429)).isGreaterThanOrEqualTo(1);
+        assertThat(allowed + burst.count(429)).as("every response is 200 or 429").isEqualTo(200);
+        burst.responses().stream().filter(response -> response.statusCode() != 200)
+                .forEach(response -> assertRateLimited(response, "/api/trips", "1"));
+        assertThat(stub.requests()).hasSize((int) allowed);
     }
 
     @Test
     void bookingCreateIsLimitedTo5Per10sPerUser() {
-        for (int i = 1; i <= 5; i++) {
-            assertThat(createBooking("101").statusCode()).as("booking %d", i).isEqualTo(200);
-        }
-        assertRateLimited(createBooking("101"), "/api/bookings", "2");
-        assertThat(stub.requests()).hasSize(5);
+        Burst burst = burst(8, () -> bookingRequest("101"));
+
+        assertBucket(burst, "/api/bookings", 5, 10, 1, 2, "2");
+        assertThat(stub.requests()).hasSize((int) burst.count(200));
     }
 
     @Test
     void usersHaveSeparateBuckets() {
-        for (int i = 1; i <= 5; i++) {
-            assertThat(createBooking("201").statusCode()).isEqualTo(200);
-        }
-        assertThat(createBooking("201").statusCode()).isEqualTo(429);
+        assertBucket(burst(8, () -> bookingRequest("201")), "/api/bookings", 5, 10, 1, 2, "2");
 
-        // Same client address, another user: a full bucket of its own.
+        // Same client address, another user: a full bucket of its own. Its bucket only fills up with
+        // time, so these five pass however slow the client is.
         for (int i = 1; i <= 5; i++) {
             assertThat(createBooking("202").statusCode()).as("user 202 booking %d", i).isEqualTo(200);
         }
@@ -169,43 +275,32 @@ class EdgeRateLimitIntegrationTest {
 
     @Test
     void rateLimitedResponseHasTheStandardErrorBodyAndNoRateLimitHeaders() {
-        for (int i = 0; i < 10; i++) {
-            HttpResponse<String> allowed = postJson("/api/auth/login");
-            assertThat(allowed.statusCode()).isEqualTo(200);
-            assertNoRateLimitHeaders(allowed);
-        }
-        assertRateLimited(postJson("/api/auth/login"), "/api/auth/login", "6");
+        Burst burst = burst(12, () -> loginRequest(null));
+
+        assertBucket(burst, "/api/auth/login", 10, 60, 1, 6, "6");
+        burst.responses().forEach(EdgeRateLimitIntegrationTest::assertNoRateLimitHeaders);
     }
 
     @Test
     void rateLimitedRequestsAreAccessLoggedWithTheirReason(CapturedOutput output) {
-        for (int i = 0; i < 5; i++) {
-            postJson("/api/auth/register");
-        }
-        String requestId = postJson("/api/auth/register").headers().firstValue("X-Request-Id").orElseThrow();
+        Burst burst = burst(7, () -> postJsonRequest("/api/auth/register"));
+        assertBucket(burst, "/api/auth/register", 5, 60, 1, 12, "12");
+        String requestId = burst.firstWith(429).headers().firstValue("X-Request-Id").orElseThrow();
 
-        assertThat(output.getOut().lines().filter(line -> line.contains("requestId=" + requestId)))
-                .singleElement().satisfies(line -> assertThat(line).contains("WARN",
-                        "method=POST path=/api/auth/register route=auth-register status=429", "reason=RATE_LIMITED")
-                        .doesNotContain("UPSTREAM"));
-    }
-
-    HttpResponse<String> loginFrom(String origin) {
-        return http.send(http.request("/api/auth/login")
-                .header("Origin", origin)
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString("{}"))
-                .build());
+        // The access line is written when the exchange completes, which can be after the client has the response.
+        Awaitility.await().atMost(Duration.ofSeconds(2)).untilAsserted(() ->
+                assertThat(output.getOut().lines().filter(line -> line.contains("requestId=" + requestId)))
+                        .singleElement().satisfies(line -> assertThat(line).contains("WARN",
+                                "method=POST path=/api/auth/register route=auth-register status=429",
+                                "reason=RATE_LIMITED").doesNotContain("UPSTREAM")));
     }
 
     @Test
     void rateLimitedResponseFromAnAllowedOriginKeepsCorsAndExposesRetryAfter() {
-        for (int i = 0; i < 10; i++) {
-            assertThat(loginFrom(ALLOWED_ORIGIN).statusCode()).isEqualTo(200);
-        }
-        HttpResponse<String> limited = loginFrom(ALLOWED_ORIGIN);
+        Burst burst = burst(12, () -> loginRequest(ALLOWED_ORIGIN));
+        assertBucket(burst, "/api/auth/login", 10, 60, 1, 6, "6");
+        HttpResponse<String> limited = burst.firstWith(429);
 
-        assertRateLimited(limited, "/api/auth/login", "6");
         assertThat(limited.headers().allValues("Access-Control-Allow-Origin")).containsExactly(ALLOWED_ORIGIN);
         // Browser code can only read Retry-After when it is exposed.
         assertThat(limited.headers().allValues("Access-Control-Expose-Headers").stream()
@@ -228,23 +323,20 @@ class EdgeRateLimitIntegrationTest {
         }
         assertThat(stub.requests()).isEmpty();
 
-        // The login bucket is untouched: the full quota of 10 is still there.
-        for (int i = 1; i <= 10; i++) {
-            assertThat(loginFrom(ALLOWED_ORIGIN).statusCode()).as("login %d", i).isEqualTo(200);
-        }
-        assertThat(loginFrom(ALLOWED_ORIGIN).statusCode()).isEqualTo(429);
-        assertThat(stub.requests()).hasSize(10);
+        // The login bucket is untouched: at least the full quota of 10 passes (more only by refill;
+        // 30 preflights costing one token each would have left none).
+        Burst burst = burst(12, () -> loginRequest(ALLOWED_ORIGIN));
+        assertBucket(burst, "/api/auth/login", 10, 60, 1, 6, "6");
+        assertThat(stub.requests()).hasSize((int) burst.count(200));
     }
 
     @Test
     void bucketsRefillAfterTheRetryAfterInterval() throws InterruptedException {
-        for (int i = 0; i < 10; i++) {
-            assertThat(postJson("/api/auth/login").statusCode()).isEqualTo(200);
-        }
-        HttpResponse<String> limited = postJson("/api/auth/login");
-        assertThat(limited.statusCode()).isEqualTo(429);
-        long retryAfter = Long.parseLong(limited.headers().firstValue("Retry-After").orElseThrow());
+        Burst burst = burst(12, () -> loginRequest(null));
+        assertBucket(burst, "/api/auth/login", 10, 60, 1, 6, "6");
+        long retryAfter = Long.parseLong(burst.firstWith(429).headers().firstValue("Retry-After").orElseThrow());
 
+        // Whatever is left after the burst (0 to 5 tokens), Retry-After seconds add 6 more.
         Thread.sleep(Duration.ofSeconds(retryAfter).plusMillis(200));
 
         assertThat(postJson("/api/auth/login").statusCode()).isEqualTo(200);
@@ -252,19 +344,16 @@ class EdgeRateLimitIntegrationTest {
 
     @Test
     void rejectedRequestsNeverReachTheBackend() {
-        int forwarded = 0;
-        for (int i = 0; i < 7; i++) {
-            if (createBooking("301").statusCode() == 200) {
-                forwarded++;
-            }
-            if (postJson("/api/auth/resend-verification").statusCode() == 200) {
-                forwarded++;
-            }
-        }
-        assertThat(forwarded).isEqualTo(10);
-        assertThat(stub.requests()).hasSize(10);
-        assertThat(stub.requests().stream().map(StubBackend.RecordedRequest::rawPath).distinct())
-                .containsExactlyInAnyOrder("/api/bookings", "/api/auth/resend-verification");
+        Burst bookings = burst(8, () -> bookingRequest("301"));
+        Burst resends = burst(7, () -> postJsonRequest("/api/auth/resend-verification"));
+
+        assertBucket(bookings, "/api/bookings", 5, 10, 1, 2, "2");
+        assertBucket(resends, "/api/auth/resend-verification", 5, 60, 1, 12, "12");
+        // Exactly the allowed requests reached the backend; none of the 429s did.
+        long forwarded = bookings.count(200) + resends.count(200);
+        assertThat(stub.requests()).hasSize((int) forwarded);
+        assertThat(stub.requests().stream().filter(r -> r.rawPath().equals("/api/bookings")).count())
+                .isEqualTo(bookings.count(200));
     }
 
     @Test

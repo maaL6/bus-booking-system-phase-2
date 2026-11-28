@@ -450,9 +450,16 @@ layer=backend
 if [[ "$status_line" != *" 429"* ]]; then
     echo "      login 11: got '$status_line', expected 429"
     limit_ok=false
-elif [[ -n "$request_id" ]] && run_bounded 30 compose logs --no-color gateway 2>/dev/null \
-        | grep "requestId=$request_id " | grep 'status=429 .*reason=RATE_LIMITED' >/dev/null; then
-    layer=gateway
+elif [[ -n "$request_id" ]]; then
+    # The access line is written when the exchange completes, possibly after curl has the response.
+    for i in 1 2 3 4 5; do
+        if run_bounded 30 compose logs --no-color gateway 2>/dev/null \
+                | grep "requestId=$request_id " | grep 'status=429 .*reason=RATE_LIMITED' >/dev/null; then
+            layer=gateway
+            break
+        fi
+        sleep 1
+    done
 fi
 $limit_ok && pass "10 10 logins -> 401, the 11th -> 429 despite a new X-Forwarded-For (answered by the $layer, Retry-After: ${retry_after:-none})" \
     || fail "10 login limit keyed on the host's address"
@@ -488,23 +495,37 @@ gateway_ip="$(service_address gateway app || true)"
     && pass "13 backend TRUSTED_PROXY_REGEX=$trusted matches only the gateway ($gateway_ip on app)" \
     || fail "13 trusted proxy" "TRUSTED_PROXY_REGEX=$trusted gateway app address=$gateway_ip"
 
-# 14. The gateway's rate limit on the catalog (20 req/s, burst 40, per client address): 200 rapid
-#     requests over one keep-alive connection get at least 40 answers 200 and at least one 429.
-#     Then requests are repeated until a 429 is seen (the bucket refills 20 tokens on each second
-#     boundary) and that 429 must be the gateway's: JSON error RATE_LIMITED with a Retry-After header.
-burst_args=()
-for i in $(seq 1 200); do
-    burst_args+=(-o /dev/null "$GATEWAY_URL/api/trips")
-done
-codes="$(curl -s --max-time 60 -w '%{http_code}\n' "${burst_args[@]}" || true)"
+# Sends $2 concurrent GET /api/trips from the host, 50 at a time, one curl process each, so the burst
+# takes well under a second even on a slow machine (the catalog refills 20 requests per second, so a
+# slow sequential burst would never be refused). Each full response (status line, headers, body) is
+# kept as $1/<n>; one status code per line is printed.
+catalog_burst() {
+    local dir=$1 count=$2
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    seq 1 "$count" | xargs -P 50 -I{} curl -s -i --max-time 10 -o "$dir/{}" -w '%{http_code}\n' \
+        "$GATEWAY_URL/api/trips" || true
+}
+
+# Counts the lines of the whole gateway log that contain $1. grep -c reads all its input, so under
+# pipefail "compose logs" never dies of SIGPIPE (grep -q stopping at the first match would do that).
+gateway_log_count() {
+    local count
+    count="$(run_bounded 30 compose logs --no-color gateway 2>/dev/null | grep -c -- "$1" || true)"
+    echo "${count:-0}"
+}
+
+# 14. The gateway's rate limit on the catalog (20 req/s, burst 40, per client address): a burst of 200
+#     concurrent requests gets at least 40 answers 200 and at least one 429, and a 429 of that burst is
+#     the gateway's: JSON error RATE_LIMITED with a Retry-After header.
+codes="$(catalog_burst "$WORK_DIR/burst14" 200)"
 ok_count="$(printf '%s\n' "$codes" | grep -c '^200$' || true)"
 limited_count="$(printf '%s\n' "$codes" | grep -c '^429$' || true)"
 limited_ok=false
-for i in $(seq 1 60); do
-    response="$(curl -s -i --max-time 10 "$GATEWAY_URL/api/trips" | tr -d '\r' || true)"
-    if [[ "${response%%$'\n'*}" == *" 429"* ]]; then
-        if [[ "$response" == *'"error":"RATE_LIMITED"'* ]] \
-                && printf '%s\n' "$response" | grep -i '^retry-after: [0-9]' >/dev/null; then
+for response_file in "$WORK_DIR"/burst14/*; do
+    if [[ "$(head -n 1 "$response_file" | tr -d '\r')" == *" 429"* ]]; then
+        if grep '"error":"RATE_LIMITED"' "$response_file" >/dev/null \
+                && tr -d '\r' < "$response_file" | grep -i '^retry-after: [0-9]' >/dev/null; then
             limited_ok=true
         else
             echo "      429 without the RATE_LIMITED body or Retry-After"
@@ -513,7 +534,7 @@ for i in $(seq 1 60); do
     fi
 done
 [[ $ok_count -ge 40 && $limited_count -ge 1 ]] && $limited_ok \
-    && pass "14 200 rapid GET /api/trips -> $ok_count x 200, $limited_count x 429 RATE_LIMITED with Retry-After" \
+    && pass "14 200 concurrent GET /api/trips -> $ok_count x 200, $limited_count x 429 RATE_LIMITED with Retry-After" \
     || fail "14 catalog rate limit at the gateway" "200: $ok_count, 429: $limited_count, 429 shape ok: $limited_ok"
 
 # Prints the gateway's health status as seen from inside its container (management port 8081).
@@ -522,12 +543,24 @@ gateway_health() {
         | grep -o '"status":"[A-Z_]*"' | tail -n 1 || true
 }
 
-# 15. Redis down: requests pass without limit (fail-open) and the gateway stays healthy; after Redis
-#     is back, the gateway uses it again (its "Rate limiter Redis recovered" log line), so nothing
-#     later depends on the outage.
-#     Log greps read their whole input (no grep -q): under pipefail, grep -q stopping at the first
-#     match would kill "compose logs" with SIGPIPE and make a found line look like a failure.
+# 15. Redis down, then back. Every log assertion compares a line count taken just before stopping
+#     redis-edge with one taken afterwards, so lines logged earlier (for example the fail-open and
+#     recovery of a cold connection at startup) can never satisfy it.
+#     a. Stopped: GET /api/trips answers 200 within 2 s (fail-open, whatever check 14 left in the
+#        bucket), the gateway stays UP, and it logs a NEW fail-open warning. The warning is throttled
+#        to one per 10 s, so if one was logged in the last 15 s the check first waits that out.
+#     b. Started again: the gateway logs a NEW "Rate limiter Redis recovered" line (it does so only
+#        for an outage it warned about, which a. guarantees), and the limiter really works again: a
+#        burst of 100 concurrent requests against the fresh, empty Redis gets at least one 429.
+#        Nothing after this check uses GET /api/trips from the host.
 failopen_ok=true
+recent_warnings="$(run_bounded 30 compose logs --no-color --since 15s gateway 2>/dev/null \
+    | grep -c 'fail-open' || true)"
+if [[ "${recent_warnings:-0}" -gt 0 ]]; then
+    sleep 11
+fi
+warnings_before="$(gateway_log_count 'fail-open')"
+recoveries_before="$(gateway_log_count 'Rate limiter Redis recovered')"
 if run_bounded 60 compose stop redis-edge >/dev/null 2>&1; then
     for i in 1 2 3 4 5; do
         started=$(date +%s)
@@ -540,27 +573,44 @@ if run_bounded 60 compose stop redis-edge >/dev/null 2>&1; then
     done
     health="$(gateway_health)"
     [[ "$health" == '"status":"UP"' ]] || { echo "      gateway health with redis-edge stopped: ${health:-none}"; failopen_ok=false; }
-    run_bounded 30 compose logs --no-color gateway 2>/dev/null | grep 'fail-open' >/dev/null \
-        || { echo "      no fail-open warning in the gateway log"; failopen_ok=false; }
+    new_warning=false
+    for i in 1 2 3 4 5; do
+        if [[ "$(gateway_log_count 'fail-open')" -gt "$warnings_before" ]]; then
+            new_warning=true
+            break
+        fi
+        sleep 1
+    done
+    $new_warning || { echo "      no new fail-open warning in the gateway log for this outage"; failopen_ok=false; }
 else
     echo "      could not stop redis-edge"
     failopen_ok=false
 fi
 recovered=false
+limiting_again=false
 if run_bounded 120 compose start redis-edge >/dev/null 2>&1 \
         && run_bounded 120 compose up -d --wait --wait-timeout 60 redis-edge >/dev/null 2>&1; then
     for i in $(seq 1 60); do
         curl -s -o /dev/null --max-time 3 "$GATEWAY_URL/api/trips" || true
-        if run_bounded 30 compose logs --no-color gateway 2>/dev/null | grep 'Rate limiter Redis recovered' >/dev/null; then
+        if [[ "$(gateway_log_count 'Rate limiter Redis recovered')" -gt "$recoveries_before" ]]; then
             recovered=true
             break
         fi
         sleep 1
     done
+    if $recovered; then
+        codes="$(catalog_burst "$WORK_DIR/burst15" 100)"
+        refused="$(printf '%s\n' "$codes" | grep -c '^429$' || true)"
+        [[ "${refused:-0}" -ge 1 ]] && limiting_again=true \
+            || echo "      after the restart, 100 concurrent requests got no 429"
+    else
+        echo "      no new recovery line within 60 s of the restart of redis-edge"
+    fi
+else
+    echo "      could not start redis-edge again"
 fi
-$recovered || echo "      the gateway did not use redis-edge again within 60 s of its restart"
-$failopen_ok && $recovered \
-    && pass "15 redis-edge stopped -> GET /api/trips 200 (fail-open), gateway UP; restarted -> limiter back" \
+$failopen_ok && $recovered && $limiting_again \
+    && pass "15 redis-edge stopped -> GET /api/trips 200 (fail-open, new warning), gateway UP; restarted -> recovered, 429 again" \
     || fail "15 fail-open without redis-edge and recovery"
 
 # 16. redis-edge belongs to the gateway alone: it is only on the edge network and publishes no port;
@@ -579,10 +629,16 @@ if compose exec -T backend getent hosts redis-edge >/dev/null 2>&1; then
     isolation_ok=false
 fi
 redis_ip="$(service_address redis-edge edge)"
+# curl must itself report the failure: 7 (refused or no route) or 28 (timed out). Any other exit,
+# including a failure of "compose exec" or of curl, proves nothing and fails the check.
+code=0
 connect_time="$(compose exec -T backend curl -s -o /dev/null -w '%{time_connect}' --connect-timeout 3 \
-    --max-time 5 "telnet://$redis_ip:6379" </dev/null 2>/dev/null || true)"
-if [[ -z "$redis_ip" || ( -n "$connect_time" && "$connect_time" != 0.000000 && "$connect_time" != 0 ) ]]; then
-    echo "      the backend connected to redis-edge at '$redis_ip' (time_connect=$connect_time)"
+    --max-time 5 "telnet://$redis_ip:6379" </dev/null 2>/dev/null)" || code=$?
+if [[ -z "$redis_ip" ]]; then
+    echo "      could not read the address of redis-edge"
+    isolation_ok=false
+elif [[ $code -ne 7 && $code -ne 28 ]]; then
+    echo "      backend -> $redis_ip:6379: curl exit $code (time_connect=${connect_time:-none}), expected 7 or 28"
     isolation_ok=false
 fi
 noauth="$(compose exec -T redis-edge sh -c 'unset REDISCLI_AUTH; redis-cli ping' 2>/dev/null | tr -d '\r' || true)"

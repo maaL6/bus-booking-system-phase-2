@@ -13,6 +13,7 @@ import java.net.ServerSocket;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -120,9 +121,11 @@ class EdgeRateLimitRedisDownIntegrationTest {
             HttpResponse<String> response = http.json("POST", path, "{}");
             assertThat(response.statusCode()).as(path).isEqualTo(200);
             String requestId = response.headers().firstValue("X-Request-Id").orElseThrow();
-            assertThat(output.getOut().lines().filter(line -> line.contains("requestId=" + requestId)))
-                    .singleElement().satisfies(line -> assertThat(line).contains("status=200")
-                            .doesNotContain("reason="));
+            // The access line is written when the exchange completes, possibly after the client has the response.
+            Awaitility.await().atMost(Duration.ofSeconds(2)).untilAsserted(() ->
+                    assertThat(output.getOut().lines().filter(line -> line.contains("requestId=" + requestId)))
+                            .singleElement().satisfies(line -> assertThat(line).contains("status=200")
+                                    .doesNotContain("reason=")));
         }
         assertThat(stub.requests()).hasSize(2);
     }
