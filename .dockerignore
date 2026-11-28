@@ -5,3 +5,5 @@ target/
 .env
 .env.*
 !.env.example
+# The gateway is a separate image built from its own context.
+gateway/
