@@ -32,6 +32,7 @@ spring:
           # Route IDs are a contract (JWT and rate-limit filters attach by ID). Response timeouts
           # are per route (metadata.response-timeout, milliseconds). No retries, no circuit breaker.
           # The "docs" route is defined in GatewayApplication and exists only when gateway.docs-enabled=true.
+          # RequireJwt (protected routes) comes last so 413 and 415 are decided before the token.
           routes:
             - id: catalog-read
               uri: ${gateway.backend-uri}
@@ -85,6 +86,8 @@ spring:
               predicates:
                 - Method=GET
                 - Path=/api/auth/me,/api/users/me,/api/users/me/bookings,false
+              filters:
+                - RequireJwt
               metadata:
                 response-timeout: 3000
             - id: self-update
@@ -95,6 +98,7 @@ spring:
               filters:
                 - MaxBodySize=4096
                 - RequireJson
+                - RequireJwt
               metadata:
                 response-timeout: 3000
             - id: booking-create
@@ -105,6 +109,7 @@ spring:
               filters:
                 - MaxBodySize=4096
                 - RequireJson
+                - RequireJwt
               metadata:
                 response-timeout: 5000
             - id: booking-read-cancel
@@ -112,6 +117,8 @@ spring:
               predicates:
                 - Method=GET,DELETE
                 - Path=/api/bookings/{id},false
+              filters:
+                - RequireJwt
               metadata:
                 response-timeout: 5000
             - id: admin
@@ -122,12 +129,18 @@ spring:
                 - MaxBodySize=16384
                 # Only POST, PUT and PATCH must carry JSON; GET and DELETE pass without a body.
                 - RequireJson
+                - RequireJwt
               metadata:
                 response-timeout: 5000
 
 gateway:
   backend-uri: ${BACKEND_URI:http://localhost:8085}
   docs-enabled: ${GATEWAY_DOCS_ENABLED:false}
+  jwt:
+    # Base64 (one line) of the backend's RSA public key, X.509 DER. Required: startup fails without it.
+    # The gateway only rejects tokens that could never authenticate; the backend still verifies them.
+    public-key: ${JWT_PUBLIC_KEY}
+    issuer: ${JWT_ISSUER:busbooking}
 
 management:
   server:

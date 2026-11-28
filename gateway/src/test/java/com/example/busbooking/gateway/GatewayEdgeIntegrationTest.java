@@ -12,6 +12,7 @@ import com.example.busbooking.gateway.support.RawHttp;
 import com.example.busbooking.gateway.support.StubBackend;
 import com.example.busbooking.gateway.support.StubBackend.RecordedRequest;
 import com.example.busbooking.gateway.support.StubBackend.StubResponse;
+import com.example.busbooking.gateway.support.TestJwt;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -152,16 +153,17 @@ class GatewayEdgeIntegrationTest {
 
     @Test
     void authorizationIdempotencyKeyAndOriginReachBackendUnchanged() {
+        String authorization = TestJwt.bearer();
         HttpResponse<String> response = http.send(http.request("/api/bookings")
                 .header("Content-Type", "application/json")
-                .header("Authorization", "Bearer aaa.bbb.ccc")
+                .header("Authorization", authorization)
                 .header("Idempotency-Key", "6f1c2e8a-key")
                 .header("Origin", "https://app.example.test")
                 .POST(HttpRequest.BodyPublishers.ofString("{}")).build());
 
         assertThat(response.statusCode()).isEqualTo(200);
         RecordedRequest received = stub.onlyRequest();
-        assertThat(received.headers("Authorization")).containsExactly("Bearer aaa.bbb.ccc");
+        assertThat(received.headers("Authorization")).containsExactly(authorization);
         assertThat(received.headers("Idempotency-Key")).containsExactly("6f1c2e8a-key");
         assertThat(received.headers("Origin")).containsExactly("https://app.example.test");
     }
@@ -271,6 +273,7 @@ class GatewayEdgeIntegrationTest {
         byte[] atLimit = jsonOfSize(16384);
         HttpResponse<String> passes = http.send(http.request("/api/admin/locations")
                 .header("Content-Type", "application/json")
+                .header("Authorization", TestJwt.bearer())
                 .POST(HttpRequest.BodyPublishers.ofByteArray(atLimit)).build());
         assertThat(passes.statusCode()).isEqualTo(200);
         assertThat(stub.onlyRequest().body()).isEqualTo(atLimit);
@@ -311,6 +314,7 @@ class GatewayEdgeIntegrationTest {
     void jsonWithCharsetPasses() {
         HttpResponse<String> response = http.send(http.request("/api/bookings")
                 .header("Content-Type", "application/json;charset=UTF-8")
+                .header("Authorization", TestJwt.bearer())
                 .POST(HttpRequest.BodyPublishers.ofString("{}")).build());
 
         assertThat(response.statusCode()).isEqualTo(200);
@@ -319,12 +323,15 @@ class GatewayEdgeIntegrationTest {
 
     @Test
     void bodylessDeleteNeedsNoContentType() {
-        assertThat(http.send(http.request("/api/bookings/1").DELETE().build()).statusCode()).isEqualTo(200);
+        assertThat(http.send(http.request("/api/bookings/1").header("Authorization", TestJwt.bearer()).DELETE().build())
+                .statusCode()).isEqualTo(200);
         assertThat(stub.onlyRequest().method()).isEqualTo("DELETE");
 
         stub.reset();
-        assertThat(http.send(http.request("/api/admin/trips/1").DELETE().build()).statusCode()).isEqualTo(200);
-        assertThat(http.get("/api/admin/trips?page=0").statusCode()).isEqualTo(200);
+        assertThat(http.send(http.request("/api/admin/trips/1").header("Authorization", TestJwt.bearer()).DELETE().build())
+                .statusCode()).isEqualTo(200);
+        assertThat(http.send(http.request("/api/admin/trips?page=0").header("Authorization", TestJwt.bearer()).GET().build())
+                .statusCode()).isEqualTo(200);
         assertThat(stub.requests()).hasSize(2);
     }
 

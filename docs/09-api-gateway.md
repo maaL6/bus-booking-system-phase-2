@@ -10,31 +10,32 @@ Gateway làm các việc ở biên:
 - **Danh sách trắng route:** chỉ chuyển tiếp các cặp phương thức + đường dẫn có trong bảng ở mục 9.2; mọi request khác trả `404` và không chạm backend.
 - **Làm sạch request:** chặn đường dẫn đáng ngờ, xóa header chuyển tiếp do client gửi rồi tự ghi giá trị tin cậy, gắn `X-Request-Id`.
 - **Giới hạn:** kích thước body (`413`), kiểu nội dung JSON cho request ghi (`415`), timeout kết nối và timeout phản hồi theo từng route.
+- **Kiểm JWT ở biên:** route bảo vệ cần access token RS256 hợp lệ; token không thể xác thực bị trả `401` ngay tại gateway (mục 9.4).
 - **Phản hồi:** thêm header bảo mật, nén gzip JSON lớn, trả lỗi theo đúng dạng JSON của backend.
 - **Ghi nhận:** một dòng access log cho mỗi request.
 
-Gateway **không** giữ bí mật nào của backend (khóa JWT, mật khẩu database, SMTP) và **không** quyết định phân quyền: backend vẫn kiểm tra quyền như cũ. Gateway cũng không retry, không có circuit breaker, không cân bằng tải và không kiểm hình dạng dữ liệu của request.
+Gateway **không** giữ bí mật nào của backend (khóa bí mật JWT, mật khẩu database, SMTP; nó chỉ có khóa **công khai** để kiểm chữ ký) và **không** quyết định phân quyền: backend vẫn kiểm token và kiểm tra quyền như cũ. Gateway cũng không retry, không có circuit breaker, không cân bằng tải và không kiểm hình dạng dữ liệu của request.
 
 ## 9.2. Bảng định tuyến
 
 ID route là hợp đồng: các bước sau (kiểm JWT, rate limit) gắn filter theo ID.
 
-| ID | Phương thức và đường dẫn | Body tối đa | Bắt buộc JSON | Timeout phản hồi |
-|---|---|---|---|---|
-| `catalog-read` | `GET /api/trips`, `/api/trips/{id}`, `/api/locations` | — | — | 3 s |
-| `auth-register` | `POST /api/auth/register` | 4 KB | có | 10 s |
-| `auth-login` | `POST /api/auth/login` | 4 KB | có | 10 s |
-| `auth-verify-email` | `POST /api/auth/verify-email` | 4 KB | có | 10 s |
-| `auth-resend-verification` | `POST /api/auth/resend-verification` | 4 KB | có | 10 s |
-| `self-read` | `GET /api/auth/me`, `/api/users/me`, `/api/users/me/bookings` | — | — | 3 s |
-| `self-update` | `PUT /api/users/me` | 4 KB | có | 3 s |
-| `booking-create` | `POST /api/bookings` | 4 KB | có | 5 s |
-| `booking-read-cancel` | `GET`, `DELETE /api/bookings/{id}` | — | — | 5 s |
-| `admin` | mọi phương thức `/api/admin/**` | 16 KB | có, với `POST`/`PUT`/`PATCH` | 5 s |
-| `docs` | `GET /swagger-ui/**`, `/swagger-ui.html`, `/v3/api-docs`, `/v3/api-docs/**` | — | — | 5 s |
+| ID | Phương thức và đường dẫn | Body tối đa | Bắt buộc JSON | Cần JWT | Timeout phản hồi |
+|---|---|---|---|---|---|
+| `catalog-read` | `GET /api/trips`, `/api/trips/{id}`, `/api/locations` | — | — | — | 3 s |
+| `auth-register` | `POST /api/auth/register` | 4 KB | có | — | 10 s |
+| `auth-login` | `POST /api/auth/login` | 4 KB | có | — | 10 s |
+| `auth-verify-email` | `POST /api/auth/verify-email` | 4 KB | có | — | 10 s |
+| `auth-resend-verification` | `POST /api/auth/resend-verification` | 4 KB | có | — | 10 s |
+| `self-read` | `GET /api/auth/me`, `/api/users/me`, `/api/users/me/bookings` | — | — | có | 3 s |
+| `self-update` | `PUT /api/users/me` | 4 KB | có | có | 3 s |
+| `booking-create` | `POST /api/bookings` | 4 KB | có | có | 5 s |
+| `booking-read-cancel` | `GET`, `DELETE /api/bookings/{id}` | — | — | có | 5 s |
+| `admin` | mọi phương thức `/api/admin/**` | 16 KB | có, với `POST`/`PUT`/`PATCH` | có | 5 s |
+| `docs` | `GET /swagger-ui/**`, `/swagger-ui.html`, `/v3/api-docs`, `/v3/api-docs/**` | — | — | — | 5 s |
 
 - Route `docs` **chỉ tồn tại** khi `GATEWAY_DOCS_ENABLED=true` (khai báo trong `GatewayApplication`, không nằm trong `application.yaml`). Mặc định nó không có, nên các đường dẫn tài liệu trả `404`.
-- Mười route còn lại khai báo trong `gateway/src/main/resources/application.yaml` dưới `spring.cloud.gateway.server.webflux.routes`. Khóa cũ `spring.cloud.gateway.routes` bị bỏ qua mà không báo lỗi, vì vậy test `everyOpenApiOperationIsRouted` kiểm cả hai chiều: tập ID route nạp được đúng bằng bảng trên, và mọi operation trong `docs/openapi.json` đều tới được backend. Thêm endpoint vào OpenAPI mà quên thêm route thì build hỏng.
+- Mười route còn lại khai báo trong `gateway/src/main/resources/application.yaml` dưới `spring.cloud.gateway.server.webflux.routes`. Khóa cũ `spring.cloud.gateway.routes` bị bỏ qua mà không báo lỗi, vì vậy test `everyOpenApiOperationIsRouted` kiểm cả hai chiều: tập ID route nạp được đúng bằng bảng trên, và mọi operation trong `docs/openapi.json` đều tới được backend. Thêm endpoint vào OpenAPI mà quên thêm route thì build hỏng. Với operation có `security` trong OpenAPI, test còn kiểm rằng thiếu token thì gateway trả `401` mà không gọi backend.
 - Đường dẫn khớp chính xác: không khớp dấu `/` thừa ở cuối (`/api/trips/` trả `404`).
 - Timeout kết nối tới backend: 1 s cho mọi route. Timeout phản hồi tính đến lúc nhận header phản hồi từ backend.
 - `/actuator/**` của backend không được định tuyến.
@@ -67,7 +68,47 @@ Các header trên áp cho **mọi** phản hồi rời gateway, kể cả `404`,
 
 Một số request bị từ chối trước khi tới các filter của gateway: Reactor Netty từ chối dấu `\` trong đường dẫn, `Host` sai cú pháp, dòng request hoặc header quá dài; Spring từ chối đường dẫn mà `java.net.URI` không chấp nhận (ví dụ `|`, `{`, `^`, mã `%` sai). Hai tầng này vốn trả lỗi không có body; `LowLevelErrorResponder` thay các phản hồi đó bằng body JSON chuẩn, giữ nguyên status (`400`, hoặc `414`/`431` khi quá dài) và thêm các header ở trên.
 
-## 9.4. Mã lỗi
+## 9.4. Kiểm JWT ở biên
+
+Filter `RequireJwt` gắn vào 5 route bảo vệ: `self-read`, `self-update`, `booking-create`, `booking-read-cancel`, `admin`. Trên mỗi route nó chạy **sau** `MaxBodySize` và `RequireJson`, nên request ghi sai `Content-Type` hoặc body quá lớn vẫn nhận `415`/`413` dù không có token.
+
+**Header.** Request phải có **đúng một** dòng header `Authorization` dạng `Bearer <token>`: chữ `Bearer` không phân biệt hoa thường, đúng một dấu cách, token không chứa khoảng trắng (giống cách `JwtAuthenticationFilter` của backend đọc header). Thiếu header, hai dòng `Authorization` (Reactor Netty giữ chúng thành hai giá trị riêng), hai giá trị gộp bằng dấu phẩy trên một dòng, scheme khác (`Basic ...`), hay sai khoảng trắng đều bị từ chối.
+
+**Token.** Luật kiểm trùng với `JwtService.verify` của backend:
+
+- token không rỗng, dài tối đa 8192 ký tự;
+- chỉ chấp nhận `RS256`: `HS256` (kể cả ký bằng byte của khóa công khai), `alg=none`, `RS384`, `RS512`, `PS256`... đều bị từ chối, dù ký bằng đúng khóa;
+- chữ ký đúng với khóa công khai cấu hình sẵn; các tham số header `jwk`, `jku`, `x5c`, `kid` không bao giờ được dùng để chọn khóa;
+- `iss` đúng `JWT_ISSUER`; `sub` khớp `[1-9][0-9]*` (ID user dương);
+- có `iat` và `exp`; `iat` không ở tương lai; `exp` sau `iat`; thời điểm hiện tại phải trước `exp` (đúng bằng `exp` là đã hết hạn); không cho phép lệch đồng hồ.
+
+**Kết quả.**
+
+- Hợp lệ: gateway lưu `sub` vào thuộc tính exchange `edge.jwt.subject` (dùng cho rate limit theo user ở bước sau) và chuyển tiếp request **nguyên vẹn**: header `Authorization` giữ đúng từng byte, gateway không thêm header danh tính nào cho backend.
+- Không hợp lệ: gateway trả `401` với cùng hợp đồng như `JsonAuthenticationEntryPoint` của backend (`error` `UNAUTHORIZED`, `message` `Authentication is required`, header `WWW-Authenticate: Bearer`, kèm `Cache-Control: no-store`) và không gọi backend. Body không nói lý do (hết hạn, sai chữ ký...).
+- Route công khai không kiểm và không sửa `Authorization`, kể cả khi giá trị là rác.
+
+Gateway chỉ loại các request **không bao giờ** xác thực được. Backend vẫn tự kiểm token (và nạp user theo `sub`), rồi quyết định phân quyền (vai trò, quyền sở hữu booking) như trước.
+
+**Khóa.** Gateway chỉ nhận khóa công khai qua `JWT_PUBLIC_KEY`: Base64 một dòng của khóa công khai RSA dạng X.509 DER, tối thiểu 2048 bit, là nửa công khai của `JWT_PRIVATE_KEY` mà backend dùng để ký. Sinh cặp khóa:
+
+```sh
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out jwt-private.der
+base64 < jwt-private.der | tr -d '\n'                                                     # JWT_PRIVATE_KEY (chỉ backend)
+openssl pkey -inform DER -in jwt-private.der -pubout -outform DER | base64 | tr -d '\n'   # JWT_PUBLIC_KEY (chỉ gateway)
+```
+
+Khóa sai thì gateway **không khởi động**, với thông điệp cố định (không bao giờ in giá trị khóa):
+
+| Tình huống | Thông điệp |
+|---|---|
+| Không đặt `JWT_PUBLIC_KEY` (hoặc rỗng) | `JWT_PUBLIC_KEY is required` |
+| Không phải Base64 | `JWT_PUBLIC_KEY must be valid Base64` |
+| Không phải khóa công khai RSA X.509 (ví dụ khóa EC, khóa bí mật) | `JWT_PUBLIC_KEY must be an X.509 RSA public key` |
+| Khóa RSA dưới 2048 bit | `JWT_PUBLIC_KEY requires an RSA key of at least 2048 bits` |
+| `JWT_ISSUER` rỗng hoặc có khoảng trắng đầu/cuối | `JWT_ISSUER must be nonblank without surrounding whitespace` |
+
+## 9.5. Mã lỗi
 
 Lỗi do gateway sinh có cùng dạng với `ErrorResponse` của backend, nên client không cần biết lỗi đến từ tầng nào:
 
@@ -81,6 +122,7 @@ Kèm `Content-Type: application/json` và `Cache-Control: no-store`.
 |---|---|---|---|---|
 | Không khớp route | 404 | `NOT_FOUND` | `Request cannot be processed` | |
 | Đường dẫn bị chặn | 400 | `INVALID_REQUEST` | `Request cannot be processed` | |
+| Route bảo vệ thiếu token hoặc token không hợp lệ | 401 | `UNAUTHORIZED` | `Authentication is required` | `WWW-Authenticate: Bearer` |
 | Body vượt hạn mức | 413 | `PAYLOAD_TOO_LARGE` | `Request body is too large` | |
 | Sai `Content-Type` | 415 | `UNSUPPORTED_MEDIA_TYPE` | `Request cannot be processed` | |
 | Backend không kết nối được | 503 | `UPSTREAM_UNAVAILABLE` | `Service is temporarily unavailable` | `Retry-After: 1` |
@@ -93,7 +135,7 @@ Kèm `Content-Type: application/json` và `Cache-Control: no-store`.
 - `message` cố định theo mã lỗi; body lỗi không bao giờ chứa địa chỉ backend, tên exception hay stack trace.
 - Phản hồi của backend, kể cả lỗi như `503 SERVICE_BUSY` kèm `Retry-After`, đi qua nguyên vẹn. Gateway không retry request nào.
 
-## 9.5. Access log
+## 9.6. Access log
 
 Mỗi request một dòng, dạng `key=value`:
 
@@ -106,23 +148,26 @@ WARN  ... AccessLogFilter : requestId=1b7e... method=GET path=/api/unknown route
 - Request bị gateway từ chối hoặc gặp lỗi do gateway sinh ghi ở mức WARN, kèm `reason` là mã `error`.
 - `requestId` trùng với `X-Request-Id` gửi backend và trả cho client, dùng để nối log hai tầng.
 
-## 9.6. Biến môi trường
+## 9.7. Biến môi trường
 
 | Biến | Thuộc tính | Mặc định | Ý nghĩa |
 |---|---|---|---|
 | `BACKEND_URI` | `gateway.backend-uri` | `http://localhost:8085` | Địa chỉ backend |
 | `GATEWAY_DOCS_ENABLED` | `gateway.docs-enabled` | `false` | Bật route `docs` (chỉ dùng ở dev) |
+| `JWT_PUBLIC_KEY` | `gateway.jwt.public-key` | **bắt buộc** | Khóa công khai RSA (Base64 một dòng, X.509 DER) để kiểm chữ ký access token (mục 9.4) |
+| `JWT_ISSUER` | `gateway.jwt.issuer` | `busbooking` | `iss` mong đợi; phải trùng `JWT_ISSUER` của backend |
 | `GATEWAY_PORT` | `server.port` | `8080` | Cổng biên, cổng duy nhất nên publish |
 | `GATEWAY_MANAGEMENT_PORT` | `management.server.port` | `8081` | Cổng actuator, chỉ mở `health` (`/actuator/health`, `/liveness`, `/readiness`); không publish |
 
 Trên cổng biên, `/actuator/**` trả `404` như mọi đường dẫn không có route.
 
-## 9.7. Chạy local
+## 9.8. Chạy local
 
 Chạy backend như hướng dẫn ở mục 6 (mặc định cổng `8085`), rồi chạy gateway từ thư mục gốc repository:
 
 ```bash
 ./mvnw -B -ntp -f gateway/pom.xml verify          # build và chạy test của gateway (không cần PostgreSQL)
+export JWT_PUBLIC_KEY=...                           # nửa công khai của JWT_PRIVATE_KEY của backend (mục 9.4)
 BACKEND_URI=http://localhost:8085 java -jar gateway/target/busbooking-gateway-0.0.1-SNAPSHOT.jar
 curl -i http://localhost:8080/api/trips
 curl -i http://localhost:8081/actuator/health
@@ -132,6 +177,7 @@ Trên Windows PowerShell:
 
 ```powershell
 .\mvnw.cmd -B -ntp -f gateway/pom.xml verify
+$env:JWT_PUBLIC_KEY = "..."   # nửa công khai của JWT_PRIVATE_KEY của backend (mục 9.4)
 $env:BACKEND_URI = "http://localhost:8085"; java -jar gateway\target\busbooking-gateway-0.0.1-SNAPSHOT.jar
 ```
 
@@ -141,18 +187,17 @@ Image Docker:
 
 ```bash
 docker build -t busbooking-gateway gateway
-docker run --rm -p 8080:8080 -e BACKEND_URI=http://host.docker.internal:8085 busbooking-gateway
+docker run --rm -p 8080:8080 -e BACKEND_URI=http://host.docker.internal:8085 -e JWT_PUBLIC_KEY busbooking-gateway
 ```
 
 Image chạy bằng user `10001`, healthcheck gọi `http://localhost:8081/actuator/health/liveness`. CI có job `gateway` chạy test của gateway và job `docker` build thêm image `<IMAGE_NAME>-gateway`.
 
-## 9.8. Những gì chưa có
+## 9.9. Những gì chưa có
 
 Các phần sau thuộc những bước tiếp theo của đợt 2, chưa có trong gateway hiện tại:
 
 - **CORS:** gateway chưa xử lý preflight; request `OPTIONS` hiện trả `404`.
 - **TLS:** gateway mới nghe HTTP; chưa kết thúc TLS, chưa có HSTS.
-- **Kiểm JWT ở biên:** các route bảo vệ (`self-*`, `booking-*`, `admin`) chưa kiểm token; backend vẫn kiểm như cũ.
 - **Rate limit trên Redis:** chưa có; backend vẫn giữ rate limit trong bộ nhớ cho các endpoint auth.
 
 Ngoài ra Compose chưa chạy gateway, và backend chưa đọc `X-Forwarded-For` (vẫn `server.forward-headers-strategy=none`), nên khi đặt sau gateway, rate limit của backend sẽ thấy địa chỉ của gateway.

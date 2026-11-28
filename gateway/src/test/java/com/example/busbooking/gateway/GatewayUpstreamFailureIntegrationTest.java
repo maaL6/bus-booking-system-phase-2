@@ -8,6 +8,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.example.busbooking.gateway.support.GatewayHttp;
 import com.example.busbooking.gateway.support.StubBackend;
 import com.example.busbooking.gateway.support.StubBackend.StubResponse;
+import com.example.busbooking.gateway.support.TestJwt;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
@@ -105,6 +106,7 @@ class GatewayUpstreamFailureIntegrationTest {
 
         HttpResponse<String> response = http.send(http.request("/api/bookings")
                 .header("Content-Type", "application/json")
+                .header("Authorization", TestJwt.bearer())
                 .POST(HttpRequest.BodyPublishers.ofString("{}")).build());
 
         assertThat(response.statusCode()).isEqualTo(500);
