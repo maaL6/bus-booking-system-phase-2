@@ -134,13 +134,17 @@ Cả gateway lẫn backend đều kiểm `iat`/`exp` với độ lệch đồng 
 
 Gateway chỉ loại các request **không bao giờ** xác thực được. Backend vẫn tự kiểm token (và nạp user theo `sub`), rồi quyết định phân quyền (vai trò, quyền sở hữu booking) như trước.
 
-**Khóa.** Gateway chỉ nhận khóa công khai qua `JWT_PUBLIC_KEY`: Base64 một dòng của khóa công khai RSA dạng X.509 DER, tối thiểu 2048 bit, là nửa công khai của `JWT_PRIVATE_KEY` mà backend dùng để ký. Sinh cặp khóa:
+**Khóa.** Gateway chỉ nhận khóa công khai qua `JWT_PUBLIC_KEY`: Base64 một dòng của khóa công khai RSA dạng X.509 DER, tối thiểu 2048 bit, là nửa công khai của `JWT_PRIVATE_KEY` mà backend dùng để ký. Hai khóa phải lấy từ **cùng một cặp**. Sinh cặp khóa (chạy ngoài repository; xem thêm mục 6.3):
 
 ```sh
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out jwt-private.der
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 | openssl pkcs8 -topk8 -nocrypt -outform DER -out jwt-private.der
 base64 < jwt-private.der | tr -d '\n'                                                     # JWT_PRIVATE_KEY (chỉ backend)
 openssl pkey -inform DER -in jwt-private.der -pubout -outform DER | base64 | tr -d '\n'   # JWT_PUBLIC_KEY (chỉ gateway)
 ```
+
+Bước `openssl pkcs8 -topk8` là bắt buộc cho khóa bí mật (trên OpenSSL 3.x, `genpkey -outform DER` ghi PKCS#1 mà backend từ chối); lệnh `openssl pkey ... -pubout -outform DER` luôn ghi khóa công khai dạng X.509 (`SubjectPublicKeyInfo`) mà gateway nhận, đã thử với OpenSSL 3.5 (Linux) và OpenSSL 4.1 (macOS). Khóa công khai không phải bí mật, nhưng khóa bí mật không bao giờ được cấp cho gateway.
+
+**Khóa không cùng cặp** không làm service nào dừng: cả hai đều khởi động bình thường, đăng nhập vẫn thành công, nhưng **mọi** request tới route bảo vệ đều nhận `401 UNAUTHORIZED` ngay ở gateway (access log gateway ghi `status=401 ... reason=UNAUTHORIZED`, backend không thấy request nào). Gặp triệu chứng này thì sinh lại `JWT_PUBLIC_KEY` từ đúng `jwt-private.der` của backend. Đổi cặp khóa làm mọi token đã phát mất hiệu lực.
 
 Khóa sai thì gateway **không khởi động**, với thông điệp cố định (không bao giờ in giá trị khóa):
 
@@ -227,10 +231,12 @@ Trên cổng biên, `/actuator/**` trả `404` như mọi đường dẫn không
 
 - Backend, PostgreSQL và Mailpit không publish cổng nào; từ máy host và từ mạng `edge` đều không tới được chúng. Mạng `internal` cũng không có đường ra Internet.
 - Backend chạy với `FORWARD_HEADERS_STRATEGY=native` và `TRUSTED_PROXY_REGEX=172\.28\.10\.10`: Tomcat chỉ lấy địa chỉ client từ `X-Forwarded-For` khi kết nối tới từ đúng địa chỉ của gateway. Vì gateway luôn ghi `X-Forwarded-For` bằng địa chỉ TCP thật của client, rate limit đăng nhập của backend đếm theo từng client chứ không gộp mọi request vào địa chỉ của gateway, và client không đổi được khóa đếm bằng cách tự gửi `X-Forwarded-For`.
+- Khóa JWT: Compose cấp `JWT_PUBLIC_KEY` (bắt buộc, `docker compose` dừng ngay nếu thiếu) **chỉ** cho `gateway` và `JWT_PRIVATE_KEY` **chỉ** cho `backend`; cả hai nhận cùng `JWT_ISSUER` (mặc định `busbooking`). Hai khóa phải từ cùng một cặp (mục 9.5).
+- Backend nhận `SPRING_MAIL_HOST=mailpit` (profile `dev` cố định `spring.mail.host=localhost`, biến môi trường này ghi đè), nên email OTP tới Mailpit trong mạng `data`.
 - Container gateway chạy UID `10001`, `read_only: true` với `tmpfs` tại `/tmp` (`size=64m,mode=1777,noexec,nosuid`; JVM và Netty chỉ ghi file tạm ở đó). Healthcheck lấy từ `HEALTHCHECK` của image (cổng quản trị `8081`, không publish); gateway khởi động sau khi backend `healthy`.
 - `compose.dev.yaml` (chỉ dùng khi chỉ định rõ bằng `-f`) mở lại `5435`, `8026`, `8086` trên `127.0.0.1` cho phát triển local và bỏ sự cô lập này; xem mục 6.4.
 
-`scripts/compose-smoke.sh` dựng toàn bộ stack trong một project Compose riêng với secret sinh ngẫu nhiên rồi kiểm: API qua gateway trả `200`; chỉ gateway publish cổng; `/actuator/health` qua gateway trả `404`; từ mạng `edge` không tới được `backend:8085` và `postgres:5432`; 10 lần đăng nhập sai từ host trả `401`, lần thứ 11 trả `429` dù mỗi lần gửi một `X-Forwarded-For` khác; ngay sau đó một client khác trên mạng `edge` vẫn đăng nhập được (không `429`); gateway chạy UID `10001` với hệ thống tệp gốc chỉ đọc. Script luôn gỡ project của nó (`down -v`) khi kết thúc. CI chạy script này trong job `compose-smoke`.
+`scripts/compose-smoke.sh` dựng toàn bộ stack trong một project Compose riêng với secret sinh ngẫu nhiên rồi kiểm: API qua gateway trả `200`; chỉ gateway publish cổng; `/actuator/health` qua gateway trả `404`; từ mạng `edge` không tới được `backend:8085` và `postgres:5432`; 10 lần đăng nhập sai từ host trả `401`, lần thứ 11 trả `429` dù mỗi lần gửi một `X-Forwarded-For` khác; ngay sau đó một client khác trên mạng `edge` vẫn đăng nhập được (không `429`); gateway chạy UID `10001` với hệ thống tệp gốc chỉ đọc. Script sinh một cặp khóa RSA (khóa bí mật chỉ cho backend, khóa công khai chỉ cho gateway) và kiểm cả hành trình có xác thực qua gateway, chạy trước các bước đăng nhập sai để không bị quota đăng nhập chặn: đăng ký tài khoản mới, đọc OTP từ API của Mailpit bằng `docker compose exec` (Mailpit chỉ ở mạng `data`; image có `wget` của busybox), xác minh email, đăng nhập, `GET /api/users/me` với token trả `200`; cùng token sửa một ký tự ở giữa chữ ký trả `401`; không token trả `401`. Với hai `401` này, script kiểm body là lỗi chuẩn của gateway và access log gateway có dòng `reason=UNAUTHORIZED` của đúng `X-Request-Id`, tức là request bị chặn ở biên. Script luôn gỡ project của nó (`down -v`) khi kết thúc. CI chạy script này trong job `compose-smoke`.
 
 ```bash
 ./scripts/compose-smoke.sh                                   # project mặc định busbooking-smoke
@@ -259,7 +265,7 @@ $env:JWT_PUBLIC_KEY = "..."   # nửa công khai của JWT_PRIVATE_KEY của bac
 $env:BACKEND_URI = "http://localhost:8085"; java -jar gateway\target\busbooking-gateway-0.0.1-SNAPSHOT.jar
 ```
 
-Trong `compose.yaml` gateway đã chạy sẵn ở cổng `8080`. Muốn chạy gateway từ mã nguồn trên máy với backend của Compose, khởi động Compose kèm `compose.dev.yaml` (backend ở cổng `8086`, mục 6.4), dừng service `gateway` của Compose để giải phóng cổng `8080`, rồi đặt `BACKEND_URI=http://localhost:8086`. Muốn mở Swagger UI qua gateway thì đặt thêm `GATEWAY_DOCS_ENABLED=true` (backend cũng phải bật `API_DOCS_ENABLED`).
+Trong `compose.yaml` gateway đã chạy sẵn ở cổng `8080`. Muốn chạy gateway từ mã nguồn trên máy với backend của Compose, khởi động Compose kèm `compose.dev.yaml` (backend ở cổng `8086`, mục 6.4), dừng service `gateway` của Compose để giải phóng cổng `8080`, rồi đặt `BACKEND_URI=http://localhost:8086` và `JWT_PUBLIC_KEY` là nửa công khai của `JWT_PRIVATE_KEY` trong `.env`. Muốn mở Swagger UI qua gateway thì đặt thêm `GATEWAY_DOCS_ENABLED=true` (backend cũng phải bật `API_DOCS_ENABLED`).
 
 Image Docker:
 
