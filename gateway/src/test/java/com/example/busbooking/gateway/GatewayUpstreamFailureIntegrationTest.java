@@ -356,7 +356,8 @@ class GatewayUpstreamFailureIntegrationTest {
     }
 
     @Test
-    void gatewayErrorAfterBackendHeadersDropsTheBackendHeaders() {
+    void gatewayErrorAfterBackendHeadersDropsTheBackendHeaders(CapturedOutput output) {
+        int mark = output.getAll().length();
         stub.respond("GET", "/api/trips/1", StubResponse.json(200, "{\"never\":\"sent\"}")
                 .withHeader("Set-Cookie", "session=abc")
                 .withHeader("Content-Encoding", "gzip")
@@ -372,6 +373,8 @@ class GatewayUpstreamFailureIntegrationTest {
             assertThat(response.headers().allValues(backendHeader)).as(backendHeader).isEmpty();
         }
         assertEdgeResponseHeaders(headers(response));
+        // Spring cancels the failed body after passing its error on; that cancel is not a client abort.
+        assertAccessLine(output, mark, response, "WARN", "status=502", "reason=UPSTREAM_ERROR");
     }
 
     @Test
@@ -441,9 +444,42 @@ class GatewayUpstreamFailureIntegrationTest {
                     .filter(line -> line.contains("AccessLogFilter") && line.contains("path=/api/trips/9 ")))
                     .singleElement().satisfies(line -> assertThat(line)
                             .contains("WARN", "status=200", "reason=UPSTREAM_TIMEOUT")));
+            assertThat(output.getAll().lines().filter(line -> line.contains("path=/api/trips/9 ")))
+                    .noneMatch(line -> line.contains("CLIENT_ABORT"));
             // That WARN line is the only log of the cut exchange.
             assertThat(output.getAll()).doesNotContain("ReadTimeoutException", "Error finishing response", "\tat ");
         }
+
+        @Test
+        void backendStallingAfterItsHeadersIs504LoggedAsUpstreamTimeout(CapturedOutput output) {
+            int mark = output.getAll().length();
+            // A one-byte body: the stub sends the headers and "half" of it (nothing), then stalls.
+            stub.respond("GET", "/api/trips/10", new StubResponse(200,
+                    Map.of("Content-Type", List.of("application/json")), new byte[] {'1'}, Duration.ZERO)
+                    .withBodyStall(Duration.ofSeconds(4)));
+
+            HttpResponse<String> response = new GatewayHttp(stallPort).get("/api/trips/10");
+
+            assertGatewayError(response.statusCode(), headers(response), response.body(),
+                    504, "UPSTREAM_TIMEOUT", "Service did not respond in time", "/api/trips/10");
+            assertAccessLine(output, mark, response, "WARN", "status=504", "reason=UPSTREAM_TIMEOUT");
+        }
+    }
+
+    /**
+     * The request's access line, written in a doFinally that may run after the client got the response,
+     * is exactly one line with {@code expected}, and no line about the request says CLIENT_ABORT.
+     */
+    private static void assertAccessLine(CapturedOutput output, int mark, HttpResponse<String> response,
+                                         String... expected) {
+        String requestId = response.headers().firstValue("X-Request-Id").orElseThrow();
+        Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            List<String> lines = output.getAll().substring(mark).lines()
+                    .filter(line -> line.contains("requestId=" + requestId)).toList();
+            assertThat(lines.stream().filter(line -> line.contains("AccessLogFilter")))
+                    .singleElement().satisfies(line -> assertThat(line).contains(expected));
+            assertThat(lines).noneMatch(line -> line.contains("CLIENT_ABORT"));
+        });
     }
 
     private static void assertNoInternals(HttpResponse<String> response, int backendPort) {
