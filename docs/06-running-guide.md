@@ -38,16 +38,31 @@ docker compose version
    ```
 
    Chỉ dùng lệnh này khi `.env.example` có tồn tại; `.env` là cấu hình cá nhân và phải được `.gitignore` loại trừ.
-4. Đảm bảo secret JWT và OTP **khác nhau**, là chuỗi Base64 giải mã ra **ít nhất 32 byte**. Với cấu hình đã được dùng trước đây, các biến quan trọng gồm:
+4. Chuẩn bị khóa ký JWT và secret OTP **độc lập** với nhau. `JWT_PRIVATE_KEY` là Base64 một dòng của khóa bí mật RSA dạng PKCS#8 DER, **tối thiểu 2048 bit**; backend ký access token bằng **RS256** và tự suy ra khóa công khai từ khóa này. `EMAIL_OTP_SECRET` là chuỗi Base64 giải mã ra **ít nhất 32 byte**. Cách sinh khóa JWT (chạy ở thư mục **ngoài repository** để không lỡ commit file khóa; trên Windows chạy các lệnh này trong **Git Bash**, vì bản cài mặc định của Git for Windows không đưa `openssl` vào `PATH` của PowerShell):
+
+   ```sh
+   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out jwt-private.der
+   base64 < jwt-private.der | tr -d '\n'                                  # JWT_PRIVATE_KEY (chỉ backend)
+   openssl pkey -inform DER -in jwt-private.der -pubout -outform DER | base64 | tr -d '\n'   # JWT_PUBLIC_KEY (chỉ gateway)
+   ```
+
+   Khóa bí mật chỉ cấp cho backend; thành phần chỉ cần kiểm chữ ký (gateway) nhận khóa công khai. Khóa sai định dạng làm backend dừng khi khởi động với thông điệp chỉ nêu tên biến, không in giá trị khóa: `JWT_PRIVATE_KEY must be valid Base64`, `JWT_PRIVATE_KEY must be a PKCS#8 RSA private key` hoặc `JWT_PRIVATE_KEY requires an RSA key of at least 2048 bits`.
+
+   > **Thay đổi phá vỡ tương thích:** biến secret JWT cũ (HS256, khóa đối xứng dùng chung) đã bị bỏ và không còn được đọc. Mọi token HS256 phát trước đây đều bị từ chối (`401`); người dùng phải đăng nhập lại để nhận token RS256. Đổi `JWT_PRIVATE_KEY` cũng làm mọi token đã phát mất hiệu lực.
+
+   Với cấu hình đã được dùng trước đây, các biến quan trọng gồm:
 
    | Nhóm | Biến tiêu biểu |
    |---|---|
    | Database | `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`; timeout (ms): `DB_LOCK_TIMEOUT_MS` (mặc định `2000`, `lock_timeout`), `DB_STATEMENT_TIMEOUT_MS` (mặc định `3000`, `statement_timeout`), `DB_POOL_TIMEOUT_MS` (mặc định `3000`, thời gian chờ connection từ Hikari). Vượt các ngưỡng này API trả `503 SERVICE_BUSY`. Flyway dùng cùng connection nên chịu các giá trị này: V1–V15 chạy với `lock_timeout`/`statement_timeout` mặc định của connection; V16, V17, V18 tự đặt `SET LOCAL lock_timeout = '5s'` (chờ khóa tối đa 5 giây), riêng V17 và V18 còn đặt `SET LOCAL statement_timeout = 0` (không giới hạn thời gian câu lệnh) |
-   | JWT | `JWT_SECRET`, `JWT_EXPIRATION_MS`, `JWT_ISSUER` |
+   | JWT | `JWT_PRIVATE_KEY`, `JWT_EXPIRATION_MS`, `JWT_ISSUER` |
    | OTP | `EMAIL_OTP_SECRET` |
    | SMTP | `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_AUTH`, `SMTP_STARTTLS`; profile `dev` cố định host `localhost`, dùng `SPRING_MAIL_HOST` để override host |
    | Docs / môi trường | `SPRING_PROFILES_ACTIVE`, `API_DOCS_ENABLED` |
    | Đặt vé | `BOOKING_TIME_ZONE` (mặc định `Asia/Ho_Chi_Minh`, phải khớp múi giờ của `departure_time` đã lưu), `BOOKING_CUTOFF_MINUTES` (mặc định `0`: bán đến giờ khởi hành) |
+   | Sau API gateway | Chỉ đặt khi backend chạy sau gateway; chạy độc lập thì để trống. `CORS_ENABLED` (mặc định `true`; `false`: gateway xử lý CORS, backend không đăng ký `CorsFilter`), `FORWARD_HEADERS_STRATEGY` (mặc định `none`: bỏ qua `X-Forwarded-For`/`Forwarded`; `native`: Tomcat lấy địa chỉ client từ `X-Forwarded-For` khi kết nối tới từ proxy tin cậy), `TRUSTED_PROXY_REGEX` (regex khớp **chỉ** địa chỉ của gateway, ví dụ `172\.28\.10\.10`; mặc định rỗng: không tin proxy nào, kể cả khi đặt `native`) |
+
+   **Địa chỉ client sau gateway:** limiter auth và mọi chỗ dùng địa chỉ client luôn đọc địa chỉ kết nối do Tomcat cung cấp. Với `FORWARD_HEADERS_STRATEGY=native`, Tomcat chỉ thay địa chỉ này bằng giá trị trong `X-Forwarded-For` khi peer TCP khớp `TRUSTED_PROXY_REGEX`; request tới thẳng backend từ địa chỉ khác bị bỏ qua header này, nên client không tự chọn được khóa giới hạn. Khi header có nhiều giá trị, Tomcat lấy giá trị ngoài cùng bên phải không khớp regex, nên giá trị client tự chèn phía trước bị bỏ qua. Không đặt regex rộng (ví dụ cả dải mạng private): mọi máy trong dải đó sẽ được tin. Với `native`, Tomcat cũng áp dụng `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-Port` từ peer tin cậy: scheme, host, cổng và `isSecure()` đi theo gateway, nên khi gateway báo `https` thì Spring Security bắt đầu gửi `Strict-Transport-Security` trong phản hồi của backend. Hiện không có chỗ nào trong backend ra quyết định dựa trên scheme hoặc host.
 
    **Timeout database và Compose:** Compose chuyển ba biến `DB_LOCK_TIMEOUT_MS`, `DB_STATEMENT_TIMEOUT_MS`, `DB_POOL_TIMEOUT_MS` vào backend (mặc định `2000`/`3000`/`3000`), nên đặt chúng trong `.env` là có hiệu lực. Các timeout này được gửi tới PostgreSQL qua tham số `options` lúc khởi tạo kết nối của pgJDBC; bộ gom connection như PgBouncer ở chế độ transaction từ chối hoặc bỏ qua tham số này. Khi đi qua pooler, đặt timeout theo role hoặc database (`ALTER ROLE ... SET lock_timeout = '2s'`, tương tự `statement_timeout`).
 
@@ -140,14 +155,18 @@ $env:DB_URL = "jdbc:postgresql://localhost:5435/busbooking_dev_fresh"
 $env:DB_USERNAME = "busbooking_user"
 $env:DB_PASSWORD = Read-Host "Mật khẩu PostgreSQL dev"
 
-# Tạo hai secret độc lập dùng trong phiên demo.
-# Giữ giá trị ổn định nếu muốn JWT/OTP còn hiệu lực sau restart.
+# Khóa ký JWT (RSA 2048, PKCS#8 DER) và secret OTP độc lập dùng trong phiên demo.
+# Giữ giá trị ổn định nếu muốn JWT/OTP còn hiệu lực sau restart. File khóa nằm ngoài repository.
+$jwtKeyFile = Join-Path $HOME "busbooking-jwt-private.der"
+# openssl.exe của Git for Windows (bản cài mặc định không đưa thư mục này vào PATH).
+$openssl = "C:\Program Files\Git\usr\bin\openssl.exe"
+if (-not (Test-Path $jwtKeyFile)) {
+  & $openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out $jwtKeyFile
+}
+$env:JWT_PRIVATE_KEY = [Convert]::ToBase64String([IO.File]::ReadAllBytes($jwtKeyFile))
 $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-$jwtBytes = New-Object byte[] 32
 $otpBytes = New-Object byte[] 32
-$rng.GetBytes($jwtBytes)
 $rng.GetBytes($otpBytes)
-$env:JWT_SECRET = [Convert]::ToBase64String($jwtBytes)
 $env:EMAIL_OTP_SECRET = [Convert]::ToBase64String($otpBytes)
 $rng.Dispose()
 $env:JWT_ISSUER = "busbooking"
@@ -222,7 +241,8 @@ Baseline hiệu năng GET Trip / POST Booking Pha 1 trên Kaggle CPU, script Loc
 |---|---|
 | `Connection refused` PostgreSQL | `docker compose ps` hoặc `docker ps`; kiểm tra đúng **cổng host**, database, user, password và network |
 | Flyway checksum mismatch / missing table | Đối chiếu migration **V1–V18** với lịch sử DB; **không tự ý sửa migration cũ, tắt validation hoặc chạy `flyway repair`** để che lỗi |
-| Backend không lên vì JWT/OTP secret | Kiểm tra hai secret Base64 khác nhau, tối thiểu 32 byte sau giải mã |
+| Backend không lên vì khóa JWT/OTP secret | Log báo `JWT_PRIVATE_KEY is required` nghĩa là biến chưa được đặt (hoặc rỗng) trong môi trường của backend. `JWT_PRIVATE_KEY` phải là Base64 một dòng (không xuống dòng) của khóa RSA PKCS#8 DER tối thiểu 2048 bit, sinh như mục 6.3; `EMAIL_OTP_SECRET` là Base64 tối thiểu 32 byte sau giải mã. Biến secret HS256 cũ không còn được dùng |
+| `401` với token cũ sau khi nâng cấp | Token HS256 phát trước khi chuyển sang RS256, hoặc token ký bằng khóa đã thay: đăng nhập lại để nhận token mới |
 | Không nhận OTP | Kiểm tra SMTP và Mailpit; profile `dev` cố định host `localhost`, cần `SPRING_MAIL_HOST` để override. Compose chưa chuyển biến này; backend local cần SMTP publish ra host |
 | Swagger trả 404 | Kiểm tra profile `dev`, `API_DOCS_ENABLED` và cổng publish backend |
 | HTTP `401` / `403` | Kiểm tra JWT, trạng thái xác minh email, role và ownership; đây có thể là phản hồi phân quyền đúng |

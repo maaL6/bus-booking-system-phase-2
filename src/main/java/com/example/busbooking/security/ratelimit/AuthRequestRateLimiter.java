@@ -6,7 +6,8 @@ import java.util.*;
 public final class AuthRequestRateLimiter {
     private final AuthRateLimitProperties properties;
     private final Clock clock;
-    private final Map<Key, Window> windows = new HashMap<>();
+    // Insertion order is creation order: an expired window is removed before its key is put back.
+    private final LinkedHashMap<Key, Window> windows = new LinkedHashMap<>();
     private Instant nextCleanup = Instant.MIN;
 
     public AuthRequestRateLimiter(AuthRateLimitProperties properties, Clock clock) {
@@ -31,7 +32,7 @@ public final class AuthRequestRateLimiter {
         }
         if (window == null) {
             if (windows.size() >= properties.getMaxKeys()) {
-                return new Decision(false, retryAfter(now, nextCleanup));
+                windows.pollFirstEntry();
             }
             windows.put(key, new Window(now.plusSeconds(properties.getWindowSeconds())));
             return new Decision(true, 0);
@@ -40,6 +41,8 @@ public final class AuthRequestRateLimiter {
         window.count++;
         return new Decision(true, 0);
     }
+
+    synchronized int trackedKeys() { return windows.size(); }
 
     private long retryAfter(Instant now, Instant end) {
         return Math.max(1, (Duration.between(now, end).toMillis() + 999) / 1000);
