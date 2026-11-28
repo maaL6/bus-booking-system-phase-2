@@ -107,7 +107,7 @@ curl -k https://localhost:8443/api/trips                                       #
 docker compose -f compose.yaml -f compose.tls.yaml down                        # dùng đúng hai file đó
 ```
 
-Ở chế độ này gateway chạy profile `tls` và publish `8443:8443` **thay cho** `8080:8080`: `curl http://localhost:8080/...` không kết nối được. `--container-readable` cần vì container gateway chạy UID `10001` và chỉ đọc file keystore được mount; keystore chỉ dùng cho dev. Overlay đặt `GATEWAY_HSTS_MAX_AGE_SECONDS=0` (không gửi HSTS) vì trình duyệt sẽ ghi nhớ HSTS theo tên máy `localhost` và ép HTTPS cho mọi cổng localhost khác; chỉ đặt giá trị dương cho tên miền thật. Có thể dùng thêm `compose.dev.yaml` làm file `-f` thứ ba. Chi tiết và cách xử lý lỗi khởi động: [`09-api-gateway.md`](09-api-gateway.md), mục 9.10.
+Ở chế độ này gateway chạy profile `tls` và publish `8443:8443` **thay cho** `8080:8080`: `curl http://localhost:8080/...` không kết nối được. `--container-readable` cần vì container gateway chạy UID `10001` và chỉ đọc file keystore được mount (trên Linux, keystore `0600` của người dùng host làm gateway thoát với `AccessDeniedException: /etc/gateway/tls/gateway.p12`); keystore chỉ dùng cho dev. Overlay đặt `GATEWAY_HSTS_MAX_AGE_SECONDS=0` (không gửi HSTS) vì trình duyệt sẽ ghi nhớ HSTS theo tên máy `localhost` và ép HTTPS cho mọi cổng localhost khác; chỉ đặt giá trị dương cho tên miền thật. Có thể dùng thêm `compose.dev.yaml` làm file `-f` thứ ba. Chi tiết và cách xử lý lỗi khởi động: [`09-api-gateway.md`](09-api-gateway.md), mục 9.10.
 
 **Bước 3.** Xem log khởi động để kiểm tra kết nối database và Flyway:
 
