@@ -44,11 +44,13 @@ import org.testcontainers.utility.DockerImageName;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "management.server.port=0",
         "gateway.rate-limit.enabled=true",
+        "gateway.cors.allowed-origins=" + EdgeRateLimitIntegrationTest.ALLOWED_ORIGIN,
         // Generous, so a cold connection never turns into a fail-open that would hide a real bug.
         "spring.data.redis.timeout=2000ms"})
 class EdgeRateLimitIntegrationTest {
 
     static final String RATE_LIMITED_MESSAGE = "Too many requests; please try again later";
+    static final String ALLOWED_ORIGIN = "https://app.example";
 
     @Container
     @ServiceConnection
@@ -184,7 +186,54 @@ class EdgeRateLimitIntegrationTest {
 
         assertThat(output.getOut().lines().filter(line -> line.contains("requestId=" + requestId)))
                 .singleElement().satisfies(line -> assertThat(line).contains("WARN",
-                        "method=POST path=/api/auth/register route=auth-register status=429", "reason=RATE_LIMITED"));
+                        "method=POST path=/api/auth/register route=auth-register status=429", "reason=RATE_LIMITED")
+                        .doesNotContain("UPSTREAM"));
+    }
+
+    HttpResponse<String> loginFrom(String origin) {
+        return http.send(http.request("/api/auth/login")
+                .header("Origin", origin)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                .build());
+    }
+
+    @Test
+    void rateLimitedResponseFromAnAllowedOriginKeepsCorsAndExposesRetryAfter() {
+        for (int i = 0; i < 10; i++) {
+            assertThat(loginFrom(ALLOWED_ORIGIN).statusCode()).isEqualTo(200);
+        }
+        HttpResponse<String> limited = loginFrom(ALLOWED_ORIGIN);
+
+        assertRateLimited(limited, "/api/auth/login", "6");
+        assertThat(limited.headers().allValues("Access-Control-Allow-Origin")).containsExactly(ALLOWED_ORIGIN);
+        // Browser code can only read Retry-After when it is exposed.
+        assertThat(limited.headers().allValues("Access-Control-Expose-Headers").stream()
+                .flatMap(value -> Arrays.stream(value.split(",")))
+                .map(String::strip)
+                .map(value -> value.toLowerCase(java.util.Locale.ROOT)))
+                .contains("retry-after");
+    }
+
+    @Test
+    void preflightsAreAnsweredByCorsAndConsumeNoRateLimitTokens() {
+        for (int i = 0; i < 30; i++) {
+            HttpResponse<String> preflight = http.send(http.request("/api/auth/login")
+                    .header("Origin", ALLOWED_ORIGIN)
+                    .header("Access-Control-Request-Method", "POST")
+                    .header("Access-Control-Request-Headers", "content-type")
+                    .method("OPTIONS", HttpRequest.BodyPublishers.noBody())
+                    .build());
+            assertThat(preflight.statusCode()).as("preflight %d", i).isBetween(200, 299);
+        }
+        assertThat(stub.requests()).isEmpty();
+
+        // The login bucket is untouched: the full quota of 10 is still there.
+        for (int i = 1; i <= 10; i++) {
+            assertThat(loginFrom(ALLOWED_ORIGIN).statusCode()).as("login %d", i).isEqualTo(200);
+        }
+        assertThat(loginFrom(ALLOWED_ORIGIN).statusCode()).isEqualTo(429);
+        assertThat(stub.requests()).hasSize(10);
     }
 
     @Test

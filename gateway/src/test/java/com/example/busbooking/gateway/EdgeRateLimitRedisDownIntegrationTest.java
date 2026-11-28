@@ -113,6 +113,21 @@ class EdgeRateLimitRedisDownIntegrationTest {
     }
 
     @Test
+    void redisFailureIsNeverReportedAsAnUpstreamError(CapturedOutput output) {
+        // The limiter decides (here: fail-open) before routing, outside the upstream call span, so a
+        // Redis error can never become a 502 UPSTREAM_ERROR or a 500.
+        for (String path : List.of("/api/auth/login", "/api/auth/register")) {
+            HttpResponse<String> response = http.json("POST", path, "{}");
+            assertThat(response.statusCode()).as(path).isEqualTo(200);
+            String requestId = response.headers().firstValue("X-Request-Id").orElseThrow();
+            assertThat(output.getOut().lines().filter(line -> line.contains("requestId=" + requestId)))
+                    .singleElement().satisfies(line -> assertThat(line).contains("status=200")
+                            .doesNotContain("reason="));
+        }
+        assertThat(stub.requests()).hasSize(2);
+    }
+
+    @Test
     void healthStaysUpWhenRedisIsDownAndRateLimitingIsEnabled() {
         assertThat(http.json("POST", "/api/auth/login", "{}").statusCode()).isEqualTo(200);
 
