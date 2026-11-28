@@ -3,6 +3,9 @@ server:
   # Client addresses come from the TCP connection only; never trust forwarding headers sent by
   # clients. Set explicitly because Boot would switch to NATIVE when it detects a cloud platform.
   forward-headers-strategy: none
+  netty:
+    # Closes client connections idle for this long, including a client that trickles its headers.
+    idle-timeout: 30s
   compression:
     enabled: true
     mime-types: application/json
@@ -28,6 +31,13 @@ spring:
             enabled: false
           httpclient:
             connect-timeout: 1000
+            # Fallback for a route without metadata.response-timeout; route metadata takes precedence.
+            response-timeout: 10s
+            pool:
+              # Below the backend's keep-alive timeout, so an idle connection the backend is closing
+              # is not reused; recycle every connection after a while.
+              max-idle-time: 15s
+              max-life-time: 5m
           # Allow-list: anything not matched here is a 404 that never reaches the backend.
           # Route IDs are a contract (JWT and rate-limit filters attach by ID). Response timeouts
           # are per route (metadata.response-timeout, milliseconds). No retries, no circuit breaker.
@@ -38,6 +48,9 @@ spring:
               predicates:
                 - Method=GET
                 - Path=/api/trips,/api/trips/{id},/api/locations,false
+              filters:
+                # No body is expected on this route; any body is a 413.
+                - MaxBodySize=0
               metadata:
                 response-timeout: 3000
             - id: auth-register
@@ -85,6 +98,9 @@ spring:
               predicates:
                 - Method=GET
                 - Path=/api/auth/me,/api/users/me,/api/users/me/bookings,false
+              filters:
+                # No body is expected on this route; any body is a 413.
+                - MaxBodySize=0
               metadata:
                 response-timeout: 3000
             - id: self-update
@@ -112,11 +128,16 @@ spring:
               predicates:
                 - Method=GET,DELETE
                 - Path=/api/bookings/{id},false
+              filters:
+                # No body is expected on this route; any body is a 413.
+                - MaxBodySize=0
               metadata:
                 response-timeout: 5000
             - id: admin
               uri: ${gateway.backend-uri}
               predicates:
+                # The methods the admin API uses in docs/openapi.json; HEAD, OPTIONS, TRACE, PATCH are 404.
+                - Method=GET,POST,PUT,DELETE
                 - Path=/api/admin/**,false
               filters:
                 - MaxBodySize=16384
@@ -126,6 +147,8 @@ spring:
                 response-timeout: 5000
 
 gateway:
+  # Longest silence allowed while reading a backend response, headers or body (a stalled body is cut).
+  upstream-read-idle-timeout: 30s
   backend-uri: ${BACKEND_URI:http://localhost:8085}
   docs-enabled: ${GATEWAY_DOCS_ENABLED:false}
   cors:
@@ -145,3 +168,11 @@ management:
       probes:
         enabled: true
       show-details: never
+
+logging:
+  level:
+    # Reactor Netty logs every aborted upstream exchange (for example an over-limit chunked body)
+    # at WARN with a stack trace; the gateway already logs these itself without one.
+    reactor.netty.http.client.HttpClientConnect: ERROR
+    # Deprecation notice about Spring Cloud Gateway's own property classes, three times per start.
+    org.hibernate.validator.internal.metadata.aggregated.CascadingMetaDataBuilder: ERROR
