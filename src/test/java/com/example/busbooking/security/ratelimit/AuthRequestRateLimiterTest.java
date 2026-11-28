@@ -29,17 +29,64 @@ class AuthRequestRateLimiterTest {
     }
 
     @Test
-    void capacityIsBoundedAndFailsClosedUntilCleanup() {
+    void fullTableEvictsTheOldestWindowInsteadOfRejectingNewKeys() {
         var props = new AuthRateLimitProperties();
         props.setMaxKeys(2);
+        props.setLoginLimit(2);
         var clock = new MutableClock();
         var limiter = new AuthRequestRateLimiter(props, clock);
-        assertThat(limiter.consume("ip1", LOGIN).allowed()).isTrue();
-        assertThat(limiter.consume("ip2", LOGIN).allowed()).isTrue();
-        assertThat(limiter.consume("ip3", LOGIN).allowed()).isFalse();
-        assertThat(limiter.consume("ip1", "/api/auth/me").allowed()).isTrue();
-        clock.advance(Duration.ofSeconds(60));
-        assertThat(limiter.consume("ip3", LOGIN).allowed()).isTrue();
+        assertThat(limiter.consume("ipA", LOGIN).allowed()).isTrue();
+        assertThat(limiter.consume("ipA", LOGIN).allowed()).isTrue();
+        assertThat(limiter.consume("ipA", LOGIN).allowed()).isFalse();
+        clock.advance(Duration.ofSeconds(1));
+        assertThat(limiter.consume("ipB", LOGIN).allowed()).isTrue();
+
+        assertThat(limiter.consume("ipC", LOGIN).allowed()).isTrue();
+
+        assertThat(limiter.consume("ipB", LOGIN).allowed()).isTrue();
+        var bDenied = limiter.consume("ipB", LOGIN);
+        assertThat(bDenied.allowed()).isFalse();
+        assertThat(bDenied.retryAfterSeconds()).isEqualTo(60);
+        assertThat(limiter.consume("ipA", LOGIN).allowed()).isTrue();
+        assertThat(limiter.consume("ipA", LOGIN).allowed()).isTrue();
+        var aDenied = limiter.consume("ipA", LOGIN);
+        assertThat(aDenied.allowed()).isFalse();
+        assertThat(aDenied.retryAfterSeconds()).isEqualTo(60);
+    }
+
+    @Test
+    void evictionKeepsTheTableAtMaxKeys() {
+        var props = new AuthRateLimitProperties();
+        props.setMaxKeys(3);
+        var limiter = new AuthRequestRateLimiter(props, new MutableClock());
+        for (int i = 0; i < 20; i++) {
+            assertThat(limiter.consume("ip" + i, LOGIN).allowed()).isTrue();
+            assertThat(limiter.trackedKeys()).isEqualTo(Math.min(i + 1, 3));
+        }
+        assertThat(limiter.consume("ip0", "/api/auth/me").allowed()).isTrue();
+        assertThat(limiter.trackedKeys()).isEqualTo(3);
+    }
+
+    @Test
+    void aKeyAtItsQuotaStaysBlockedWhileItsWindowIsNotEvicted() {
+        var props = new AuthRateLimitProperties();
+        props.setMaxKeys(2);
+        props.setLoginLimit(2);
+        var clock = new MutableClock();
+        var limiter = new AuthRequestRateLimiter(props, clock);
+        assertThat(limiter.consume("ipOld", LOGIN).allowed()).isTrue();
+        assertThat(limiter.consume("ipBlocked", LOGIN).allowed()).isTrue();
+        assertThat(limiter.consume("ipBlocked", LOGIN).allowed()).isTrue();
+        assertThat(limiter.consume("ipBlocked", LOGIN).allowed()).isFalse();
+        clock.advance(Duration.ofSeconds(20));
+
+        assertThat(limiter.consume("ipNew", LOGIN).allowed()).isTrue();
+
+        var denied = limiter.consume("ipBlocked", LOGIN);
+        assertThat(denied.allowed()).isFalse();
+        assertThat(denied.retryAfterSeconds()).isEqualTo(40);
+        clock.advance(Duration.ofSeconds(40));
+        assertThat(limiter.consume("ipBlocked", LOGIN).allowed()).isTrue();
     }
 
     @Test
