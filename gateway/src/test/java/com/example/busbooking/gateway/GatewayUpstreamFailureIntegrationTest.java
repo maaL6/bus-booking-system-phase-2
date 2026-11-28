@@ -7,6 +7,7 @@ import static com.example.busbooking.gateway.support.GatewayHttp.headers;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.example.busbooking.gateway.support.GatewayHttp;
+import com.example.busbooking.gateway.support.RawBackend;
 import com.example.busbooking.gateway.support.StubBackend;
 import com.example.busbooking.gateway.support.StubBackend.StubResponse;
 import com.example.busbooking.gateway.support.TestJwt;
@@ -14,11 +15,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -36,10 +39,17 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.cloud.gateway.config.HttpClientProperties;
+import org.springframework.context.annotation.Import;
+import org.springframework.core.Ordered;
+import org.springframework.http.HttpHeaders;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.NestedTestConfiguration;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.web.server.ServerWebExchange;
+import org.springframework.web.server.WebFilter;
+import org.springframework.web.server.WebFilterChain;
+import reactor.core.publisher.Mono;
 import tools.jackson.databind.node.ObjectNode;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "management.server.port=0")
@@ -67,21 +77,20 @@ class GatewayUpstreamFailureIntegrationTest {
     }
 
     /**
-     * Connect failure. The stub here never served a request, so the gateway's pool cannot hold a
-     * keep-alive connection to it that would turn the refused connect into a different failure.
+     * Connect failure. The backend port is held by a bound socket that never listens: connecting is
+     * refused deterministically, no other listener can take the port, and the gateway's pool cannot
+     * hold a keep-alive connection to it.
      */
     @Nested
     @NestedTestConfiguration(NestedTestConfiguration.EnclosingConfiguration.OVERRIDE)
     @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "management.server.port=0")
     class BackendDown {
 
-        static final StubBackend deadStub = StubBackend.start();
+        static final Socket reservedPort = reservePort();
 
         @DynamicPropertySource
         static void deadBackend(DynamicPropertyRegistry registry) {
-            String uri = deadStub.uri();
-            deadStub.stop();
-            registry.add("gateway.backend-uri", () -> uri);
+            registry.add("gateway.backend-uri", () -> "http://127.0.0.1:" + reservedPort.getLocalPort());
         }
 
         @LocalServerPort int downPort;
@@ -93,8 +102,158 @@ class GatewayUpstreamFailureIntegrationTest {
             assertGatewayError(response.statusCode(), headers(response), response.body(),
                     503, "UPSTREAM_UNAVAILABLE", "Service is temporarily unavailable", "/api/trips");
             assertThat(response.headers().allValues("Retry-After")).containsExactly("1");
-            assertNoInternals(response);
+            assertNoInternals(response, reservedPort.getLocalPort());
         }
+
+        private static Socket reservePort() {
+            try {
+                Socket socket = new Socket();
+                socket.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+                return socket;
+            }
+            catch (IOException ex) {
+                throw new IllegalStateException(ex);
+            }
+        }
+    }
+
+    /** Backend responses that are not valid HTTP, which only a raw socket backend can send. */
+    @Nested
+    @NestedTestConfiguration(NestedTestConfiguration.EnclosingConfiguration.OVERRIDE)
+    @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "management.server.port=0")
+    @ExtendWith(OutputCaptureExtension.class)
+    class MalformedBackend {
+
+        static final RawBackend rawBackend = RawBackend.start();
+
+        @DynamicPropertySource
+        static void rawBackendUri(DynamicPropertyRegistry registry) {
+            registry.add("gateway.backend-uri", rawBackend::uri);
+        }
+
+        @LocalServerPort int malformedPort;
+
+        @Test
+        void malformedStatusLineIs502(CapturedOutput output) {
+            rawBackend.respond("/api/trips/1", "HTPP/9.x 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+            assertUpstreamError("/api/trips/1", output);
+        }
+
+        @Test
+        void overlongBackendHeaderIs502(CapturedOutput output) {
+            rawBackend.respond("/api/trips/2",
+                    "HTTP/1.1 200 OK\r\nX-Big: " + "b".repeat(20_000) + "\r\nContent-Length: 2\r\n\r\n{}");
+            assertUpstreamError("/api/trips/2", output);
+        }
+
+        private void assertUpstreamError(String path, CapturedOutput output) {
+            int mark = output.getAll().length();
+            int before = rawBackend.requestCount();
+
+            HttpResponse<String> response = new GatewayHttp(malformedPort).get(path);
+
+            assertGatewayError(response.statusCode(), headers(response), response.body(),
+                    502, "UPSTREAM_ERROR", "Service returned an invalid response", path);
+            assertThat(rawBackend.requestCount() - before).isEqualTo(1);
+            String requestId = response.headers().firstValue("X-Request-Id").orElseThrow();
+            Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                String logged = output.getAll().substring(mark);
+                assertThat(logged.lines().filter(line -> line.contains("Upstream exchange failed")))
+                        .singleElement().satisfies(line -> assertThat(line).contains("WARN", requestId));
+                assertThat(logged).doesNotContain("\tat ");
+                assertThat(logged.lines().filter(line -> line.contains(" ERROR "))
+                        .filter(line -> !line.contains("MacOSDnsServerAddressStreamProvider"))).isEmpty();
+            });
+        }
+    }
+
+    /**
+     * Headers a CORS filter sets on the response before routing (Access-Control-*, Vary) must survive a
+     * gateway error, while headers copied from a failed backend response must not. A test-only filter
+     * stands in for the CORS support.
+     */
+    @Nested
+    @Import(GatewayUpstreamFailureIntegrationTest.CorsLikeHeadersFilter.class)
+    class WithHeadersSetBeforeRouting {
+
+        @LocalServerPort int corsPort;
+
+        @Test
+        void gatewayErrorsKeepAccessControlAndVaryHeaders() {
+            GatewayHttp corsHttp = new GatewayHttp(corsPort);
+            stub.respond("GET", "/api/trips/3", StubResponse.json(200, "{\"never\":\"sent\"}")
+                    .withHeader("Set-Cookie", "session=abc")
+                    .withHeader("Content-Encoding", "gzip")
+                    .withHeader("ETag", "\"v1\"")
+                    .withHeader("Location", "/internal")
+                    .droppedAfterHeaders());
+
+            HttpResponse<String> notFound = corsHttp.get("/api/unknown");
+            assertThat(notFound.statusCode()).isEqualTo(404);
+            HttpResponse<String> tooLarge = corsHttp.send(corsHttp.request("/api/auth/login")
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("x".repeat(5000))).build());
+            assertThat(tooLarge.statusCode()).isEqualTo(413);
+            HttpResponse<String> upstreamError = corsHttp.get("/api/trips/3");
+            assertThat(upstreamError.statusCode()).isEqualTo(502);
+
+            for (HttpResponse<String> response : List.of(notFound, tooLarge, upstreamError)) {
+                assertThat(response.headers().allValues("Access-Control-Allow-Origin"))
+                        .containsExactly("https://app.example.test");
+                assertThat(response.headers().allValues("Access-Control-Expose-Headers"))
+                        .containsExactly("Retry-After, X-Request-Id");
+                assertThat(response.headers().allValues("Vary")).containsExactly("Origin");
+                for (String backendHeader : List.of("Set-Cookie", "Content-Encoding", "ETag", "Location")) {
+                    assertThat(response.headers().allValues(backendHeader)).as(backendHeader).isEmpty();
+                }
+                assertThat(response.headers().allValues("Cache-Control")).containsExactly("no-store");
+                assertEdgeResponseHeaders(headers(response));
+            }
+        }
+    }
+
+    /** Test-only stand-in for CORS processing: writes its headers straight onto the response before routing. */
+    static class CorsLikeHeadersFilter implements WebFilter, Ordered {
+        @Override
+        public int getOrder() {
+            return 0;
+        }
+
+        @Override
+        public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
+            HttpHeaders headers = exchange.getResponse().getHeaders();
+            headers.set("Access-Control-Allow-Origin", "https://app.example.test");
+            headers.set("Access-Control-Expose-Headers", "Retry-After, X-Request-Id");
+            headers.set("Vary", "Origin");
+            return chain.filter(exchange);
+        }
+    }
+
+    @Test
+    void clientGoingAwayMidResponseIsAClientAbort(CapturedOutput output) throws IOException {
+        byte[] large = new byte[8 * 1024 * 1024];
+        Arrays.fill(large, (byte) 'q');
+        stub.respond("GET", "/api/trips/8", new StubResponse(200, Map.of("Content-Type", List.of("application/octet-stream")),
+                large, Duration.ZERO));
+        int mark = output.getAll().length();
+
+        try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)) {
+            socket.setReceiveBufferSize(1024);
+            socket.getOutputStream().write("GET /api/trips/8 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+                    .getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            socket.getInputStream().readNBytes(1024);
+            socket.setSoLinger(true, 0); // reset instead of a graceful close
+        }
+
+        Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(output.getAll().substring(mark)
+                .lines().filter(line -> line.contains("AccessLogFilter") && line.contains("path=/api/trips/8 ")))
+                .singleElement().satisfies(line -> assertThat(line)
+                        .contains("INFO", "status=499", "reason=CLIENT_ABORT")));
+        String logged = output.getAll().substring(mark);
+        assertThat(logged).doesNotContain("Upstream exchange failed", "UPSTREAM_ERROR", "\tat ");
+        assertThat(logged.lines().filter(line -> line.contains(" ERROR "))
+                .filter(line -> !line.contains("MacOSDnsServerAddressStreamProvider"))).isEmpty();
     }
 
     @Test
@@ -238,7 +397,7 @@ class GatewayUpstreamFailureIntegrationTest {
         assertThat(timeout.statusCode()).isEqualTo(504);
         assertThat(upstreamError.statusCode()).isEqualTo(502);
         for (HttpResponse<String> response : List.of(timeout, upstreamError)) {
-            assertNoInternals(response);
+            assertNoInternals(response, stub.port());
         }
     }
 
@@ -282,12 +441,12 @@ class GatewayUpstreamFailureIntegrationTest {
         }
     }
 
-    private static void assertNoInternals(HttpResponse<String> response) {
+    private static void assertNoInternals(HttpResponse<String> response, int backendPort) {
         // The timestamp is dropped so its digits cannot be mistaken for the stub port.
         ObjectNode body = (ObjectNode) JSON.readTree(response.body());
         body.remove("timestamp");
         String text = body.toString().toLowerCase(Locale.ROOT);
-        assertThat(text).doesNotContain("localhost", "127.0.0.1", String.valueOf(stub.port()), "exception",
+        assertThat(text).doesNotContain("localhost", "127.0.0.1", String.valueOf(backendPort), "exception",
                 "reactor", "netty", "connection", "timeout:");
     }
 

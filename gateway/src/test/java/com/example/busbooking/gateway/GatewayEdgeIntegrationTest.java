@@ -41,7 +41,10 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "management.server.port=0")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "management.server.port=0",
+        // The Origin pass-through test needs an origin the edge CORS check allows.
+        "gateway.cors.allowed-origins=https://app.example.test"})
 class GatewayEdgeIntegrationTest {
 
     static final StubBackend stub = StubBackend.start();
@@ -289,10 +292,11 @@ class GatewayEdgeIntegrationTest {
 
     @Test
     void bodiesOnBodylessRoutesAre413() {
-        RawHttp.Response declared = RawHttp.exchange(port, """
+        // Rejected from the declared length alone, so the body is never sent.
+        RawHttp.Response declared = RawHttp.headOnly(port, """
                 GET /api/trips HTTP/1.1\r
                 Host: 127.0.0.1\r
-                Content-Length: 5""", "hello".getBytes(StandardCharsets.US_ASCII));
+                Content-Length: 5""");
         assertGatewayError(declared.status(), declared::headers, declared.bodyText(),
                 413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/trips");
 
@@ -308,10 +312,10 @@ class GatewayEdgeIntegrationTest {
                 413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/bookings/1");
 
         // A declared Content-Length over the limit is a 413 before the token is looked at (none is sent).
-        RawHttp.Response selfRead = RawHttp.exchange(port, """
+        RawHttp.Response selfRead = RawHttp.headOnly(port, """
                 GET /api/users/me HTTP/1.1\r
                 Host: 127.0.0.1\r
-                Content-Length: 2""", "{}".getBytes(StandardCharsets.US_ASCII));
+                Content-Length: 2""");
         assertGatewayError(selfRead.status(), selfRead::headers, selfRead.bodyText(),
                 413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/users/me");
 
@@ -334,11 +338,13 @@ class GatewayEdgeIntegrationTest {
 
     @Test
     void declaredBodyOverLimitIs413() {
-        RawHttp.Response response = RawHttp.exchange(port, """
+        // Rejected from the declared length alone: the body is never sent, and the read would time out
+        // if the gateway waited for it.
+        RawHttp.Response response = RawHttp.headOnly(port, """
                 POST /api/auth/login HTTP/1.1\r
                 Host: 127.0.0.1\r
                 Content-Type: application/json\r
-                Content-Length: 4097""", jsonOfSize(4097));
+                Content-Length: 4097""");
 
         assertGatewayError(response.status(), response::headers, response.bodyText(),
                 413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/auth/login");

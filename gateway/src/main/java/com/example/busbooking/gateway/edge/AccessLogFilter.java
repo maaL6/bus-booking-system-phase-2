@@ -34,6 +34,7 @@ public class AccessLogFilter implements WebFilter, Ordered {
     public static final int ORDER = Ordered.HIGHEST_PRECEDENCE;
 
     static final int MAX_LOGGED_PATH = 200;
+    static final int MAX_LOGGED_METHOD = 16;
     private static final char[] HEX = "0123456789ABCDEF".toCharArray();
     private static final Logger log = LoggerFactory.getLogger(AccessLogFilter.class);
 
@@ -63,7 +64,8 @@ public class AccessLogFilter implements WebFilter, Ordered {
         String method = exchange.getRequest().getMethod().name();
         String rawPath = exchange.getRequest().getURI().getRawPath();
         String routeId = route != null ? route.getId() : "-";
-        if (signal == SignalType.CANCEL) {
+        if (signal == SignalType.CANCEL
+                || Boolean.TRUE.equals(exchange.getAttribute(GatewayErrorHandler.CLIENT_ABORT_ATTRIBUTE))) {
             write(requestId, method, rawPath, routeId, 499, durationMs, "CLIENT_ABORT", false);
             return;
         }
@@ -75,11 +77,12 @@ public class AccessLogFilter implements WebFilter, Ordered {
 
     /**
      * Writes one access-log line; {@code reason} is the gateway error code or null. {@code rawPath} is
-     * passed through {@link #loggablePath} here.
+     * passed through {@link #loggablePath} and {@code method} through {@link #loggableMethod} here.
      */
     static void write(String requestId, String method, String rawPath, String routeId, int status, long durationMs,
                       String reason, boolean warn) {
         String path = loggablePath(rawPath);
+        method = loggableMethod(method);
         if (reason == null) {
             log.info("requestId={} method={} path={} route={} status={} durationMs={}",
                     requestId, method, path, routeId, status, durationMs);
@@ -101,10 +104,14 @@ public class AccessLogFilter implements WebFilter, Ordered {
      * {@value #MAX_LOGGED_PATH} characters, never inside an escape, with {@code ...} appended.
      */
     static String loggablePath(String rawPath) {
+        return loggable(rawPath, MAX_LOGGED_PATH);
+    }
+
+    private static String loggable(String rawPath, int max) {
         if (rawPath == null) {
             return "-";
         }
-        StringBuilder out = new StringBuilder(Math.min(rawPath.length(), MAX_LOGGED_PATH) + 3);
+        StringBuilder out = new StringBuilder(Math.min(rawPath.length(), max) + 3);
         for (int i = 0; i < rawPath.length(); i++) {
             char c = rawPath.charAt(i);
             String piece;
@@ -123,7 +130,7 @@ public class AccessLogFilter implements WebFilter, Ordered {
                 piece = bytes.toString();
                 i = end - 1;
             }
-            if (out.length() + piece.length() > MAX_LOGGED_PATH) {
+            if (out.length() + piece.length() > max) {
                 return out.append("...").toString();
             }
             out.append(piece);
@@ -133,5 +140,10 @@ public class AccessLogFilter implements WebFilter, Ordered {
 
     private static String escape(byte b) {
         return new String(new char[] {'%', HEX[(b >> 4) & 0xF], HEX[b & 0xF]});
+    }
+
+    /** Like {@link #loggablePath}, capped at {@value #MAX_LOGGED_METHOD} characters. */
+    static String loggableMethod(String method) {
+        return loggable(method, MAX_LOGGED_METHOD);
     }
 }

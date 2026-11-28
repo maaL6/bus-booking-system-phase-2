@@ -1,0 +1,32 @@
+# LOCAL DEVELOPMENT ONLY. This file removes the network isolation of compose.yaml: it attaches
+# PostgreSQL, Mailpit and the backend to an extra non-internal network and publishes their ports on
+# the host again. It is never loaded automatically; use it explicitly:
+#
+#   docker compose -f compose.yaml -f compose.dev.yaml up -d --build
+#
+# The ports are bound to the loopback interface only (not reachable from other machines):
+#   PostgreSQL  127.0.0.1:5435
+#   Mailpit UI  http://127.0.0.1:8026
+#   Backend     http://127.0.0.1:8086 (direct, bypassing the gateway)
+services:
+  postgres:
+    networks:
+      - devaccess
+    ports:
+      - "127.0.0.1:5435:5432"
+
+  mailpit:
+    networks:
+      - devaccess
+    ports:
+      - "127.0.0.1:8026:8025"
+
+  backend:
+    networks:
+      - devaccess
+    ports:
+      - "127.0.0.1:8086:8085"
+
+networks:
+  devaccess:
+    driver: bridge
