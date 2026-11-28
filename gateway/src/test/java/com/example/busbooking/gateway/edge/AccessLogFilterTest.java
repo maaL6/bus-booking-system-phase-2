@@ -35,4 +35,11 @@ class AccessLogFilterTest {
     void loggablePathHandlesNull() {
         assertThat(AccessLogFilter.loggablePath(null)).isEqualTo("-");
     }
+
+    @Test
+    void loggableMethodIsEscapedAndCappedAt16Characters() {
+        assertThat(AccessLogFilter.loggableMethod("GET")).isEqualTo("GET");
+        assertThat(AccessLogFilter.loggableMethod("X".repeat(40))).isEqualTo("X".repeat(16) + "...");
+        assertThat(AccessLogFilter.loggableMethod("A\u00ff")).isEqualTo("A%FF");
+    }
 }

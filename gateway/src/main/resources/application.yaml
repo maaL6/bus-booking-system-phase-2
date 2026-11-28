@@ -4,7 +4,8 @@ server:
   # clients. Set explicitly because Boot would switch to NATIVE when it detects a cloud platform.
   forward-headers-strategy: none
   netty:
-    # Closes client connections idle for this long, including a client that trickles its headers.
+    # Closes a client connection after 30 s without any byte read or written. The timer restarts on
+    # every read, so it bounds silences only: a client trickling a byte every few seconds is not cut.
     idle-timeout: 30s
   compression:
     enabled: true
@@ -141,7 +142,8 @@ spring:
                 - Path=/api/admin/**,false
               filters:
                 - MaxBodySize=16384
-                # Only POST, PUT and PATCH must carry JSON; GET and DELETE pass without a body.
+                # Only POST and PUT must carry JSON (RequireJson also checks PATCH, which this route does not
+                # accept); GET and DELETE pass without a body.
                 - RequireJson
               metadata:
                 response-timeout: 5000
