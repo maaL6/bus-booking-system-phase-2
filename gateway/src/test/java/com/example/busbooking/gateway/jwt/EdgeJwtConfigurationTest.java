@@ -55,6 +55,8 @@ class EdgeJwtConfigurationTest {
 
     @Test
     void issuerDefaultsToBusbooking() {
+        assumeTrue(System.getenv("JWT_ISSUER") == null, "JWT_ISSUER is set in this environment");
+
         runner.withPropertyValues("JWT_PUBLIC_KEY=" + TestJwt.publicKeyBase64())
                 .run(context -> assertThat(context.getBean(EdgeJwtProperties.class).getIssuer()).isEqualTo("busbooking"));
     }

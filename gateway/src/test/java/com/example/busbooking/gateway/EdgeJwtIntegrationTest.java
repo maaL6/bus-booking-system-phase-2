@@ -11,9 +11,12 @@ import com.example.busbooking.gateway.support.StubBackend;
 import com.example.busbooking.gateway.support.StubBackend.RecordedRequest;
 import com.example.busbooking.gateway.support.TestJwt;
 import io.jsonwebtoken.Jwts;
+import java.io.ByteArrayOutputStream;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Date;
@@ -22,12 +25,16 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.context.annotation.Bean;
@@ -260,6 +267,42 @@ class EdgeJwtIntegrationTest {
     }
 
     @Test
+    void chunkedBodyOverLimitWithoutTokenIs401() {
+        // A chunked body is counted only while it is forwarded, which happens after RequireJwt.
+        byte[] body = ("{\"pad\":\"" + "p".repeat(6000) + "\"}").getBytes(StandardCharsets.US_ASCII);
+        RawHttp.Response response = RawHttp.exchange(port, """
+                POST /api/bookings HTTP/1.1\r
+                Host: 127.0.0.1\r
+                Content-Type: application/json\r
+                Transfer-Encoding: chunked""", chunked(body, 1000));
+
+        assertUnauthorized(response.status(), response::headers, response.bodyText(), "/api/bookings");
+        Awaitility.await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2))
+                .untilAsserted(() -> assertThat(stub.requests()).isEmpty());
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void edge401IsLoggedAsWarnWithReasonUnauthorizedAndNoTokenValues(CapturedOutput output) {
+        HttpResponse<String> missing = send(PROTECTED.getFirst(), null);
+        HttpResponse<String> invalid = send(PROTECTED.getFirst(), "Bearer secret-edge-token-value");
+        assertThat(missing.statusCode()).isEqualTo(401);
+        assertThat(invalid.statusCode()).isEqualTo(401);
+
+        for (HttpResponse<String> response : List.of(missing, invalid)) {
+            String requestId = response.headers().firstValue("X-Request-Id").orElseThrow();
+            Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                    assertThat(output.getAll().lines().filter(line -> line.contains(requestId)))
+                            .singleElement().satisfies(line -> assertThat(line)
+                                    .contains("WARN", "AccessLogFilter", "requestId=" + requestId, "method=GET",
+                                            "path=/api/users/me ", "route=self-read", "status=401",
+                                            "reason=UNAUTHORIZED")
+                                    .doesNotContain("Bearer", "Authorization")));
+        }
+        assertThat(output.getAll()).doesNotContain("secret-edge-token-value");
+    }
+
+    @Test
     void verifiedSubjectIsStoredInTheExchangeForLaterFilters() {
         HttpResponse<String> response = send(PROTECTED.getFirst(), "Bearer " + token("9001"));
         assertThat(response.statusCode()).isEqualTo(200);
@@ -273,6 +316,18 @@ class EdgeJwtIntegrationTest {
     private static void assertUnauthorized(int status, Function<String, List<String>> header, String body, String path) {
         assertGatewayError(status, header, body, 401, "UNAUTHORIZED", "Authentication is required", path);
         assertThat(header.apply("WWW-Authenticate")).containsExactly("Bearer");
+    }
+
+    private static byte[] chunked(byte[] body, int chunkSize) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (int offset = 0; offset < body.length; offset += chunkSize) {
+            int length = Math.min(chunkSize, body.length - offset);
+            out.writeBytes((Integer.toHexString(length) + "\r\n").getBytes(StandardCharsets.US_ASCII));
+            out.write(body, offset, length);
+            out.writeBytes("\r\n".getBytes(StandardCharsets.US_ASCII));
+        }
+        out.writeBytes("0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+        return out.toByteArray();
     }
 
     private static Set<String> headerNames(RecordedRequest request) {

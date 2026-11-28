@@ -85,7 +85,7 @@ Một số request bị từ chối trước khi tới các filter của gateway
 
 ## 9.4. Kiểm JWT ở biên
 
-Filter `RequireJwt` gắn vào 5 route bảo vệ: `self-read`, `self-update`, `booking-create`, `booking-read-cancel`, `admin`. Trên mỗi route nó chạy **sau** `MaxBodySize` và `RequireJson`, nên request ghi sai `Content-Type` hoặc body quá lớn vẫn nhận `415`/`413` dù không có token.
+Filter `RequireJwt` gắn vào 5 route bảo vệ: `self-read`, `self-update`, `booking-create`, `booking-read-cancel`, `admin`. Trên mỗi route nó chạy **sau** `MaxBodySize` và `RequireJson`, nên request sai `Content-Type` hoặc khai báo `Content-Length` vượt hạn mức vẫn nhận `415`/`413` dù không có token. Body chunked thì khác: gateway chỉ đếm byte khi chuyển tiếp, tức là sau bước kiểm token, nên body chunked vượt hạn mức mà không có token hợp lệ nhận `401` (backend không nhận được request nào).
 
 **Header.** Request phải có **đúng một** dòng header `Authorization` dạng `Bearer <token>`: chữ `Bearer` không phân biệt hoa thường, đúng một dấu cách, token không chứa khoảng trắng (giống cách `JwtAuthenticationFilter` của backend đọc header). Thiếu header, hai dòng `Authorization` (Reactor Netty giữ chúng thành hai giá trị riêng), hai giá trị gộp bằng dấu phẩy trên một dòng, scheme khác (`Basic ...`), hay sai khoảng trắng đều bị từ chối.
 
@@ -96,6 +96,8 @@ Filter `RequireJwt` gắn vào 5 route bảo vệ: `self-read`, `self-update`, `
 - chữ ký đúng với khóa công khai cấu hình sẵn; các tham số header `jwk`, `jku`, `x5c`, `kid` không bao giờ được dùng để chọn khóa;
 - `iss` đúng `JWT_ISSUER`; `sub` khớp `[1-9][0-9]*` (ID user dương);
 - có `iat` và `exp`; `iat` không ở tương lai; `exp` sau `iat`; thời điểm hiện tại phải trước `exp` (đúng bằng `exp` là đã hết hạn); không cho phép lệch đồng hồ.
+
+Cả gateway lẫn backend đều kiểm `iat`/`exp` với độ lệch đồng hồ bằng 0, nên đồng hồ của hai máy phải được đồng bộ (NTP); nếu đồng hồ gateway chậm hơn backend, một token dùng ngay trong giây nó được phát có thể bị gateway từ chối vì `iat` "ở tương lai".
 
 **Kết quả.**
 
