@@ -100,6 +100,20 @@ jobs:
           path: gateway/target/surefire-reports/
           retention-days: 7
 
+  # Builds both images and starts the whole stack from compose.yaml with throwaway secrets, then
+  # checks isolation behind the gateway, client-address forwarding and the gateway container.
+  compose-smoke:
+    name: Compose smoke test
+    needs: [test, gateway]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run Compose smoke test
+        run: ./scripts/compose-smoke.sh
+
   docker:
     name: Docker image
     needs: [test, gateway]

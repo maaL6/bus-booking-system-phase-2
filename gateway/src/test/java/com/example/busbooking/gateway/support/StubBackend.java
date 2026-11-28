@@ -100,14 +100,13 @@ public final class StubBackend {
     private final Map<String, StubResponse> scripted = new ConcurrentHashMap<>();
     private volatile HttpServer server;
     private volatile ExecutorService executor;
-    private int lastPort;
 
     private StubBackend() { }
 
     /** Starts a stub on a random free loopback port. */
     public static StubBackend start() {
         StubBackend stub = new StubBackend();
-        stub.bind(0);
+        stub.bind();
         return stub;
     }
 
@@ -136,35 +135,30 @@ public final class StubBackend {
         return received.getFirst();
     }
 
-    /** Forgets recorded requests and scripted responses, and restarts the stub if it was stopped. */
-    public synchronized void reset() {
+    /** Forgets recorded requests and scripted responses. */
+    public void reset() {
         requests.clear();
         scripted.clear();
-        if (server == null) {
-            bind(lastPort);
-        }
     }
 
     /** Stops the server and closes its connections, simulating a dead backend. */
     public synchronized void stop() {
         if (server != null) {
-            lastPort = port();
             server.stop(0);
             executor.shutdownNow();
             server = null;
         }
     }
 
-    private void bind(int bindPort) {
+    private void bind() {
         try {
-            HttpServer created = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), bindPort), 0);
+            HttpServer created = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
             ExecutorService pool = Executors.newCachedThreadPool();
             created.setExecutor(pool);
             created.createContext("/", this::handle);
             created.start();
             executor = pool;
             server = created;
-            lastPort = created.getAddress().getPort();
         }
         catch (IOException ex) {
             throw new IllegalStateException("stub backend could not bind", ex);

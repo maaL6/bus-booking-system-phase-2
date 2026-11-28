@@ -1,4 +1,41 @@
+# Only the gateway publishes a port (8080). The backend, PostgreSQL and Mailpit sit on internal
+# networks and cannot be reached from the host; compose.dev.yaml opens them again for local work.
+#
+#   edge  - the gateway's public side (published port 8080)
+#   app   - internal: gateway -> backend; the gateway has the fixed address 172.28.10.10, which is
+#           the only proxy the backend trusts for X-Forwarded-For
+#   data  - internal: backend -> PostgreSQL and Mailpit
 services:
+  gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+
+    restart: unless-stopped
+
+    ports:
+      - "8080:8080"
+
+    environment:
+      BACKEND_URI: http://backend:8085
+      # Comma-separated exact origins allowed to call /api/** from a browser; empty rejects all.
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+
+    # Read-only root filesystem; the JVM and Netty only write temporary files under /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid
+
+    # Health comes from the image's HEALTHCHECK (management port 8081, not published).
+    networks:
+      edge: {}
+      app:
+        ipv4_address: 172.28.10.10
+
+    depends_on:
+      backend:
+        condition: service_healthy
+
   postgres:
     image: postgres:16
     container_name: busbooking-db
@@ -9,11 +46,11 @@ services:
       POSTGRES_USER: busbooking_user
       POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD_required}
 
-    ports:
-      - "5435:5432"
-
     volumes:
       - busbooking_data:/var/lib/postgresql/data
+
+    networks:
+      - data
 
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U busbooking_user -d busbooking_dev_fresh"]
@@ -29,9 +66,6 @@ services:
     container_name: busbooking-backend
     restart: unless-stopped
 
-    ports:
-      - "8086:8085"
-
     environment:
       SPRING_PROFILES_ACTIVE: dev
 
@@ -39,7 +73,7 @@ services:
       DB_USERNAME: busbooking_user
       DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD_required}
 
-      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET_required}
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?JWT_PRIVATE_KEY_required}
       EMAIL_OTP_SECRET: ${EMAIL_OTP_SECRET:?EMAIL_OTP_SECRET_required}
 
       DB_LOCK_TIMEOUT_MS: ${DB_LOCK_TIMEOUT_MS:-2000}
@@ -54,7 +88,17 @@ services:
 
       BOOTSTRAP_SUPER_ADMIN_ENABLED: "false"
 
+      # Behind the gateway: CORS is answered at the edge, and the client address is taken from
+      # X-Forwarded-For only when the connection comes from the gateway's fixed address.
+      CORS_ENABLED: "false"
+      FORWARD_HEADERS_STRATEGY: native
+      TRUSTED_PROXY_REGEX: '172\.28\.10\.10'
+
       JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh"
+
+    networks:
+      - app
+      - data
 
     depends_on:
       postgres:
@@ -66,8 +110,18 @@ services:
     image: axllent/mailpit:v1.32.0
     container_name: busbooking-docker-mailpit
 
-    ports:
-      - "8026:8025"
+    networks:
+      - data
+
+networks:
+  edge: {}
+  app:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.10.0/24
+  data:
+    internal: true
 
 volumes:
   busbooking_data:
