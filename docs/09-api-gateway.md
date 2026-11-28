@@ -10,6 +10,7 @@ Gateway làm các việc ở biên:
 - **Danh sách trắng route:** chỉ chuyển tiếp các cặp phương thức + đường dẫn có trong bảng ở mục 9.2; mọi request khác trả `404` và không chạm backend.
 - **Làm sạch request:** chặn đường dẫn đáng ngờ, xóa header chuyển tiếp do client gửi rồi tự ghi giá trị tin cậy, gắn `X-Request-Id`.
 - **Giới hạn:** kích thước body (`413`), kiểu nội dung JSON cho request ghi (`415`), timeout kết nối và timeout phản hồi theo từng route.
+- **CORS:** trả lời preflight và kiểm `Origin` cho `/api/**` ngay ở biên (mục 9.4).
 - **Phản hồi:** thêm header bảo mật, nén gzip JSON lớn, trả lỗi theo đúng dạng JSON của backend.
 - **Ghi nhận:** một dòng access log cho mỗi request.
 
@@ -49,7 +50,7 @@ ID route là hợp đồng: các bước sau (kiểm JWT, rate limit) gắn filt
 | `X-Forwarded-For` | Ghi lại đúng một giá trị: địa chỉ TCP thật của kết nối client (không đọc từ header nào) |
 | `X-Forwarded-Proto` | Ghi lại scheme thật của kết nối (`http` hoặc `https`) |
 | `X-Request-Id` | UUID mới cho mỗi request |
-| `Authorization`, `Idempotency-Key`, `Origin` | Đi qua nguyên vẹn |
+| `Authorization`, `Idempotency-Key`, `Origin` | Đi qua nguyên vẹn (`Origin` chỉ tới backend khi đã qua kiểm CORS ở mục 9.4) |
 
 Hai filter forwarded có sẵn của Spring Cloud Gateway bị tắt (`forwarded.enabled=false`, `x-forwarded.enabled=false`). Khi không cấu hình `trusted-proxies`, Spring Cloud Gateway 5.1 tự xóa `Forwarded`/`X-Forwarded-*` ngay trước khi gọi backend, vì vậy `X-Forwarded-For` và `X-Forwarded-Proto` được ghi bởi `ForwardedHeadersWriter` (một `HttpHeadersFilter` chạy sau bước xóa đó). Đây là nơi duy nhất ghi hai header này. `server.forward-headers-strategy=none` được đặt tường minh để Spring Boot không tự tin header chuyển tiếp khi phát hiện chạy trên nền tảng cloud.
 
@@ -58,6 +59,7 @@ Hai filter forwarded có sẵn của Spring Cloud Gateway bị tắt (`forwarded
 - Thêm `X-Request-Id` (cùng giá trị đã gửi backend).
 - Đặt đúng một giá trị cho `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, kể cả khi backend đã gửi các header này.
 - Xóa `Server`.
+- Xóa mọi header `Access-Control-*` trong phản hồi của backend; header CORS chỉ do gateway đặt (mục 9.4).
 - **Không** đụng `Cache-Control` của backend. Gateway chỉ đặt `Cache-Control: no-store` trên lỗi do chính nó sinh ra.
 - Nén gzip phản hồi `application/json` từ 1 KB trở lên khi client gửi `Accept-Encoding: gzip`.
 
@@ -67,7 +69,28 @@ Các header trên áp cho **mọi** phản hồi rời gateway, kể cả `404`,
 
 Một số request bị từ chối trước khi tới các filter của gateway: Reactor Netty từ chối dấu `\` trong đường dẫn, `Host` sai cú pháp, dòng request hoặc header quá dài; Spring từ chối đường dẫn mà `java.net.URI` không chấp nhận (ví dụ `|`, `{`, `^`, mã `%` sai). Hai tầng này vốn trả lỗi không có body; `LowLevelErrorResponder` thay các phản hồi đó bằng body JSON chuẩn, giữ nguyên status (`400`, hoặc `414`/`431` khi quá dài) và thêm các header ở trên.
 
-## 9.4. Mã lỗi
+## 9.4. CORS
+
+Gateway xử lý CORS cho `/api/**`; backend sau gateway chạy với `CORS_ENABLED=false` và không trả header CORS nào.
+
+| Thông số | Giá trị |
+|---|---|
+| Origin cho phép | Danh sách origin chính xác trong `CORS_ALLOWED_ORIGINS` (`gateway.cors.allowed-origins`, phân tách bằng dấu phẩy); mặc định rỗng: mọi request cross-origin bị từ chối |
+| Phương thức | `GET, POST, PUT, DELETE, OPTIONS` |
+| Header cho phép | `Authorization, Content-Type, Idempotency-Key, X-Request-Id` |
+| Header lộ ra | `Retry-After, X-Request-Id` |
+| Credentials | Không (`allowCredentials=false`) |
+| `Access-Control-Max-Age` | `600` |
+
+- Preflight (`OPTIONS` kèm `Access-Control-Request-Method`) từ origin được phép được trả lời ngay tại gateway, không tới backend.
+- Origin không được phép (preflight hoặc request thật): `403`, `error` `FORBIDDEN`, `message` `Cross-origin request is not allowed`; request không được chuyển tới backend.
+- Request không có `Origin` (hoặc cùng origin) đi qua như thường, không có header CORS.
+- Client luôn thấy đúng một `Access-Control-Allow-Origin`, của gateway, kể cả khi backend cũng trả header này.
+- Origin chứa `*` làm gateway dừng khi khởi động với thông điệp `CORS origins must use explicit origins without wildcards`.
+
+Kiểm CORS là một `CorsWebFilter` chạy sau `EdgeHeadersFilter` và `PathGuardFilter`, trước định tuyến; vì vậy phản hồi bị từ chối vẫn có `X-Request-Id`, các header bảo mật và một dòng access log (`reason=FORBIDDEN`).
+
+## 9.5. Mã lỗi
 
 Lỗi do gateway sinh có cùng dạng với `ErrorResponse` của backend, nên client không cần biết lỗi đến từ tầng nào:
 
@@ -82,6 +105,7 @@ Kèm `Content-Type: application/json` và `Cache-Control: no-store`.
 | Không khớp route | 404 | `NOT_FOUND` | `Request cannot be processed` | |
 | Đường dẫn bị chặn | 400 | `INVALID_REQUEST` | `Request cannot be processed` | |
 | Body vượt hạn mức | 413 | `PAYLOAD_TOO_LARGE` | `Request body is too large` | |
+| Origin không được phép (CORS) | 403 | `FORBIDDEN` | `Cross-origin request is not allowed` | |
 | Sai `Content-Type` | 415 | `UNSUPPORTED_MEDIA_TYPE` | `Request cannot be processed` | |
 | Backend không kết nối được | 503 | `UPSTREAM_UNAVAILABLE` | `Service is temporarily unavailable` | `Retry-After: 1` |
 | Backend quá timeout | 504 | `UPSTREAM_TIMEOUT` | `Service did not respond in time` | |
@@ -93,7 +117,7 @@ Kèm `Content-Type: application/json` và `Cache-Control: no-store`.
 - `message` cố định theo mã lỗi; body lỗi không bao giờ chứa địa chỉ backend, tên exception hay stack trace.
 - Phản hồi của backend, kể cả lỗi như `503 SERVICE_BUSY` kèm `Retry-After`, đi qua nguyên vẹn. Gateway không retry request nào.
 
-## 9.5. Access log
+## 9.6. Access log
 
 Mỗi request một dòng, dạng `key=value`:
 
@@ -106,18 +130,43 @@ WARN  ... AccessLogFilter : requestId=1b7e... method=GET path=/api/unknown route
 - Request bị gateway từ chối hoặc gặp lỗi do gateway sinh ghi ở mức WARN, kèm `reason` là mã `error`.
 - `requestId` trùng với `X-Request-Id` gửi backend và trả cho client, dùng để nối log hai tầng.
 
-## 9.6. Biến môi trường
+## 9.7. Biến môi trường
 
 | Biến | Thuộc tính | Mặc định | Ý nghĩa |
 |---|---|---|---|
 | `BACKEND_URI` | `gateway.backend-uri` | `http://localhost:8085` | Địa chỉ backend |
+| `CORS_ALLOWED_ORIGINS` | `gateway.cors.allowed-origins` | rỗng | Origin chính xác được gọi `/api/**` từ trình duyệt, phân tách bằng dấu phẩy, không wildcard |
 | `GATEWAY_DOCS_ENABLED` | `gateway.docs-enabled` | `false` | Bật route `docs` (chỉ dùng ở dev) |
 | `GATEWAY_PORT` | `server.port` | `8080` | Cổng biên, cổng duy nhất nên publish |
 | `GATEWAY_MANAGEMENT_PORT` | `management.server.port` | `8081` | Cổng actuator, chỉ mở `health` (`/actuator/health`, `/liveness`, `/readiness`); không publish |
 
 Trên cổng biên, `/actuator/**` trả `404` như mọi đường dẫn không có route.
 
-## 9.7. Chạy local
+## 9.8. Mạng trong Docker Compose
+
+`compose.yaml` chạy gateway trước backend, và gateway là service **duy nhất** publish cổng ra máy (`8080:8080`):
+
+| Mạng | Loại | Thành viên | Vai trò |
+|---|---|---|---|
+| `edge` | bridge thường | `gateway` | Phía công khai của gateway; cổng `8080` publish qua mạng này |
+| `app` | `internal`, subnet `172.28.10.0/24` | `gateway` (địa chỉ cố định `172.28.10.10`), `backend` | Gateway gọi backend (`BACKEND_URI=http://backend:8085`) |
+| `data` | `internal` | `backend`, `postgres`, `mailpit` | Backend gọi PostgreSQL và SMTP |
+
+- Backend, PostgreSQL và Mailpit không publish cổng nào; từ máy host và từ mạng `edge` đều không tới được chúng. Mạng `internal` cũng không có đường ra Internet.
+- Backend chạy với `FORWARD_HEADERS_STRATEGY=native` và `TRUSTED_PROXY_REGEX=172\.28\.10\.10`: Tomcat chỉ lấy địa chỉ client từ `X-Forwarded-For` khi kết nối tới từ đúng địa chỉ của gateway. Vì gateway luôn ghi `X-Forwarded-For` bằng địa chỉ TCP thật của client, rate limit đăng nhập của backend đếm theo từng client chứ không gộp mọi request vào địa chỉ của gateway, và client không đổi được khóa đếm bằng cách tự gửi `X-Forwarded-For`.
+- Container gateway chạy UID `10001`, `read_only: true` với `tmpfs` tại `/tmp` (JVM và Netty chỉ ghi file tạm ở đó). Healthcheck lấy từ `HEALTHCHECK` của image (cổng quản trị `8081`, không publish); gateway khởi động sau khi backend `healthy`.
+- `compose.dev.yaml` (chỉ dùng khi chỉ định rõ bằng `-f`) mở lại `5435`, `8026`, `8086` cho phát triển local và bỏ sự cô lập này; xem mục 6.4.
+
+`scripts/compose-smoke.sh` dựng toàn bộ stack trong một project Compose riêng với secret sinh ngẫu nhiên rồi kiểm: API qua gateway trả `200`; chỉ gateway publish cổng; `/actuator/health` qua gateway trả `404`; từ mạng `edge` không tới được `backend:8085` và `postgres:5432`; 10 lần đăng nhập sai từ host trả `401`, lần thứ 11 trả `429` dù mỗi lần gửi một `X-Forwarded-For` khác; ngay sau đó một client khác trên mạng `edge` vẫn đăng nhập được (không `429`); gateway chạy UID `10001` với hệ thống tệp gốc chỉ đọc. Script luôn gỡ project của nó (`down -v`) khi kết thúc. CI chạy script này trong job `compose-smoke`.
+
+```bash
+./scripts/compose-smoke.sh                                   # project mặc định busbooking-smoke
+COMPOSE_PROJECT=my-smoke ./scripts/compose-smoke.sh          # project khác
+```
+
+Script cần cổng `8080` trống, và không chạy song song với stack Compose mặc định (trùng `container_name` và subnet `172.28.10.0/24`).
+
+## 9.9. Chạy local
 
 Chạy backend như hướng dẫn ở mục 6 (mặc định cổng `8085`), rồi chạy gateway từ thư mục gốc repository:
 
@@ -135,7 +184,7 @@ Trên Windows PowerShell:
 $env:BACKEND_URI = "http://localhost:8085"; java -jar gateway\target\busbooking-gateway-0.0.1-SNAPSHOT.jar
 ```
 
-Nếu backend chạy bằng Compose (cổng `8086` trên máy), đặt `BACKEND_URI=http://localhost:8086`. Muốn mở Swagger UI qua gateway thì đặt thêm `GATEWAY_DOCS_ENABLED=true` (backend cũng phải bật `API_DOCS_ENABLED`).
+Trong `compose.yaml` gateway đã chạy sẵn ở cổng `8080`. Muốn chạy gateway từ mã nguồn trên máy với backend của Compose, khởi động Compose kèm `compose.dev.yaml` (backend ở cổng `8086`, mục 6.4), dừng service `gateway` của Compose để giải phóng cổng `8080`, rồi đặt `BACKEND_URI=http://localhost:8086`. Muốn mở Swagger UI qua gateway thì đặt thêm `GATEWAY_DOCS_ENABLED=true` (backend cũng phải bật `API_DOCS_ENABLED`).
 
 Image Docker:
 
@@ -144,15 +193,12 @@ docker build -t busbooking-gateway gateway
 docker run --rm -p 8080:8080 -e BACKEND_URI=http://host.docker.internal:8085 busbooking-gateway
 ```
 
-Image chạy bằng user `10001`, healthcheck gọi `http://localhost:8081/actuator/health/liveness`. CI có job `gateway` chạy test của gateway và job `docker` build thêm image `<IMAGE_NAME>-gateway`.
+Image chạy bằng user `10001`, healthcheck gọi `http://localhost:8081/actuator/health/liveness`. CI có job `gateway` chạy test của gateway, job `compose-smoke` chạy `scripts/compose-smoke.sh` và job `docker` build thêm image `<IMAGE_NAME>-gateway`.
 
-## 9.8. Những gì chưa có
+## 9.10. Những gì chưa có
 
 Các phần sau thuộc những bước tiếp theo của đợt 2, chưa có trong gateway hiện tại:
 
-- **CORS:** gateway chưa xử lý preflight; request `OPTIONS` hiện trả `404`.
 - **TLS:** gateway mới nghe HTTP; chưa kết thúc TLS, chưa có HSTS.
 - **Kiểm JWT ở biên:** các route bảo vệ (`self-*`, `booking-*`, `admin`) chưa kiểm token; backend vẫn kiểm như cũ.
 - **Rate limit trên Redis:** chưa có; backend vẫn giữ rate limit trong bộ nhớ cho các endpoint auth.
-
-Ngoài ra Compose chưa chạy gateway, và backend chưa đọc `X-Forwarded-For` (vẫn `server.forward-headers-strategy=none`), nên khi đặt sau gateway, rate limit của backend sẽ thấy địa chỉ của gateway.

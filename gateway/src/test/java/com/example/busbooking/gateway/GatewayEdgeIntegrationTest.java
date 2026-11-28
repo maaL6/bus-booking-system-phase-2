@@ -35,7 +35,10 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "management.server.port=0")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "management.server.port=0",
+        // The Origin pass-through test needs an origin the edge CORS check allows.
+        "gateway.cors.allowed-origins=https://app.example.test"})
 class GatewayEdgeIntegrationTest {
 
     static final StubBackend stub = StubBackend.start();

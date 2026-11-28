@@ -1,5 +1,6 @@
 # Local dev only: PostgreSQL + Mailpit, profile dev, JWT/OTP keys in environment.
 # Replace email/password for your own local test; never commit a real token/password.
+# App run locally without Compose. With Compose, the API is only reachable through the gateway: http://localhost:8080
 @baseUrl = http://localhost:8085
 @email = hoang.demo@example.com
 @password = DemoPassword123!

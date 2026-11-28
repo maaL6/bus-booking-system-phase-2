@@ -272,6 +272,16 @@ flowchart LR
 ```
 
 - **Chạy ứng dụng:** có thể thực thi Spring Boot trên máy hoặc trong container; chi tiết port, biến môi trường, health check và các service của Docker Compose phải lấy từ cấu hình triển khai thực tế.
-- **Docker/Compose:** phục vụ đóng gói và khởi chạy môi trường phát triển/đánh giá. Không mặc định mọi thành phần ở sơ đồ đều có container riêng.
+- **Docker/Compose:** phục vụ đóng gói và khởi chạy môi trường phát triển/đánh giá. Trong `compose.yaml`, API gateway đứng trước backend và là service **duy nhất** publish cổng ra máy (`8080`); backend, PostgreSQL và Mailpit chỉ nằm trên mạng `internal`, không truy cập được từ máy host:
+
+  ```mermaid
+  flowchart LR
+      C["HTTP Client"] -->|":8080 (edge)"| GW["API Gateway"]
+      GW -->|"app (internal), từ 172.28.10.10"| APP["Spring Boot Backend"]
+      APP -->|"JDBC, data (internal)"| PG[(PostgreSQL)]
+      APP -->|"SMTP, data (internal)"| MAIL["Mailpit"]
+  ```
+
+  Gateway trả lời CORS và ghi `X-Forwarded-For` bằng địa chỉ TCP thật của client; backend chỉ tin header này khi kết nối tới từ địa chỉ cố định của gateway, nên rate limit vẫn tính theo từng client. File `compose.dev.yaml` (chỉ dùng khi chỉ định bằng `-f`) mở lại PostgreSQL `5435`, Mailpit UI `8026` và backend `8086` cho phát triển local, đồng thời bỏ sự cô lập này. Chi tiết: [`09-api-gateway.md`](09-api-gateway.md) mục 9.8 và [`06-running-guide.md`](06-running-guide.md) mục 6.4.
 - **Kaggle CPU:** bài kiểm thử tải Pha 1 chạy Java, PostgreSQL và Locust trong notebook, **không phải sơ đồ triển khai Docker production**. Xem [`../load-tests/README.md`](../load-tests/README.md) để biết baseline.
 
