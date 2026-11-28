@@ -20,3 +20,17 @@ updates:
       # Dependabot reads the JDK suffix of "3.9-eclipse-temurin-21" as a tag variant, so a
       # major-version rule cannot stop JDK jumps for this image.
       - dependency-name: maven
+  # The gateway (gateway/) is a separate Maven project with its own image; same Java 21 policy.
+  - package-ecosystem: maven
+    directory: /gateway
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /gateway
+    schedule:
+      interval: weekly
+    # Same rules as the backend image above: stay on Java 21 until it is moved deliberately.
+    ignore:
+      - dependency-name: eclipse-temurin
+        update-types: ["version-update:semver-major"]
+      - dependency-name: maven

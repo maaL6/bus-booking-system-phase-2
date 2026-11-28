@@ -1,0 +1,144 @@
+server:
+  port: ${GATEWAY_PORT:8080}
+  # Client addresses come from the TCP connection only; never trust forwarding headers sent by
+  # clients. Set explicitly because Boot would switch to NATIVE when it detects a cloud platform.
+  forward-headers-strategy: none
+  compression:
+    enabled: true
+    mime-types: application/json
+    min-response-size: 1KB
+
+spring:
+  application:
+    name: busbooking-gateway
+  web:
+    resources:
+      # No static content: every path without a route is a JSON 404.
+      add-mappings: false
+  cloud:
+    gateway:
+      # Spring Cloud Gateway 5 reads only spring.cloud.gateway.server.webflux.*; the old
+      # spring.cloud.gateway.* keys are ignored without any warning.
+      server:
+        webflux:
+          # EdgeHeadersFilter and ForwardedHeadersWriter are the only writers of forwarding headers.
+          forwarded:
+            enabled: false
+          x-forwarded:
+            enabled: false
+          httpclient:
+            connect-timeout: 1000
+          # Allow-list: anything not matched here is a 404 that never reaches the backend.
+          # Route IDs are a contract (JWT and rate-limit filters attach by ID). Response timeouts
+          # are per route (metadata.response-timeout, milliseconds). No retries, no circuit breaker.
+          # The "docs" route is defined in GatewayApplication and exists only when gateway.docs-enabled=true.
+          routes:
+            - id: catalog-read
+              uri: ${gateway.backend-uri}
+              predicates:
+                - Method=GET
+                - Path=/api/trips,/api/trips/{id},/api/locations,false
+              metadata:
+                response-timeout: 3000
+            - id: auth-register
+              uri: ${gateway.backend-uri}
+              predicates:
+                - Method=POST
+                - Path=/api/auth/register,false
+              filters:
+                - MaxBodySize=4096
+                - RequireJson
+              metadata:
+                response-timeout: 10000
+            - id: auth-login
+              uri: ${gateway.backend-uri}
+              predicates:
+                - Method=POST
+                - Path=/api/auth/login,false
+              filters:
+                - MaxBodySize=4096
+                - RequireJson
+              metadata:
+                response-timeout: 10000
+            - id: auth-verify-email
+              uri: ${gateway.backend-uri}
+              predicates:
+                - Method=POST
+                - Path=/api/auth/verify-email,false
+              filters:
+                - MaxBodySize=4096
+                - RequireJson
+              metadata:
+                response-timeout: 10000
+            - id: auth-resend-verification
+              uri: ${gateway.backend-uri}
+              predicates:
+                - Method=POST
+                - Path=/api/auth/resend-verification,false
+              filters:
+                - MaxBodySize=4096
+                - RequireJson
+              metadata:
+                response-timeout: 10000
+            - id: self-read
+              uri: ${gateway.backend-uri}
+              predicates:
+                - Method=GET
+                - Path=/api/auth/me,/api/users/me,/api/users/me/bookings,false
+              metadata:
+                response-timeout: 3000
+            - id: self-update
+              uri: ${gateway.backend-uri}
+              predicates:
+                - Method=PUT
+                - Path=/api/users/me,false
+              filters:
+                - MaxBodySize=4096
+                - RequireJson
+              metadata:
+                response-timeout: 3000
+            - id: booking-create
+              uri: ${gateway.backend-uri}
+              predicates:
+                - Method=POST
+                - Path=/api/bookings,false
+              filters:
+                - MaxBodySize=4096
+                - RequireJson
+              metadata:
+                response-timeout: 5000
+            - id: booking-read-cancel
+              uri: ${gateway.backend-uri}
+              predicates:
+                - Method=GET,DELETE
+                - Path=/api/bookings/{id},false
+              metadata:
+                response-timeout: 5000
+            - id: admin
+              uri: ${gateway.backend-uri}
+              predicates:
+                - Path=/api/admin/**,false
+              filters:
+                - MaxBodySize=16384
+                # Only POST, PUT and PATCH must carry JSON; GET and DELETE pass without a body.
+                - RequireJson
+              metadata:
+                response-timeout: 5000
+
+gateway:
+  backend-uri: ${BACKEND_URI:http://localhost:8085}
+  docs-enabled: ${GATEWAY_DOCS_ENABLED:false}
+
+management:
+  server:
+    # Actuator lives on its own port; on the edge port /actuator/** is a 404 like any unrouted path.
+    port: ${GATEWAY_MANAGEMENT_PORT:8081}
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never

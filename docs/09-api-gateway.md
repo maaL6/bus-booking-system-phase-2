@@ -1,0 +1,158 @@
+# 9. API Gateway
+
+
+## 9.1. Vai trò
+
+Gateway là một project Maven riêng trong thư mục `gateway/`, dựng trên **Spring Cloud Gateway Server WebFlux 5.1** (Spring Boot 4.2, Spring Cloud 2026.0.0, Java 21). Nó đứng trước backend và là cổng duy nhất nên publish ra ngoài.
+
+Gateway làm các việc ở biên:
+
+- **Danh sách trắng route:** chỉ chuyển tiếp các cặp phương thức + đường dẫn có trong bảng ở mục 9.2; mọi request khác trả `404` và không chạm backend.
+- **Làm sạch request:** chặn đường dẫn đáng ngờ, xóa header chuyển tiếp do client gửi rồi tự ghi giá trị tin cậy, gắn `X-Request-Id`.
+- **Giới hạn:** kích thước body (`413`), kiểu nội dung JSON cho request ghi (`415`), timeout kết nối và timeout phản hồi theo từng route.
+- **Phản hồi:** thêm header bảo mật, nén gzip JSON lớn, trả lỗi theo đúng dạng JSON của backend.
+- **Ghi nhận:** một dòng access log cho mỗi request.
+
+Gateway **không** giữ bí mật nào của backend (khóa JWT, mật khẩu database, SMTP) và **không** quyết định phân quyền: backend vẫn kiểm tra quyền như cũ. Gateway cũng không retry, không có circuit breaker, không cân bằng tải và không kiểm hình dạng dữ liệu của request.
+
+## 9.2. Bảng định tuyến
+
+ID route là hợp đồng: các bước sau (kiểm JWT, rate limit) gắn filter theo ID.
+
+| ID | Phương thức và đường dẫn | Body tối đa | Bắt buộc JSON | Timeout phản hồi |
+|---|---|---|---|---|
+| `catalog-read` | `GET /api/trips`, `/api/trips/{id}`, `/api/locations` | — | — | 3 s |
+| `auth-register` | `POST /api/auth/register` | 4 KB | có | 10 s |
+| `auth-login` | `POST /api/auth/login` | 4 KB | có | 10 s |
+| `auth-verify-email` | `POST /api/auth/verify-email` | 4 KB | có | 10 s |
+| `auth-resend-verification` | `POST /api/auth/resend-verification` | 4 KB | có | 10 s |
+| `self-read` | `GET /api/auth/me`, `/api/users/me`, `/api/users/me/bookings` | — | — | 3 s |
+| `self-update` | `PUT /api/users/me` | 4 KB | có | 3 s |
+| `booking-create` | `POST /api/bookings` | 4 KB | có | 5 s |
+| `booking-read-cancel` | `GET`, `DELETE /api/bookings/{id}` | — | — | 5 s |
+| `admin` | mọi phương thức `/api/admin/**` | 16 KB | có, với `POST`/`PUT`/`PATCH` | 5 s |
+| `docs` | `GET /swagger-ui/**`, `/swagger-ui.html`, `/v3/api-docs`, `/v3/api-docs/**` | — | — | 5 s |
+
+- Route `docs` **chỉ tồn tại** khi `GATEWAY_DOCS_ENABLED=true` (khai báo trong `GatewayApplication`, không nằm trong `application.yaml`). Mặc định nó không có, nên các đường dẫn tài liệu trả `404`.
+- Mười route còn lại khai báo trong `gateway/src/main/resources/application.yaml` dưới `spring.cloud.gateway.server.webflux.routes`. Khóa cũ `spring.cloud.gateway.routes` bị bỏ qua mà không báo lỗi, vì vậy test `everyOpenApiOperationIsRouted` kiểm cả hai chiều: tập ID route nạp được đúng bằng bảng trên, và mọi operation trong `docs/openapi.json` đều tới được backend. Thêm endpoint vào OpenAPI mà quên thêm route thì build hỏng.
+- Đường dẫn khớp chính xác: không khớp dấu `/` thừa ở cuối (`/api/trips/` trả `404`).
+- Timeout kết nối tới backend: 1 s cho mọi route. Timeout phản hồi tính đến lúc nhận header phản hồi từ backend.
+- `/actuator/**` của backend không được định tuyến.
+
+## 9.3. Quy tắc header
+
+**Request đi vào backend:**
+
+| Header | Xử lý |
+|---|---|
+| `Forwarded`, mọi `X-Forwarded-*`, `X-Real-IP`, `X-Request-Id` do client gửi | Xóa |
+| `X-Forwarded-For` | Ghi lại đúng một giá trị: địa chỉ TCP thật của kết nối client (không đọc từ header nào) |
+| `X-Forwarded-Proto` | Ghi lại scheme thật của kết nối (`http` hoặc `https`) |
+| `X-Request-Id` | UUID mới cho mỗi request |
+| `Authorization`, `Idempotency-Key`, `Origin` | Đi qua nguyên vẹn |
+
+Hai filter forwarded có sẵn của Spring Cloud Gateway bị tắt (`forwarded.enabled=false`, `x-forwarded.enabled=false`). Khi không cấu hình `trusted-proxies`, Spring Cloud Gateway 5.1 tự xóa `Forwarded`/`X-Forwarded-*` ngay trước khi gọi backend, vì vậy `X-Forwarded-For` và `X-Forwarded-Proto` được ghi bởi `ForwardedHeadersWriter` (một `HttpHeadersFilter` chạy sau bước xóa đó). Đây là nơi duy nhất ghi hai header này. `server.forward-headers-strategy=none` được đặt tường minh để Spring Boot không tự tin header chuyển tiếp khi phát hiện chạy trên nền tảng cloud.
+
+**Phản hồi ra client:**
+
+- Thêm `X-Request-Id` (cùng giá trị đã gửi backend).
+- Đặt đúng một giá trị cho `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, kể cả khi backend đã gửi các header này.
+- Xóa `Server`.
+- **Không** đụng `Cache-Control` của backend. Gateway chỉ đặt `Cache-Control: no-store` trên lỗi do chính nó sinh ra.
+- Nén gzip phản hồi `application/json` từ 1 KB trở lên khi client gửi `Accept-Encoding: gzip`.
+
+Các header trên áp cho **mọi** phản hồi rời gateway, kể cả `404`, `400` và các lỗi khác do gateway sinh.
+
+**Chặn đường dẫn đáng ngờ.** `PathGuardFilter` chạy trước định tuyến, xét đường dẫn thô (chưa giải mã, không gồm query string) và trả `400` nếu chứa `..`, `//`, `;`, `\`, hoặc `%2e`, `%2f`, `%5c`, `%00`, `%3b` (không phân biệt hoa thường).
+
+Một số request bị từ chối trước khi tới các filter của gateway: Reactor Netty từ chối dấu `\` trong đường dẫn, `Host` sai cú pháp, dòng request hoặc header quá dài; Spring từ chối đường dẫn mà `java.net.URI` không chấp nhận (ví dụ `|`, `{`, `^`, mã `%` sai). Hai tầng này vốn trả lỗi không có body; `LowLevelErrorResponder` thay các phản hồi đó bằng body JSON chuẩn, giữ nguyên status (`400`, hoặc `414`/`431` khi quá dài) và thêm các header ở trên.
+
+## 9.4. Mã lỗi
+
+Lỗi do gateway sinh có cùng dạng với `ErrorResponse` của backend, nên client không cần biết lỗi đến từ tầng nào:
+
+```json
+{"timestamp":"2026-11-28T04:12:54.321Z","status":404,"error":"NOT_FOUND","message":"Request cannot be processed","path":"/api/unknown"}
+```
+
+Kèm `Content-Type: application/json` và `Cache-Control: no-store`.
+
+| Tình huống | Status | `error` | `message` | Header thêm |
+|---|---|---|---|---|
+| Không khớp route | 404 | `NOT_FOUND` | `Request cannot be processed` | |
+| Đường dẫn bị chặn | 400 | `INVALID_REQUEST` | `Request cannot be processed` | |
+| Body vượt hạn mức | 413 | `PAYLOAD_TOO_LARGE` | `Request body is too large` | |
+| Sai `Content-Type` | 415 | `UNSUPPORTED_MEDIA_TYPE` | `Request cannot be processed` | |
+| Backend không kết nối được | 503 | `UPSTREAM_UNAVAILABLE` | `Service is temporarily unavailable` | `Retry-After: 1` |
+| Backend quá timeout | 504 | `UPSTREAM_TIMEOUT` | `Service did not respond in time` | |
+| Lỗi khác trong gateway | 500 | `INTERNAL_ERROR` | `An internal error occurred` | |
+
+- Body vượt hạn mức: nếu `Content-Length` khai báo lớn hơn hạn mức, gateway từ chối trước khi đọc body và không gọi backend. Nếu body không khai báo độ dài (chunked), gateway đếm byte khi chuyển tiếp và cắt ngay khi vượt; backend có thể đã thấy kết nối nhưng không bao giờ nhận trọn một request.
+- `Content-Type` phải là `application/json` (cho phép tham số như `charset`) với `POST`, `PUT`, `PATCH`; `GET` và `DELETE` không cần.
+- Backend đóng kết nối giữa chừng (trước khi trả phản hồi) được tính là lỗi khác (`500`).
+- `message` cố định theo mã lỗi; body lỗi không bao giờ chứa địa chỉ backend, tên exception hay stack trace.
+- Phản hồi của backend, kể cả lỗi như `503 SERVICE_BUSY` kèm `Retry-After`, đi qua nguyên vẹn. Gateway không retry request nào.
+
+## 9.5. Access log
+
+Mỗi request một dòng, dạng `key=value`:
+
+```text
+INFO  ... AccessLogFilter : requestId=9f0c... method=GET path=/api/trips route=catalog-read status=200 durationMs=12
+WARN  ... AccessLogFilter : requestId=1b7e... method=GET path=/api/unknown route=- status=404 durationMs=1 reason=NOT_FOUND
+```
+
+- `path` không gồm query string; không ghi header hay body (token, `Idempotency-Key` không xuất hiện trong log).
+- Request bị gateway từ chối hoặc gặp lỗi do gateway sinh ghi ở mức WARN, kèm `reason` là mã `error`.
+- `requestId` trùng với `X-Request-Id` gửi backend và trả cho client, dùng để nối log hai tầng.
+
+## 9.6. Biến môi trường
+
+| Biến | Thuộc tính | Mặc định | Ý nghĩa |
+|---|---|---|---|
+| `BACKEND_URI` | `gateway.backend-uri` | `http://localhost:8085` | Địa chỉ backend |
+| `GATEWAY_DOCS_ENABLED` | `gateway.docs-enabled` | `false` | Bật route `docs` (chỉ dùng ở dev) |
+| `GATEWAY_PORT` | `server.port` | `8080` | Cổng biên, cổng duy nhất nên publish |
+| `GATEWAY_MANAGEMENT_PORT` | `management.server.port` | `8081` | Cổng actuator, chỉ mở `health` (`/actuator/health`, `/liveness`, `/readiness`); không publish |
+
+Trên cổng biên, `/actuator/**` trả `404` như mọi đường dẫn không có route.
+
+## 9.7. Chạy local
+
+Chạy backend như hướng dẫn ở mục 6 (mặc định cổng `8085`), rồi chạy gateway từ thư mục gốc repository:
+
+```bash
+./mvnw -B -ntp -f gateway/pom.xml verify          # build và chạy test của gateway (không cần PostgreSQL)
+BACKEND_URI=http://localhost:8085 java -jar gateway/target/busbooking-gateway-0.0.1-SNAPSHOT.jar
+curl -i http://localhost:8080/api/trips
+curl -i http://localhost:8081/actuator/health
+```
+
+Trên Windows PowerShell:
+
+```powershell
+.\mvnw.cmd -B -ntp -f gateway/pom.xml verify
+$env:BACKEND_URI = "http://localhost:8085"; java -jar gateway\target\busbooking-gateway-0.0.1-SNAPSHOT.jar
+```
+
+Nếu backend chạy bằng Compose (cổng `8086` trên máy), đặt `BACKEND_URI=http://localhost:8086`. Muốn mở Swagger UI qua gateway thì đặt thêm `GATEWAY_DOCS_ENABLED=true` (backend cũng phải bật `API_DOCS_ENABLED`).
+
+Image Docker:
+
+```bash
+docker build -t busbooking-gateway gateway
+docker run --rm -p 8080:8080 -e BACKEND_URI=http://host.docker.internal:8085 busbooking-gateway
+```
+
+Image chạy bằng user `10001`, healthcheck gọi `http://localhost:8081/actuator/health/liveness`. CI có job `gateway` chạy test của gateway và job `docker` build thêm image `<IMAGE_NAME>-gateway`.
+
+## 9.8. Những gì chưa có
+
+Các phần sau thuộc những bước tiếp theo của đợt 2, chưa có trong gateway hiện tại:
+
+- **CORS:** gateway chưa xử lý preflight; request `OPTIONS` hiện trả `404`.
+- **TLS:** gateway mới nghe HTTP; chưa kết thúc TLS, chưa có HSTS.
+- **Kiểm JWT ở biên:** các route bảo vệ (`self-*`, `booking-*`, `admin`) chưa kiểm token; backend vẫn kiểm như cũ.
+- **Rate limit trên Redis:** chưa có; backend vẫn giữ rate limit trong bộ nhớ cho các endpoint auth.
+
+Ngoài ra Compose chưa chạy gateway, và backend chưa đọc `X-Forwarded-For` (vẫn `server.forward-headers-strategy=none`), nên khi đặt sau gateway, rate limit của backend sẽ thấy địa chỉ của gateway.
