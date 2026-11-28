@@ -124,6 +124,29 @@ class GatewayEdgeIntegrationTest {
     }
 
     @Test
+    void plainHttpResponsesHaveNoHsts() {
+        HttpResponse<String> routed = http.get("/api/trips");
+        HttpResponse<String> notFound = http.get("/api/unknown");
+
+        assertThat(routed.statusCode()).isEqualTo(200);
+        assertThat(headers(routed).apply("Strict-Transport-Security")).isEmpty();
+        assertThat(notFound.statusCode()).isEqualTo(404);
+        assertThat(headers(notFound).apply("Strict-Transport-Security")).isEmpty();
+    }
+
+    @Test
+    void hstsFromTheBackendIsRemovedOverPlainHttp() {
+        // HSTS over plain HTTP is meaningless, and the backend is not the one who decides it.
+        stub.respond("GET", "/api/trips", StubResponse.json(200, "{\"content\":[]}")
+                .withHeader("Strict-Transport-Security", "max-age=31536000"));
+
+        HttpResponse<String> response = http.get("/api/trips");
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(headers(response).apply("Strict-Transport-Security")).isEmpty();
+    }
+
+    @Test
     void gatewayGeneratedErrorsAlsoCarryRequestIdAndSecurityHeaders() {
         HttpResponse<String> notFound = http.get("/api/unknown");
         assertNotFound(notFound.statusCode(), headers(notFound), notFound.body(), "/api/unknown");

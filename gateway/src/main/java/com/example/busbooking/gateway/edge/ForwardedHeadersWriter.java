@@ -14,7 +14,8 @@ import org.springframework.web.server.ServerWebExchange;
  * {@code RemoveForwardedHeadersFilter} and {@code RemoveXForwardedHeadersFilter} (order 0), which strip
  * these headers from the upstream request just before it is sent. This header filter runs after them
  * and sets one value of each from the real connection: the TCP peer address as seen by Reactor Netty
- * and the scheme of the connection, never anything taken from a request header.
+ * and whether the connection is TLS (an SSL handler on the channel), never anything taken from a request
+ * header.
  */
 @Component
 public class ForwardedHeadersWriter implements HttpHeadersFilter, Ordered {
@@ -35,7 +36,7 @@ public class ForwardedHeadersWriter implements HttpHeadersFilter, Ordered {
         else {
             headers.remove("X-Forwarded-For");
         }
-        headers.set("X-Forwarded-Proto", exchange.getRequest().getURI().getScheme());
+        headers.set("X-Forwarded-Proto", EdgeHeadersFilter.isHttps(exchange.getRequest()) ? "https" : "http");
         return headers;
     }
 }

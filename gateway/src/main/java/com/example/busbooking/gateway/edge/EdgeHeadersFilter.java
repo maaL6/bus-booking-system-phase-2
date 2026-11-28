@@ -3,6 +3,7 @@ package com.example.busbooking.gateway.edge;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.core.Ordered;
@@ -27,7 +28,11 @@ import reactor.core.publisher.Mono;
  * upstream call, by {@link ForwardedHeadersWriter}.
  *
  * <p>Outgoing: right before the response is committed, sets the request id and exactly one value of
- * each security header and removes {@code Server}. {@code Cache-Control} is never touched here.
+ * each security header and removes {@code Server}. {@code Strict-Transport-Security} is set (never
+ * appended, so a value from the backend cannot add a second one) when the client connection is TLS
+ * and {@code gateway.tls.hsts-max-age-seconds} is positive, and removed otherwise (plain HTTP, or HSTS
+ * turned off with 0): the gateway, not the backend, decides HSTS. {@code Cache-Control} is never
+ * touched here.
  *
  * <p>Runs before {@link PathGuardFilter} so that rejected requests also get these headers.
  */
@@ -37,6 +42,8 @@ public class EdgeHeadersFilter implements WebFilter, Ordered {
     public static final String REQUEST_ID_ATTRIBUTE = "edge.requestId";
     public static final String REQUEST_ID_HEADER = "X-Request-Id";
     public static final int ORDER = AccessLogFilter.ORDER + 1;
+
+    public static final String HSTS_HEADER = "Strict-Transport-Security";
 
     /** Set with exactly one value on every response leaving the gateway. */
     public static final Map<String, String> SECURITY_HEADERS = Map.of(
@@ -49,9 +56,23 @@ public class EdgeHeadersFilter implements WebFilter, Ordered {
             "x-request-id", "x-client-ip", "true-client-ip", "x-cluster-client-ip", "via",
             "x-http-method-override", "x-http-method", "x-method-override");
 
+    private final GatewayTlsProperties tls;
+
+    public EdgeHeadersFilter(GatewayTlsProperties tls) {
+        this.tls = tls;
+    }
+
     @Override
     public int getOrder() {
         return ORDER;
+    }
+
+    /**
+     * Whether the client connection itself is TLS, as seen by Reactor Netty (an SSL handler in the
+     * channel). Never derived from a request header.
+     */
+    public static boolean isHttps(ServerHttpRequest request) {
+        return request.getSslInfo() != null;
     }
 
     @Override
@@ -60,11 +81,13 @@ public class EdgeHeadersFilter implements WebFilter, Ordered {
         exchange.getAttributes().put(REQUEST_ID_ATTRIBUTE, requestId);
 
         ServerHttpResponse response = exchange.getResponse();
+        Optional<String> hsts = isHttps(exchange.getRequest()) ? tls.hstsHeaderValue() : Optional.empty();
         response.beforeCommit(() -> {
             HttpHeaders headers = response.getHeaders();
             headers.set(REQUEST_ID_HEADER, requestId);
             SECURITY_HEADERS.forEach(headers::set);
             headers.remove(HttpHeaders.SERVER);
+            hsts.ifPresentOrElse(value -> headers.set(HSTS_HEADER, value), () -> headers.remove(HSTS_HEADER));
             return Mono.empty();
         });
 

@@ -97,6 +97,20 @@ docker compose -f compose.yaml -f compose.dev.yaml ps
 
 Overlay thêm mạng bridge thường `devaccess` cho `postgres`, `mailpit`, `backend` và publish lại PostgreSQL `127.0.0.1:5435`, Mailpit UI `127.0.0.1:8026`, backend `127.0.0.1:8086` (chỉ trên giao diện loopback, máy khác trong mạng không truy cập được). **Dùng overlay là bỏ sự cô lập mạng:** request tới thẳng `8086` đi vòng qua gateway (không kiểm CORS, không danh sách trắng route), database và Mailpit mở ra máy host (loopback). Chỉ dùng cho phát triển local, không dùng ở môi trường dùng chung hoặc triển khai.
 
+**Chạy gateway qua HTTPS cục bộ (`compose.tls.yaml`).** Overlay tùy chọn, cũng **không** được Compose tự nạp; phải chỉ định `-f compose.yaml -f compose.tls.yaml` trong **mọi** lệnh của phiên đó (kể cả `ps`, `logs`, `down`). Các biến dùng chung quy ước `.env` ở thư mục gốc như các biến khác (xem `.env.docker.example`):
+
+```bash
+read -rs GATEWAY_TLS_KEYSTORE_PASSWORD; export GATEWAY_TLS_KEYSTORE_PASSWORD   # bắt buộc, ít nhất 6 ký tự; mọi lệnh dưới, kể cả down, cần biến này trong shell hoặc trong .env
+scripts/generate-dev-cert.sh --container-readable                              # ghi .certs/gateway.p12; .certs/ đã nằm trong .gitignore
+docker compose -f compose.yaml -f compose.tls.yaml up -d --build
+curl -k https://localhost:8443/api/trips                                       # -k vì chứng chỉ tự ký
+docker compose -f compose.yaml -f compose.tls.yaml down                        # dùng đúng hai file đó
+```
+
+Yêu cầu Docker Compose **2.24.4 trở lên** (overlay dùng thẻ `!override` để thay danh sách `ports`; bản đã kiểm chứng 5.7.0); bản cũ hơn từ chối file. Compose nội suy `GATEWAY_TLS_KEYSTORE_PASSWORD` ở mọi lệnh con, nên cả `ps`, `logs`, `down` cũng cần biến này (trong shell hoặc `.env`). Mật khẩu được truyền cho container qua biến môi trường của Compose nên xem được bằng `docker inspect`; chấp nhận được với overlay chỉ dành cho dev này.
+
+Ở chế độ này gateway chạy profile `tls` và publish `8443:8443` **thay cho** `8080:8080`: `curl http://localhost:8080/...` không kết nối được. `--container-readable` cần vì container gateway chạy UID `10001` và chỉ đọc file keystore được mount (trên Linux, keystore `0600` của người dùng host làm gateway thoát với `AccessDeniedException: /etc/gateway/tls/gateway.p12`); keystore chỉ dùng cho dev. Overlay đặt `GATEWAY_HSTS_MAX_AGE_SECONDS=0` (không gửi HSTS) vì trình duyệt sẽ ghi nhớ HSTS theo tên máy `localhost` và ép HTTPS cho mọi cổng localhost khác; chỉ đặt giá trị dương cho tên miền thật. Có thể dùng thêm `compose.dev.yaml` làm file `-f` thứ ba. Chi tiết và cách xử lý lỗi khởi động: [`09-api-gateway.md`](09-api-gateway.md), mục 9.11.
+
 **Bước 3.** Xem log khởi động để kiểm tra kết nối database và Flyway:
 
 ```powershell
@@ -106,7 +120,7 @@ docker compose logs -f
 
 Thoát chế độ xem log bằng `Ctrl+C` (không dừng container).
 
-**Bước 4.** Gọi API qua gateway tại `http://localhost:8080/api` (ví dụ `curl http://localhost:8080/api/trips`). Swagger UI và Mailpit UI không mở trong cấu hình mặc định: gateway không định tuyến tài liệu API (route `docs` tắt) và Mailpit không publish cổng. Khi chạy kèm `compose.dev.yaml`: Swagger tại `http://localhost:8086/swagger-ui/index.html`, Mailpit UI tại `http://localhost:8026`. Đối chiếu **cổng host trong `docker compose ps`** nếu môi trường đã đổi cổng. Không có Mailpit UI thì đọc mã OTP qua API của Mailpit từ bên trong container: `docker compose exec mailpit wget -qO- "http://localhost:8025/api/v1/search?query=to:<email>"` để lấy `ID`, rồi `docker compose exec mailpit wget -qO- http://localhost:8025/api/v1/message/<ID>` (mã nằm trong trường `Text`).
+**Bước 4.** Gọi API qua gateway tại `http://localhost:8080/api` (ví dụ `curl http://localhost:8080/api/trips`); khi chạy kèm `compose.tls.yaml` thì URL là `https://localhost:8443/api` (ví dụ `curl -k https://localhost:8443/api/trips`) và cổng `8080` không mở. Swagger UI và Mailpit UI không mở trong cấu hình mặc định: gateway không định tuyến tài liệu API (route `docs` tắt) và Mailpit không publish cổng. Khi chạy kèm `compose.dev.yaml`: Swagger tại `http://localhost:8086/swagger-ui/index.html`, Mailpit UI tại `http://localhost:8026`. Đối chiếu **cổng host trong `docker compose ps`** nếu môi trường đã đổi cổng. Không có Mailpit UI thì đọc mã OTP qua API của Mailpit từ bên trong container: `docker compose exec mailpit wget -qO- "http://localhost:8025/api/v1/search?query=to:<email>"` để lấy `ID`, rồi `docker compose exec mailpit wget -qO- http://localhost:8025/api/v1/message/<ID>` (mã nằm trong trường `Text`).
 
 **Bước 5.** Kiểm tra sức khỏe ứng dụng. Ba endpoint công khai (không cần token, không hiện chi tiết thành phần); mọi đường dẫn `/actuator/**` khác bị từ chối:
 
@@ -116,7 +130,7 @@ Thoát chế độ xem log bằng `Ctrl+C` (không dừng container).
 | `GET /actuator/health/liveness` | Tiến trình còn sống; không phụ thuộc database. |
 | `GET /actuator/health/readiness` | Sẵn sàng nhận request: gồm `readinessState` và kết nối database (`db`). Database lỗi hoặc cạn connection thì trả `503 {"status":"DOWN"}`. SMTP không nằm trong health, nên mail lỗi không làm ứng dụng bị loại khỏi vòng phục vụ. |
 
-Actuator của backend không đi qua gateway (`http://localhost:8080/actuator/health` trả `404`); trạng thái health xem qua Docker, hoặc gọi thẳng cổng `8086` khi chạy kèm `compose.dev.yaml`:
+Actuator của backend không đi qua gateway (`http://localhost:8080/actuator/health`, hoặc `https://localhost:8443/actuator/health` khi chạy kèm `compose.tls.yaml`, trả `404`); trạng thái health xem qua Docker, hoặc gọi thẳng cổng `8086` khi chạy kèm `compose.dev.yaml`:
 
 ```powershell
 docker compose ps
@@ -220,7 +234,7 @@ Backend local nghe cổng 8085. Trong Compose, API chỉ đi qua gateway ở c�
 |---|---|
 | Swagger UI | http://localhost:8085/swagger-ui/index.html (local); http://localhost:8086/swagger-ui/index.html (Compose + `compose.dev.yaml`) |
 | OpenAPI JSON | http://localhost:8085/v3/api-docs (local); http://localhost:8086/v3/api-docs (Compose + `compose.dev.yaml`) |
-| Base API | http://localhost:8085/api (local); http://localhost:8080/api (Compose, qua gateway) |
+| Base API | http://localhost:8085/api (local); http://localhost:8080/api (Compose, qua gateway); https://localhost:8443/api khi chạy kèm `compose.tls.yaml` (`curl -k`) |
 | Mailpit (nếu có) | http://localhost:8025 (container riêng cho local); http://localhost:8026 (Compose + `compose.dev.yaml`) |
 
 Kiểm tra HTTP và xuất đặc tả API từ **ứng dụng đang chạy**:
