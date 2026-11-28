@@ -1,3 +1,4 @@
+# App run locally without Compose. With Compose, the API is only reachable through the gateway: http://localhost:8080
 @baseUrl = http://localhost:8085
 @adminToken = REPLACE_WITH_ADMIN_OR_SUPER_ADMIN_JWT
 

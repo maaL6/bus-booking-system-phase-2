@@ -7,8 +7,8 @@
 |---|---|
 | Kiểu API | REST trên HTTP; JSON cho các request/response có body |
 | Prefix | `/api` |
-| URL phát triển tham khảo | `http://localhost:8085` (phụ thuộc cấu hình môi trường) |
-| Xác thực | JWT: `Authorization: Bearer <token>` |
+| URL phát triển tham khảo | `http://localhost:8085` (backend chạy trực tiếp); `http://localhost:8080` (Docker Compose, qua API gateway) — phụ thuộc cấu hình môi trường |
+| Xác thực | JWT ký RS256: `Authorization: Bearer <token>` |
 | Vai trò | `USER`, `ADMIN`, `SUPER_ADMIN` |
 | Công cụ mô tả API | Springdoc OpenAPI / Swagger UI (khi được bật) |
 
@@ -121,8 +121,8 @@ Content-Type: application/json
 - OTP dài 6 chữ số, dùng một lần, hiệu lực 10 phút, tối đa 5 lần nhập sai mỗi mã; gửi lại cách ít nhất 60 giây. OTP thô không được trả qua API và không lưu ở database; hệ thống lưu HMAC digest.
 - `resend-verification` dùng phản hồi chung để hạn chế dò tìm tài khoản. OTP mới vô hiệu hóa mã trước đó.
 - Mật khẩu lưu dưới dạng hash BCrypt; không trả hash trong JSON. Đăng ký yêu cầu mật khẩu không trắng, tối thiểu 8 ký tự và tối đa 72 byte UTF-8; login yêu cầu mật khẩu không rỗng, tối đa 72 byte UTF-8. JWT chỉ được cấp khi đăng nhập thành công.
-- JWT được xác minh ở security filter; quyền và tình trạng tài khoản được kiểm tra theo dữ liệu hiện hành. Mặc định TTL được mô tả là 24 giờ; giá trị triển khai lấy theo cấu hình.
-- Các endpoint auth còn áp dụng giới hạn tần suất theo IP/endpoint trong cấu hình hiện tại (mặc định trong tài liệu cũ: register 5, login 10, verify 20, resend 5 yêu cầu/60 giây). Đây là bộ đếm trong bộ nhớ; **không phải rate limiter dùng chung nhiều instance**.
+- JWT được ký bằng **RS256** (khóa bí mật RSA tối thiểu 2048 bit, biến `JWT_PRIVATE_KEY`) và được xác minh ở security filter bằng khóa công khai suy ra từ khóa đó. Chỉ chấp nhận `RS256`: token HS256 (kể cả token phát trước khi chuyển sang RS256), RS384/RS512, PS256 và token không ký (`alg=none`) đều bị từ chối với `401`. Token còn phải có `iss` đúng cấu hình, `sub` là ID user dương, có `iat` và `exp`; đúng thời điểm `exp` là đã hết hạn, không cho phép lệch đồng hồ, độ dài tối đa 8192 ký tự. Quyền và tình trạng tài khoản được kiểm tra theo dữ liệu hiện hành. Khi đi qua API gateway (Docker Compose), gateway kiểm trước cùng các luật này bằng khóa công khai `JWT_PUBLIC_KEY` trên các endpoint protected (`/api/auth/me`, `/api/users/me`, `/api/users/me/bookings`, `/api/bookings`, `/api/bookings/{id}`, `/api/admin/**`): thiếu token, nhiều header `Authorization`, scheme khác `Bearer` hoặc token không hợp lệ đều nhận `401 UNAUTHORIZED` `Authentication is required` kèm `WWW-Authenticate: Bearer` ngay tại gateway, cùng dạng với `401` của backend; token hợp lệ được chuyển tiếp nguyên vẹn và backend vẫn kiểm lại. Endpoint public không bị gateway kiểm token. Chi tiết tại [`09-api-gateway.md`](09-api-gateway.md) mục 9.5. Mặc định TTL được mô tả là 24 giờ; giá trị triển khai lấy theo cấu hình.
+- Các endpoint auth còn áp dụng giới hạn tần suất theo IP/endpoint trong cấu hình hiện tại (mặc định trong tài liệu cũ: register 5, login 10, verify 20, resend 5 yêu cầu/60 giây). Đây là bộ đếm trong bộ nhớ; **không phải rate limiter dùng chung nhiều instance**. Khóa đếm là địa chỉ client do Tomcat cung cấp: chạy độc lập là địa chỉ kết nối TCP, header `X-Forwarded-For`/`Forwarded`/`X-Real-IP` do client gửi bị bỏ qua; sau gateway (`FORWARD_HEADERS_STRATEGY=native`, `TRUSTED_PROXY_REGEX` khớp địa chỉ gateway) là địa chỉ client do gateway tin cậy chuyển tiếp trong `X-Forwarded-For`. Khi bảng đếm đủ `AUTH_RATE_MAX_KEYS` khóa, khóa mới loại cửa sổ được tạo sớm nhất thay vì bị từ chối.
 
 ### 4.3.2. User Profile, Booking History
 | API | Ý nghĩa | Quy tắc chính |
@@ -316,7 +316,7 @@ Biển số được chuẩn hóa, là duy nhất; sức chứa phải hợp l�
 | 429 | Vượt rate limit xác thực hoặc OTP |
 | 503 | Email delivery tạm không khả dụng; `SERVICE_BUSY` (`"Service is busy; retry shortly"`, header `Retry-After: 1`) khi xung đột khóa (chờ quá `lock_timeout` hoặc deadlock), câu lệnh chạy quá `statement_timeout` hoặc hết connection trong pool quá `connection-timeout`; transaction đã bị rollback nên thử lại an toàn, client có thể thử lại sau 1 giây (với POST Booking nên gửi lại cùng `Idempotency-Key`) |
 
-Kết quả lỗi phải được chuẩn hóa bởi exception/security boundary, không để lộ password hash, OTP, JWT hoặc thông tin nội bộ vào response. CORS chỉ cho phép origin theo cấu hình hiện tại; thông số triển khai kiểm tra tại `SecurityConfig`.
+Kết quả lỗi phải được chuẩn hóa bởi exception/security boundary, không để lộ password hash, OTP, JWT hoặc thông tin nội bộ vào response. CORS chỉ cho phép origin theo cấu hình hiện tại; thông số triển khai kiểm tra tại `SecurityConfig`. Sau gateway, CORS được giao cho gateway: backend chạy với `CORS_ENABLED=false`, không đăng ký `CorsFilter`, request có `Origin` được xử lý như request thường và không nhận header CORS từ backend. Trong Docker Compose, gateway áp cùng hợp đồng CORS cho `/api/**` (origin chính xác từ `CORS_ALLOWED_ORIGINS`, origin không được phép trả `403 FORBIDDEN` `Cross-origin request is not allowed`), cho phép thêm header `X-Request-Id` và lộ ra `Retry-After`, `X-Request-Id`; chi tiết tại [`09-api-gateway.md`](09-api-gateway.md) mục 9.4.
 
 ## 4.5. OpenAPI, Swagger
 

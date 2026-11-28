@@ -29,6 +29,7 @@ public class SecurityConfig {
     public SecurityFilterChain apiSecurity(HttpSecurity http, JwtService jwt, CurrentUserLoader users,
             ApiErrorWriter errors, AuthRequestRateLimiter limiter,
             @Value("${springdoc.api-docs.enabled:false}") boolean docsEnabled,
+            @Value("${auth.cors.enabled:true}") boolean corsEnabled,
             @Value("${auth.cors.allowed-origins:}") List<String> allowedOrigins) throws Exception {
         var entryPoint = new JsonAuthenticationEntryPoint(errors);
         var deniedHandler = new JsonAccessDeniedHandler(errors);
@@ -83,10 +84,14 @@ public class SecurityConfig {
                     }
                     access.anyRequest().denyAll();
                 })
-                .addFilterAt(corsFilter, CorsFilter.class)
                 .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(rateFilter, JwtAuthenticationFilter.class)
                 .addFilterBefore(boundary, AuthRateLimitFilter.class);
+        // Disabled behind the gateway, which answers CORS at the edge: a request with an Origin
+        // header is then handled like any other request and gets no CORS headers from here.
+        if (corsEnabled) {
+            http.addFilterAt(corsFilter, CorsFilter.class);
+        }
         return http.build();
     }
 }

@@ -6,32 +6,36 @@ import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.JwtParser;
 import io.jsonwebtoken.Jwts;
-import javax.crypto.SecretKey;
+import java.security.KeyPair;
+import java.security.PrivateKey;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Date;
 
 public final class JwtService implements TokenProvider {
-    private final SecretKey key;
+    private final PrivateKey signingKey;
     private final long ttlSeconds;
     private final String issuer;
     private final Clock clock;
     private final JwtParser parser;
 
     public JwtService(JwtProperties properties, Clock clock) {
-        this.key = properties.validatedSigningKey();
+        KeyPair keys = properties.validatedKeyPair();
+        this.signingKey = keys.getPrivate();
         this.ttlSeconds = properties.getExpirationMs() / 1000;
         this.issuer = properties.getIssuer();
         this.clock = clock;
         var builder = Jwts.parser();
         var algorithms = builder.sig();
-        // JJWT 0.12.6 rejects an empty registry immediately; retain HS256 while removing others.
+        // Accept RS256 only: no HMAC (algorithm confusion with the public key), no RS384/RS512/PS*/ES*/EdDSA.
+        // Keep RS256 in the parser's registry and remove every other algorithm (JwtServiceTest proves the effect).
+        String rs256 = Jwts.SIG.RS256.getId();
         Jwts.SIG.get().values().stream()
-                .filter(algorithm -> !"HS256".equals(algorithm.getId()))
+                .filter(algorithm -> !rs256.equals(algorithm.getId()))
                 .forEach(algorithms::remove);
         this.parser = builder
-                .verifyWith(key)
+                .verifyWith(keys.getPublic())
                 .requireIssuer(issuer)
                 .clock(() -> Date.from(clock.instant()))
                 .clockSkewSeconds(0)
@@ -49,7 +53,7 @@ public final class JwtService implements TokenProvider {
                 .issuer(issuer)
                 .issuedAt(Date.from(issuedAt))
                 .expiration(Date.from(issuedAt.plusSeconds(ttlSeconds)))
-                .signWith(key, Jwts.SIG.HS256)
+                .signWith(signingKey, Jwts.SIG.RS256)
                 .compact();
         return new IssuedToken(token, ttlSeconds);
     }
