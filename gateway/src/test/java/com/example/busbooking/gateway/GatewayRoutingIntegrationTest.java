@@ -4,6 +4,7 @@ import static com.example.busbooking.gateway.support.GatewayAssertions.JSON;
 import static com.example.busbooking.gateway.support.GatewayAssertions.assertNotFound;
 import static com.example.busbooking.gateway.support.GatewayHttp.headers;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertAll;
 
 import com.example.busbooking.gateway.support.GatewayHttp;
@@ -11,6 +12,11 @@ import com.example.busbooking.gateway.support.RawHttp;
 import com.example.busbooking.gateway.support.StubBackend;
 import com.example.busbooking.gateway.support.StubBackend.RecordedRequest;
 import com.example.busbooking.gateway.support.TestJwt;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
@@ -45,9 +51,26 @@ class GatewayRoutingIntegrationTest {
 
     static final StubBackend stub = StubBackend.start();
 
+    /**
+     * Where Redis would be: a socket that never answers. Rate limiting is off in the test defaults
+     * (src/test/resources/config/application.yaml), so nothing may ever connect to it.
+     */
+    static final ServerSocket redisTrap = listen();
+
     @DynamicPropertySource
     static void backend(DynamicPropertyRegistry registry) {
         registry.add("gateway.backend-uri", stub::uri);
+        registry.add("spring.data.redis.host", () -> "127.0.0.1");
+        registry.add("spring.data.redis.port", redisTrap::getLocalPort);
+    }
+
+    static ServerSocket listen() {
+        try {
+            return new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+        }
+        catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
     }
 
     @LocalServerPort int port;
@@ -277,6 +300,25 @@ class GatewayRoutingIntegrationTest {
         assertThat(management.get("/actuator/health/liveness").statusCode()).isEqualTo(200);
         assertThat(management.get("/actuator/health/readiness").statusCode()).isEqualTo(200);
         assertThat(stub.requests()).isEmpty();
+    }
+
+    @Test
+    void gatewayStartsWithoutRedisWhenRateLimitIsDisabled() throws IOException {
+        // Every rate-limited route kind is served: public, per IP, per user.
+        assertThat(http.get("/api/trips").statusCode()).isEqualTo(200);
+        assertThat(http.json("POST", "/api/auth/login", "{}").statusCode()).isEqualTo(200);
+        assertThat(http.send(http.request("/api/users/me").header("Authorization", TestJwt.bearer()).GET().build())
+                .statusCode()).isEqualTo(200);
+        assertThat(stub.requests()).hasSize(3);
+
+        GatewayHttp management = new GatewayHttp(managementPort);
+        HttpResponse<String> health = management.get("/actuator/health");
+        assertThat(health.statusCode()).isEqualTo(200);
+        assertThat(JSON.readTree(health.body()).get("status").asString()).isEqualTo("UP");
+
+        // No connection was ever attempted to the Redis address, at startup or per request.
+        redisTrap.setSoTimeout(200);
+        assertThatThrownBy(redisTrap::accept).isInstanceOf(SocketTimeoutException.class);
     }
 
     static JsonNode openApiPaths() {

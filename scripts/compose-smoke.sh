@@ -40,6 +40,7 @@ DB_PASSWORD=""
 EMAIL_OTP_SECRET=""
 JWT_PRIVATE_KEY=""
 JWT_PUBLIC_KEY=""
+REDIS_EDGE_PASSWORD=""
 SMOKE_PASSWORD=""
 ACCESS_TOKEN=""
 
@@ -52,7 +53,8 @@ redact() {
     local line secret
     while IFS= read -r line || [[ -n "$line" ]]; do
         # JWT_PUBLIC_KEY is not secret; the access token and the test account's password are.
-        for secret in "$DB_PASSWORD" "$EMAIL_OTP_SECRET" "$JWT_PRIVATE_KEY" "$ACCESS_TOKEN" "$SMOKE_PASSWORD"; do
+        for secret in "$DB_PASSWORD" "$EMAIL_OTP_SECRET" "$JWT_PRIVATE_KEY" "$ACCESS_TOKEN" "$SMOKE_PASSWORD" \
+                "$REDIS_EDGE_PASSWORD"; do
             [[ -n "$secret" ]] && line="${line//"$secret"/<redacted>}"
         done
         printf '%s\n' "$line"
@@ -87,8 +89,9 @@ cleanup() {
     set +e
     if $STARTED; then
         if [[ $status -ne 0 || $FAILURES -ne 0 ]]; then
-            echo "---- last gateway, backend and postgres log lines ----"
-            run_bounded 30 compose logs --no-color --tail 60 gateway backend postgres >"$WORK_DIR/logs.txt" 2>&1
+            echo "---- last gateway, backend, postgres and redis-edge log lines ----"
+            run_bounded 30 compose logs --no-color --tail 60 gateway backend postgres redis-edge \
+                >"$WORK_DIR/logs.txt" 2>&1
             redact <"$WORK_DIR/logs.txt"
         fi
         echo "Tearing down project $PROJECT"
@@ -142,21 +145,39 @@ docker_run_failed() {
     [[ $1 -eq 125 || $1 -eq 126 || $1 -eq 127 ]]
 }
 
-# True when no TCP connection to the URL could be made from the edge network (no name, no route,
-# refused or timed out): curl prints time_connect 0.000000 unless a connection was established. Any
-# other outcome, including a failure of the probe container itself, is a failure.
-edge_cannot_connect() {
+# Classifies one curl connection attempt from its exit code ($1) and %{time_connect} ($2):
+#   connected     a TCP connection was established (time_connect > 0), whatever happened next. This
+#                 includes exit 28: a telnet:// probe to a server that waits for data (Redis) runs
+#                 into --max-time after a successful connect.
+#   unreachable   no connection: 6 (name not resolved), 7 (refused or no route) or 28 (connect
+#                 timed out), each with time_connect 0.
+#   probe-failed  anything else, including docker or "compose exec" failing to run curl at all.
+classify_connect() {
+    local code=$1 connect_time=$2
+    if [[ -n "$connect_time" && "$connect_time" != 0 && "$connect_time" != 0.000000 ]]; then
+        echo connected
+    elif [[ -n "$connect_time" && ( $code -eq 6 || $code -eq 7 || $code -eq 28 ) ]]; then
+        echo unreachable
+    else
+        echo "probe-failed (exit $code, time_connect '${connect_time}')"
+    fi
+}
+
+# Classifies a TCP connection attempt to the URL (http:// or telnet://) from the edge network.
+edge_probe() {
     local connect_time code=0
     connect_time="$(edge_curl -s -o /dev/null -w '%{time_connect}' --connect-timeout 3 --max-time 5 "$1" \
         </dev/null)" || code=$?
-    if docker_run_failed "$code" || [[ -z "$connect_time" ]]; then
-        echo "      $1: the probe container did not run (exit $code)"
-        return 1
-    fi
-    if [[ "$connect_time" == 0.000000 || "$connect_time" == 0 ]]; then
-        return 0
-    fi
-    echo "      $1 from the edge network: connected (time_connect=$connect_time)"
+    classify_connect "$code" "$connect_time"
+}
+
+# True when no TCP connection to the URL could be made from the edge network. Any other outcome,
+# including a failure of the probe container itself, is a failure.
+edge_cannot_connect() {
+    local result
+    result="$(edge_probe "$1")"
+    [[ "$result" == unreachable ]] && return 0
+    echo "      $1 from the edge network: $result"
     return 1
 }
 
@@ -226,6 +247,7 @@ JWT_PUBLIC_KEY="$(openssl pkey -inform DER -in "$WORK_DIR/jwt-private.der" -pubo
 rm -f "$WORK_DIR/jwt-private.der"
 [[ -n "$JWT_PRIVATE_KEY" && -n "$JWT_PUBLIC_KEY" ]] || { echo "could not generate the JWT key pair" >&2; exit 1; }
 SMOKE_PASSWORD="Smoke-$(openssl rand -hex 12)"
+REDIS_EDGE_PASSWORD="$(openssl rand -hex 24)"
 cat > "$WORK_DIR/smoke.env" <<EOF
 DB_PASSWORD=$DB_PASSWORD
 EMAIL_OTP_SECRET=$EMAIL_OTP_SECRET
@@ -233,13 +255,14 @@ JWT_PRIVATE_KEY=$JWT_PRIVATE_KEY
 JWT_PUBLIC_KEY=$JWT_PUBLIC_KEY
 JWT_ISSUER=busbooking
 CORS_ALLOWED_ORIGINS=
+REDIS_EDGE_PASSWORD=$REDIS_EDGE_PASSWORD
 EOF
 # Compose gives exported shell variables priority over --env-file: export the generated values and
 # drop anything else from the caller's environment that compose.yaml or Compose itself would read.
-export DB_PASSWORD EMAIL_OTP_SECRET JWT_PRIVATE_KEY JWT_PUBLIC_KEY
+export DB_PASSWORD EMAIL_OTP_SECRET JWT_PRIVATE_KEY JWT_PUBLIC_KEY REDIS_EDGE_PASSWORD
 export JWT_ISSUER=busbooking
 export CORS_ALLOWED_ORIGINS=""
-unset DB_LOCK_TIMEOUT_MS DB_STATEMENT_TIMEOUT_MS DB_POOL_TIMEOUT_MS
+unset DB_LOCK_TIMEOUT_MS DB_STATEMENT_TIMEOUT_MS DB_POOL_TIMEOUT_MS GATEWAY_RATE_LIMIT_ENABLED REDIS_EDGE_TIMEOUT_MS
 unset COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME
 
 echo "Project $PROJECT"
@@ -264,9 +287,9 @@ EDGE_NETWORK="$(project_network edge)"
 status="$(http_status "$GATEWAY_URL/api/trips")"
 [[ "$status" == 200 ]] && pass "2 GET /api/trips via gateway -> 200" || fail "2 GET /api/trips via gateway" "got $status"
 
-# 3. The only published port of the whole project is the gateway's 8080. Checked on the project's
-#    own containers, so something else listening on 8086/5435/8026 on this machine cannot cause a
-#    false result.
+# 3. The only published port of the whole project is the gateway's 8080 (redis-edge publishes none).
+#    Checked on the project's own containers (gateway, redis-edge, backend, postgres, mailpit), so
+#    something else listening on 8086/5435/8026 on this machine cannot cause a false result.
 containers=()
 while IFS= read -r container; do
     [[ -n "$container" ]] && containers+=("$container")
@@ -287,7 +310,7 @@ for port in 8086 5435 8026; do
         echo "      note: something listens on localhost:$port, but it is not a port of project $PROJECT"
     fi
 done
-if [[ ${#containers[@]} -eq 4 && ${#published[@]} -gt 0 && -z "$unexpected" ]]; then
+if [[ ${#containers[@]} -eq 5 && ${#published[@]} -gt 0 && -z "$unexpected" ]]; then
     pass "3 only the gateway publishes a port (8080); host cannot reach 8086/5435/8026"
 else
     fail "3 published ports" "containers=${#containers[@]} published=[${published[*]+"${published[*]}"}]"
@@ -306,6 +329,10 @@ if [[ -z "$backend_ip" || -z "$postgres_ip" ]]; then
     echo "      could not read addresses (backend=$backend_ip postgres=$postgres_ip)"
     edge_ok=false
 fi
+# Positive control: the same probe from the same network does reach the gateway, so "unreachable"
+# below is a property of the targets, not of a probe that cannot connect anywhere.
+control="$(edge_probe "http://gateway:8080/api/trips")"
+[[ "$control" == connected ]] || { echo "      control probe edge -> gateway:8080: $control"; edge_ok=false; }
 for target in "http://$backend_ip:8085/actuator/health" "http://$postgres_ip:5432/" \
         "http://backend:8085/actuator/health" "http://postgres:5432/"; do
     edge_cannot_connect "$target" || edge_ok=false
@@ -316,6 +343,11 @@ $edge_ok && pass "5 edge network cannot reach backend ($backend_ip:8085) or post
 # 6-9. Authenticated journey through the gateway. It runs before the login-quota checks (10, 11),
 #      which use up the host's login quota for 60 s; the login itself is sent from a container on the
 #      edge network, so it does not count against the host's quota either.
+#      Rate limits apply twice to these auth calls: at the gateway (Redis, keyed on the TCP peer: for
+#      every client on the host this is the same Docker bridge/proxy address, for a container on the
+#      edge network its own address) and at the backend (in memory, keyed on the X-Forwarded-For the
+#      gateway writes, i.e. the same address). Both allow per minute and per client address 5
+#      registrations, 20 verifications and 10 logins; this journey uses 1 of each.
 SMOKE_EMAIL="smoke-$(openssl rand -hex 6)@example.com"
 journey_ok=true
 status="$(http_status -H 'Content-Type: application/json' --data \
@@ -417,6 +449,11 @@ edge_unauthorized "$(users_me)" && pass "9 GET /api/users/me without a token -> 
 
 # 10. The login limit (10 per minute per client) applies to the host's address; X-Forwarded-For sent
 #     by the client cannot change the key. Checks 10 and 11 run back to back inside one 60 s window.
+#     Both layers allow exactly 10 logins per client per minute, so the 11th is refused by whichever
+#     layer sees it first: normally the gateway (its bucket refills 1 token/s and a login costs 6, so it
+#     answers 429 with Retry-After: 6 and never forwards the request); only if the 10 logins took 6 s or
+#     more would the gateway let the 11th through and the backend answer 429 with its own window. The
+#     layer is read from the gateway's access log (reason=RATE_LIMITED is a gateway-generated 429).
 limit_ok=true
 for i in $(seq 1 10); do
     status="$(http_status -H 'Content-Type: application/json' -H "X-Forwarded-For: 198.51.100.$i" \
@@ -426,17 +463,32 @@ for i in $(seq 1 10); do
         limit_ok=false
     fi
 done
-status="$(http_status -H 'Content-Type: application/json' -H "X-Forwarded-For: 198.51.100.11" \
-    --data "$LOGIN_BODY" "$GATEWAY_URL/api/auth/login")"
-if [[ "$status" != 429 ]]; then
-    echo "      login 11: got $status, expected 429"
+response="$(curl -s -i --max-time 10 -H 'Content-Type: application/json' -H "X-Forwarded-For: 198.51.100.11" \
+    --data "$LOGIN_BODY" "$GATEWAY_URL/api/auth/login" | tr -d '\r' || true)"
+status_line="${response%%$'\n'*}"
+retry_after="$(printf '%s\n' "$response" | grep -i '^retry-after:' | head -n 1 | cut -d' ' -f2 || true)"
+request_id="$(printf '%s\n' "$response" | grep -i '^x-request-id:' | head -n 1 | cut -d' ' -f2 || true)"
+layer=backend
+if [[ "$status_line" != *" 429"* ]]; then
+    echo "      login 11: got '$status_line', expected 429"
     limit_ok=false
+elif [[ -n "$request_id" ]]; then
+    # The access line is written when the exchange completes, possibly after curl has the response.
+    for i in 1 2 3 4 5; do
+        if run_bounded 30 compose logs --no-color gateway 2>/dev/null \
+                | grep "requestId=$request_id " | grep 'status=429 .*reason=RATE_LIMITED' >/dev/null; then
+            layer=gateway
+            break
+        fi
+        sleep 1
+    done
 fi
-$limit_ok && pass "10 10 logins -> 401, the 11th -> 429 despite a new X-Forwarded-For" \
+$limit_ok && pass "10 10 logins -> 401, the 11th -> 429 despite a new X-Forwarded-For (answered by the $layer, Retry-After: ${retry_after:-none})" \
     || fail "10 login limit keyed on the host's address"
 
-# 11. Another client (a container on the edge network) is not limited by the host's quota: the
-#    backend sees each client's own address, forwarded by the gateway.
+# 11. Another client (a container on the edge network) is not limited by the host's quota: the gateway
+#    keys its bucket on that container's own address, and the backend sees the same address,
+#    forwarded by the gateway.
 code=0
 status="$(edge_curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Content-Type: application/json' \
     --data "$LOGIN_BODY" "http://gateway:8080/api/auth/login")" || code=$?
@@ -464,6 +516,193 @@ gateway_ip="$(service_address gateway app || true)"
 [[ "$trusted" == "$EXPECTED_TRUSTED_PROXY_REGEX" && "$gateway_ip" == "$GATEWAY_APP_ADDRESS" ]] \
     && pass "13 backend TRUSTED_PROXY_REGEX=$trusted matches only the gateway ($gateway_ip on app)" \
     || fail "13 trusted proxy" "TRUSTED_PROXY_REGEX=$trusted gateway app address=$gateway_ip"
+
+# Sends $2 concurrent GET /api/trips from the host, 50 at a time, one curl process each, so the burst
+# takes well under a second even on a slow machine (the catalog refills 20 requests per second, so a
+# slow sequential burst would never be refused). Each full response (status line, headers, body) is
+# kept as $1/<n>; one status code per line is printed, and the duration in whole seconds is written
+# to $1.seconds.
+catalog_burst() {
+    local dir=$1 count=$2 started
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    started=$(date +%s)
+    seq 1 "$count" | xargs -P 50 -I{} curl -s -i --max-time 10 -o "$dir/{}" -w '%{http_code}\n' \
+        "$GATEWAY_URL/api/trips" || true
+    echo $(( $(date +%s) - started )) > "$dir.seconds"
+}
+
+# Explains a burst of $2 requests without any 429. The catalog allows 40 plus 20 per Redis second
+# boundary crossed; a burst measured as S whole seconds lasted less than S + 1 s, so it crossed at most
+# S + 1 boundaries. When 40 + 20 * (S + 1) >= $2 the bucket could legitimately allow every request.
+explain_no_429() {
+    local seconds
+    seconds="$(cat "$1.seconds" 2>/dev/null || echo 0)"
+    if [[ $(( 40 + 20 * (seconds + 1) )) -ge $2 ]]; then
+        echo "      runner too slow for this check to be meaningful (burst of $2 took about ${seconds}s)"
+    else
+        echo "      $2 concurrent requests in about ${seconds}s got no 429"
+    fi
+}
+
+# Counts the lines of the whole gateway log that contain $1. Fails (prints nothing) when the log
+# itself cannot be read, so a failed read is never mistaken for a count of 0. grep -c reads all its
+# input (grep -q stopping at the first match would kill "compose logs" with SIGPIPE under pipefail).
+gateway_log_count() {
+    local logs count
+    logs="$(run_bounded 30 compose logs --no-color gateway 2>/dev/null)" || return 1
+    count="$(printf '%s\n' "$logs" | grep -c -- "$1" || true)"
+    echo "${count:-0}"
+}
+
+# 14. The gateway's rate limit on the catalog (20 req/s, burst 40, per client address): a burst of 200
+#     concurrent requests gets at least 40 answers 200 and at least one 429, and a 429 of that burst is
+#     the gateway's: JSON error RATE_LIMITED with a Retry-After header.
+codes="$(catalog_burst "$WORK_DIR/burst14" 200)"
+ok_count="$(printf '%s\n' "$codes" | grep -c '^200$' || true)"
+limited_count="$(printf '%s\n' "$codes" | grep -c '^429$' || true)"
+limited_ok=false
+for response_file in "$WORK_DIR"/burst14/*; do
+    if [[ "$(head -n 1 "$response_file" | tr -d '\r')" == *" 429"* ]]; then
+        if grep '"error":"RATE_LIMITED"' "$response_file" >/dev/null \
+                && tr -d '\r' < "$response_file" | grep -i '^retry-after: [0-9]' >/dev/null; then
+            limited_ok=true
+        else
+            echo "      429 without the RATE_LIMITED body or Retry-After"
+        fi
+        break
+    fi
+done
+[[ $limited_count -ge 1 ]] || explain_no_429 "$WORK_DIR/burst14" 200
+[[ $ok_count -ge 40 && $limited_count -ge 1 ]] && $limited_ok \
+    && pass "14 200 concurrent GET /api/trips -> $ok_count x 200, $limited_count x 429 RATE_LIMITED with Retry-After" \
+    || fail "14 catalog rate limit at the gateway" "200: $ok_count, 429: $limited_count, 429 shape ok: $limited_ok"
+
+# Prints the gateway's health status as seen from inside its container (management port 8081).
+gateway_health() {
+    compose exec -T gateway curl -s --max-time 5 http://localhost:8081/actuator/health 2>/dev/null \
+        | grep -o '"status":"[A-Z_]*"' | tail -n 1 || true
+}
+
+# 15. Redis down, then back. Every log assertion compares a line count taken just before stopping
+#     redis-edge with one taken afterwards, so lines logged earlier (for example the fail-open and
+#     recovery of a cold connection at startup) can never satisfy it.
+#     a. Stopped: GET /api/trips answers 200 within 2 s (fail-open, whatever check 14 left in the
+#        bucket), the gateway stays UP, and it logs a NEW fail-open warning. The warning is throttled
+#        to one per 10 s, so if one was logged in the last 15 s the check first waits that out.
+#     b. Started again: the gateway logs a NEW "Rate limiter Redis recovered" line (it does so only
+#        for an outage it warned about, which a. guarantees), and the limiter really works again: a
+#        burst of 100 concurrent requests against the fresh, empty Redis gets at least one 429.
+#        Nothing after this check uses GET /api/trips from the host.
+failopen_ok=true
+recent_warnings="$(run_bounded 30 compose logs --no-color --since 15s gateway 2>/dev/null \
+    | grep -c 'fail-open' || true)"
+if [[ "${recent_warnings:-0}" -gt 0 ]]; then
+    sleep 11
+fi
+warnings_before=""
+recoveries_before=""
+warnings_before="$(gateway_log_count 'fail-open')" || true
+recoveries_before="$(gateway_log_count 'Rate limiter Redis recovered')" || true
+if [[ -z "$warnings_before" || -z "$recoveries_before" ]]; then
+    echo "      could not read the gateway log before stopping redis-edge"
+    failopen_ok=false
+elif run_bounded 60 compose stop redis-edge >/dev/null 2>&1; then
+    for i in 1 2 3 4 5; do
+        started=$(date +%s)
+        status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$GATEWAY_URL/api/trips" || true)"
+        elapsed=$(( $(date +%s) - started ))
+        if [[ "$status" != 200 || $elapsed -gt 2 ]]; then
+            echo "      with redis-edge stopped, request $i: got $status after ${elapsed}s"
+            failopen_ok=false
+        fi
+    done
+    health="$(gateway_health)"
+    [[ "$health" == '"status":"UP"' ]] || { echo "      gateway health with redis-edge stopped: ${health:-none}"; failopen_ok=false; }
+    new_warning=false
+    for i in 1 2 3 4 5; do
+        warnings_now="$(gateway_log_count 'fail-open')" || warnings_now=""
+        if [[ -n "$warnings_now" && "$warnings_now" -gt "$warnings_before" ]]; then
+            new_warning=true
+            break
+        fi
+        sleep 1
+    done
+    $new_warning || { echo "      no new fail-open warning in the gateway log for this outage"; failopen_ok=false; }
+else
+    echo "      could not stop redis-edge"
+    failopen_ok=false
+fi
+recovered=false
+limiting_again=false
+if $failopen_ok && run_bounded 120 compose start redis-edge >/dev/null 2>&1 \
+        && run_bounded 120 compose up -d --wait --wait-timeout 60 redis-edge >/dev/null 2>&1; then
+    for i in $(seq 1 60); do
+        curl -s -o /dev/null --max-time 3 "$GATEWAY_URL/api/trips" || true
+        recoveries_now="$(gateway_log_count 'Rate limiter Redis recovered')" || recoveries_now=""
+        if [[ -n "$recoveries_now" && "$recoveries_now" -gt "$recoveries_before" ]]; then
+            recovered=true
+            break
+        fi
+        sleep 1
+    done
+    if $recovered; then
+        codes="$(catalog_burst "$WORK_DIR/burst15" 100)"
+        refused="$(printf '%s\n' "$codes" | grep -c '^429$' || true)"
+        [[ "${refused:-0}" -ge 1 ]] && limiting_again=true || explain_no_429 "$WORK_DIR/burst15" 100
+    else
+        echo "      no new recovery line within 60 s of the restart of redis-edge"
+    fi
+elif $failopen_ok; then
+    echo "      could not start redis-edge again"
+else
+    # Restart it anyway so that later checks find it running; this check has already failed.
+    run_bounded 120 compose up -d --wait --wait-timeout 60 redis-edge >/dev/null 2>&1 || true
+fi
+$failopen_ok && $recovered && $limiting_again \
+    && pass "15 redis-edge stopped -> GET /api/trips 200 (fail-open, new warning), gateway UP; restarted -> recovered, 429 again" \
+    || fail "15 fail-open without redis-edge and recovery"
+
+# 16. redis-edge belongs to the gateway alone: it is only on the edge network and publishes no port;
+#     the backend can neither resolve its name nor connect to its address; it refuses commands without
+#     the password; and the gateway is still not on the data network.
+redis_container="$(compose ps -q redis-edge)"
+gateway_container="$(compose ps -q gateway)"
+isolation_ok=true
+redis_networks="$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' \
+    "$redis_container" | xargs)"
+edge_name="$(docker network inspect -f '{{.Name}}' "$EDGE_NETWORK")"
+[[ "$redis_networks" == "$edge_name" ]] || { echo "      redis-edge networks: $redis_networks"; isolation_ok=false; }
+[[ -z "$(docker port "$redis_container")" ]] || { echo "      redis-edge publishes a port"; isolation_ok=false; }
+if compose exec -T backend getent hosts redis-edge >/dev/null 2>&1; then
+    echo "      the backend resolves redis-edge"
+    isolation_ok=false
+fi
+redis_ip="$(service_address redis-edge edge)"
+if [[ -z "$redis_ip" ]]; then
+    echo "      could not read the address of redis-edge"
+    isolation_ok=false
+else
+    # Positive control: the same telnet:// probe from the edge network does connect to redis-edge
+    # (and then runs into --max-time, exit 28, with time_connect > 0), so the probe can tell a
+    # reachable Redis from an unreachable one.
+    control="$(edge_probe "telnet://$redis_ip:6379")"
+    [[ "$control" == connected ]] || { echo "      control probe edge -> $redis_ip:6379: $control"; isolation_ok=false; }
+    code=0
+    connect_time="$(compose exec -T backend curl -s -o /dev/null -w '%{time_connect}' --connect-timeout 3 \
+        --max-time 5 "telnet://$redis_ip:6379" </dev/null 2>/dev/null)" || code=$?
+    result="$(classify_connect "$code" "$connect_time")"
+    [[ "$result" == unreachable ]] || { echo "      backend -> $redis_ip:6379: $result"; isolation_ok=false; }
+fi
+noauth="$(compose exec -T redis-edge sh -c 'unset REDISCLI_AUTH; redis-cli ping' 2>/dev/null | tr -d '\r' || true)"
+[[ "$noauth" == NOAUTH* ]] || { echo "      redis-edge without the password answered: ${noauth:-nothing}"; isolation_ok=false; }
+data_name="$(docker network inspect -f '{{.Name}}' "$(project_network data)")"
+gateway_networks="$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' \
+    "$gateway_container")"
+[[ " $gateway_networks " != *" $data_name "* ]] || { echo "      the gateway is on the data network"; isolation_ok=false; }
+$isolation_ok \
+    && pass "16 redis-edge only on edge, no port, password required; backend cannot resolve or reach it ($redis_ip:6379)" \
+    || fail "16 redis-edge isolation"
 
 COMPLETED=true
 if [[ $FAILURES -eq 0 ]]; then

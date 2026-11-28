@@ -18,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Stand-in for the backend: a JDK HTTP server on a random loopback port that records every
@@ -55,8 +56,17 @@ public final class StubBackend {
         /** Sends the headers (with the full Content-Length), then closes before the first body byte. */
         DROP_AFTER_HEADERS,
         /** Sends the headers and half of the body, then stops sending for {@code stall}, then the rest. */
-        STALL_BODY
+        STALL_BODY,
+        /**
+         * Sends the headers, then a chunked body that never ends: {@code body} again and again until the
+         * connection breaks (or {@link #ENDLESS_LIMIT} passes). No kernel buffer can hold it, so whoever
+         * reads it can never finish the response.
+         */
+        ENDLESS
     }
+
+    /** Safety stop for an {@link Delivery#ENDLESS} body whose reader never goes away. */
+    public static final Duration ENDLESS_LIMIT = Duration.ofSeconds(20);
 
     /** A scripted response; {@code delay} is waited before anything is sent. */
     public record StubResponse(int status, Map<String, List<String>> headers, byte[] body, Duration delay,
@@ -92,12 +102,19 @@ public final class StubBackend {
         public StubResponse withBodyStall(Duration newStall) {
             return new StubResponse(status, headers, body, delay, Delivery.STALL_BODY, newStall);
         }
+
+        /** A body that never ends, made of {@code block} repeated (see {@link Delivery#ENDLESS}). */
+        public static StubResponse endless(String contentType, byte[] block) {
+            return new StubResponse(200, Map.of("Content-Type", List.of(contentType)), block, Duration.ZERO,
+                    Delivery.ENDLESS, Duration.ZERO);
+        }
     }
 
     private static final StubResponse DEFAULT_RESPONSE = StubResponse.json(200, "{\"stub\":true}");
 
     private final List<RecordedRequest> requests = new CopyOnWriteArrayList<>();
     private final Map<String, StubResponse> scripted = new ConcurrentHashMap<>();
+    private final AtomicInteger endlessInProgress = new AtomicInteger();
     private volatile HttpServer server;
     private volatile ExecutorService executor;
 
@@ -121,6 +138,11 @@ public final class StubBackend {
     /** Scripts the response for one method and raw path; anything else gets a small JSON 200. */
     public void respond(String method, String rawPath, StubResponse response) {
         scripted.put(method + " " + rawPath, response);
+    }
+
+    /** Number of {@link Delivery#ENDLESS} bodies still being written. */
+    public int endlessInProgress() {
+        return endlessInProgress.get();
     }
 
     public List<RecordedRequest> requests() {
@@ -185,6 +207,10 @@ public final class StubBackend {
                 return; // closing the exchange before any response closes the connection
             }
             response.headers().forEach((name, values) -> exchange.getResponseHeaders().put(name, values));
+            if (response.delivery() == Delivery.ENDLESS) {
+                writeEndless(exchange, response);
+                return;
+            }
             boolean empty = response.body().length == 0;
             exchange.sendResponseHeaders(response.status(), empty ? -1 : response.body().length);
             if (response.delivery() == Delivery.DROP_AFTER_HEADERS) {
@@ -209,6 +235,25 @@ public final class StubBackend {
         }
         catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    private void writeEndless(HttpExchange exchange, StubResponse response) {
+        endlessInProgress.incrementAndGet();
+        try {
+            exchange.sendResponseHeaders(response.status(), 0); // chunked
+            OutputStream out = exchange.getResponseBody();
+            long deadline = System.nanoTime() + ENDLESS_LIMIT.toNanos();
+            while (System.nanoTime() < deadline && !Thread.currentThread().isInterrupted()) {
+                out.write(response.body());
+                out.flush();
+            }
+        }
+        catch (IOException ex) {
+            // The reader went away: the expected end of an endless body.
+        }
+        finally {
+            endlessInProgress.decrementAndGet();
         }
     }
 }
