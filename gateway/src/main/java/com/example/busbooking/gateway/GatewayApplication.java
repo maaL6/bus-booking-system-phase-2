@@ -1,5 +1,6 @@
 package com.example.busbooking.gateway;
 
+import com.example.busbooking.gateway.edge.GatewayTlsProperties;
 import com.example.busbooking.gateway.jwt.EdgeJwtProperties;
 import java.time.Clock;
 import java.time.Duration;
@@ -16,7 +17,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.http.HttpMethod;
 
 @SpringBootApplication
-@EnableConfigurationProperties(EdgeJwtProperties.class)
+@EnableConfigurationProperties({EdgeJwtProperties.class, GatewayTlsProperties.class})
 public class GatewayApplication {
 
     public static void main(String[] args) {

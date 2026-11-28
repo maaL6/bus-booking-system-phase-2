@@ -51,6 +51,19 @@ public final class RawHttp {
      */
     public static Response exchange(int port, String head, byte[] body) {
         try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)) {
+            return exchange(socket, head, body);
+        }
+        catch (IOException ex) {
+            throw new IllegalStateException("raw HTTP exchange failed", ex);
+        }
+    }
+
+    /**
+     * Same as {@link #exchange(int, String, byte[])} over a socket the caller opened (for example an
+     * {@code SSLSocket}); the caller closes it.
+     */
+    public static Response exchange(Socket socket, String head, byte[] body) {
+        try {
             socket.setSoTimeout(10_000);
             OutputStream out = socket.getOutputStream();
             out.write((head + "\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
