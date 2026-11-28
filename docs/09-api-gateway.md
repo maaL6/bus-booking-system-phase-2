@@ -50,9 +50,11 @@ ID route là hợp đồng: các bước sau (kiểm JWT, rate limit) gắn filt
 | Khoảng lặng tối đa khi đọc phản hồi backend (header hoặc body) | 30 s | `gateway.upstream-read-idle-timeout` |
 | Kết nối tới backend để rảnh trong pool | 15 s (thấp hơn thời gian giữ kết nối keep-alive rảnh của Tomcat ở backend) | `...httpclient.pool.max-idle-time` |
 | Tuổi tối đa của một kết nối trong pool | 5 phút | `...httpclient.pool.max-life-time` |
-| Kết nối client rảnh (kể cả client gửi header nhỏ giọt) | 30 s | `server.netty.idle-timeout` |
+| Khoảng lặng tối đa trên kết nối client (không đọc, không ghi byte nào) | 30 s | `server.netty.idle-timeout` |
 
 Nếu backend đã gửi header rồi ngừng gửi body quá 30 s, phản hồi đã bắt đầu nên không thể trả lỗi JSON: gateway đóng cả kết nối tới backend lẫn kết nối tới client. Client thấy status và header của backend (thường là `200`), sau đó kết nối bị đóng trước khi nhận đủ số byte của `Content-Length` (hoặc trước chunk kết thúc), tức là phải coi phản hồi là hỏng. Gateway ghi một dòng access log WARN với `reason=UPSTREAM_TIMEOUT`.
+
+**Giới hạn đã biết.** `server.netty.idle-timeout` chỉ chặn khoảng lặng từ 30 s trở lên. Bộ đếm được đặt lại sau mỗi lần đọc, nên một client gửi một byte mỗi 29 s không bao giờ bị cắt. Hiện chưa có giới hạn tổng thời gian cho việc client gửi header nhỏ giọt hoặc gửi body chậm. Việc này cần một giới hạn ở tầng kết nối đặt trước gateway (load balancer, reverse proxy), hoặc được bổ sung ở một pha sau.
 
 ## 9.3. Quy tắc header
 
@@ -125,14 +127,18 @@ Kèm `Content-Type: application/json` và `Cache-Control: no-store`.
 | Origin không được phép (CORS) | 403 | `FORBIDDEN` | `Cross-origin request is not allowed` | |
 | Sai `Content-Type` | 415 | `UNSUPPORTED_MEDIA_TYPE` | `Request cannot be processed` | |
 | Backend không kết nối được | 503 | `UPSTREAM_UNAVAILABLE` | `Service is temporarily unavailable` | `Retry-After: 1` |
-| Backend đóng kết nối hoặc trả dữ liệu hỏng sau khi đã kết nối | 502 | `UPSTREAM_ERROR` | `Service returned an invalid response` | |
+| Backend đóng kết nối, reset, hoặc trả phản hồi không đúng HTTP (status line sai, header quá dài) sau khi đã kết nối | 502 | `UPSTREAM_ERROR` | `Service returned an invalid response` | |
 | Backend quá timeout | 504 | `UPSTREAM_TIMEOUT` | `Service did not respond in time` | |
 | Lỗi khác trong gateway | 500 | `INTERNAL_ERROR` | `An internal error occurred` | |
 
 - Body vượt hạn mức: nếu `Content-Length` khai báo lớn hơn hạn mức, gateway từ chối trước khi đọc body và không gọi backend. Nếu body không khai báo độ dài (chunked), gateway đếm byte khi chuyển tiếp và cắt ngay khi vượt; backend có thể đã thấy kết nối nhưng không bao giờ nhận trọn một request.
 - `Content-Type` phải là `application/json` (cho phép tham số như `charset`) với `POST`, `PUT`, `PATCH`; `GET` và `DELETE` không cần.
 - `502` khác `500`: `502 UPSTREAM_ERROR` nghĩa là gateway mất backend giữa chừng (backend đóng kết nối trước hoặc trong khi trả header, ví dụ khi backend khởi động lại). Không kèm `Retry-After`, vì request có thể đã được backend xử lý. Lỗi này ghi một dòng WARN gồm request ID và tên lớp exception, không có stack trace. `500 INTERNAL_ERROR` chỉ dành cho lỗi thật bên trong gateway và được ghi ERROR kèm stack trace.
-- Nếu backend đã gửi header (kể cả `Set-Cookie`, `Content-Encoding`, `ETag`, `Location`) rồi mới hỏng trước byte body đầu tiên, lỗi gateway thay toàn bộ header đó; client chỉ nhận body JSON chuẩn cùng các header của gateway.
+- Nếu backend đã gửi header (kể cả `Set-Cookie`, `Content-Encoding`, `ETag`, `Location`) rồi mới hỏng trước byte body đầu tiên, lỗi gateway bỏ toàn bộ header đó. Client chỉ nhận body JSON chuẩn cùng các header của gateway. Riêng `Vary` và mọi header `Access-Control-*` đang có trên phản hồi lúc ghi lỗi thì được giữ: đó là header CORS do gateway đặt trước khi định tuyến, để trình duyệt vẫn đọc được status, `Retry-After` và `X-Request-Id` của lỗi.
+- Cách phân biệt lỗi phía backend và phía client:
+  - Lỗi xảy ra ngay trong lời gọi backend (gửi request, nhận header phản hồi) được `UpstreamFailureMarker`, một global filter đứng ngay trước `NettyRoutingFilter`, đánh dấu. Lỗi đó, `PrematureCloseException` của Reactor Netty client, hoặc lỗi I/O sau khi đã định tuyến trong lúc client vẫn còn kết nối, cho ra `502`.
+  - Nếu kết nối client đã đóng (ví dụ client reset khi gateway đang gửi phản hồi), gateway không trả gì và ghi access log `status=499 reason=CLIENT_ABORT`. Ghi thất bại xuống client luôn làm kênh client đóng, nên cách kiểm này là chắc chắn.
+  - Mọi lỗi khác là lỗi của gateway (`500`).
 - `message` cố định theo mã lỗi; body lỗi không bao giờ chứa địa chỉ backend, tên exception hay stack trace.
 - Phản hồi của backend, kể cả lỗi như `503 SERVICE_BUSY` kèm `Retry-After`, đi qua nguyên vẹn. Gateway không retry request nào.
 
