@@ -34,7 +34,9 @@ public class JwtProperties {
      * carries key material and no library exception is chained as a cause.
      */
     public KeyPair validatedKeyPair() {
-        if (privateKey == null || privateKey.isBlank()) {
+        // An unset JWT_PRIVATE_KEY reaches here as the literal "${JWT_PRIVATE_KEY}": configuration-properties
+        // binding leaves unresolvable placeholders as text. "$" and "{" are not Base64, so no real key starts so.
+        if (privateKey == null || privateKey.isBlank() || privateKey.startsWith("${")) {
             throw new IllegalStateException("JWT_PRIVATE_KEY is required");
         }
         byte[] decoded;

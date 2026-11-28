@@ -38,7 +38,7 @@ docker compose version
    ```
 
    Chỉ dùng lệnh này khi `.env.example` có tồn tại; `.env` là cấu hình cá nhân và phải được `.gitignore` loại trừ.
-4. Chuẩn bị khóa ký JWT và secret OTP **độc lập** với nhau. `JWT_PRIVATE_KEY` là Base64 một dòng của khóa bí mật RSA dạng PKCS#8 DER, **tối thiểu 2048 bit**; backend ký access token bằng **RS256** và tự suy ra khóa công khai từ khóa này. `EMAIL_OTP_SECRET` là chuỗi Base64 giải mã ra **ít nhất 32 byte**. Cách sinh khóa JWT (chạy ở thư mục **ngoài repository** để không lỡ commit file khóa; trên Windows dùng `openssl` đi kèm Git for Windows):
+4. Chuẩn bị khóa ký JWT và secret OTP **độc lập** với nhau. `JWT_PRIVATE_KEY` là Base64 một dòng của khóa bí mật RSA dạng PKCS#8 DER, **tối thiểu 2048 bit**; backend ký access token bằng **RS256** và tự suy ra khóa công khai từ khóa này. `EMAIL_OTP_SECRET` là chuỗi Base64 giải mã ra **ít nhất 32 byte**. Cách sinh khóa JWT (chạy ở thư mục **ngoài repository** để không lỡ commit file khóa; trên Windows chạy các lệnh này trong **Git Bash**, vì bản cài mặc định của Git for Windows không đưa `openssl` vào `PATH` của PowerShell):
 
    ```sh
    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out jwt-private.der
@@ -155,8 +155,10 @@ $env:DB_PASSWORD = Read-Host "Mật khẩu PostgreSQL dev"
 # Khóa ký JWT (RSA 2048, PKCS#8 DER) và secret OTP độc lập dùng trong phiên demo.
 # Giữ giá trị ổn định nếu muốn JWT/OTP còn hiệu lực sau restart. File khóa nằm ngoài repository.
 $jwtKeyFile = Join-Path $HOME "busbooking-jwt-private.der"
+# openssl.exe của Git for Windows (bản cài mặc định không đưa thư mục này vào PATH).
+$openssl = "C:\Program Files\Git\usr\bin\openssl.exe"
 if (-not (Test-Path $jwtKeyFile)) {
-  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out $jwtKeyFile
+  & $openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out $jwtKeyFile
 }
 $env:JWT_PRIVATE_KEY = [Convert]::ToBase64String([IO.File]::ReadAllBytes($jwtKeyFile))
 $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
@@ -236,7 +238,7 @@ Baseline hiệu năng GET Trip / POST Booking Pha 1 trên Kaggle CPU, script Loc
 |---|---|
 | `Connection refused` PostgreSQL | `docker compose ps` hoặc `docker ps`; kiểm tra đúng **cổng host**, database, user, password và network |
 | Flyway checksum mismatch / missing table | Đối chiếu migration **V1–V18** với lịch sử DB; **không tự ý sửa migration cũ, tắt validation hoặc chạy `flyway repair`** để che lỗi |
-| Backend không lên vì khóa JWT/OTP secret | `JWT_PRIVATE_KEY` phải là Base64 một dòng (không xuống dòng) của khóa RSA PKCS#8 DER tối thiểu 2048 bit, sinh như mục 6.3; `EMAIL_OTP_SECRET` là Base64 tối thiểu 32 byte sau giải mã. Biến secret HS256 cũ không còn được dùng |
+| Backend không lên vì khóa JWT/OTP secret | Log báo `JWT_PRIVATE_KEY is required` nghĩa là biến chưa được đặt (hoặc rỗng) trong môi trường của backend. `JWT_PRIVATE_KEY` phải là Base64 một dòng (không xuống dòng) của khóa RSA PKCS#8 DER tối thiểu 2048 bit, sinh như mục 6.3; `EMAIL_OTP_SECRET` là Base64 tối thiểu 32 byte sau giải mã. Biến secret HS256 cũ không còn được dùng |
 | `401` với token cũ sau khi nâng cấp | Token HS256 phát trước khi chuyển sang RS256, hoặc token ký bằng khóa đã thay: đăng nhập lại để nhận token mới |
 | Không nhận OTP | Kiểm tra SMTP và Mailpit; profile `dev` cố định host `localhost`, cần `SPRING_MAIL_HOST` để override. Compose chưa chuyển biến này; backend local cần SMTP publish ra host |
 | Swagger trả 404 | Kiểm tra profile `dev`, `API_DOCS_ENABLED` và cổng publish backend |

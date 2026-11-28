@@ -41,6 +41,9 @@ class JwtServiceTest {
     @Test
     void hs256TokenSignedWithThePublicKeyBytesIsRejected() {
         // Algorithm confusion: an attacker who knows the public key uses it as an HMAC secret.
+        // End-to-end check of the attack only: jjwt 0.13 already refuses to verify an HS* token with a PublicKey
+        // (key-type mismatch), so this passes even without the registry restriction. The restriction itself
+        // is proven by rs384AndPs256TokensFromTheRightKeyAreRejected.
         byte[] publicKeyBytes = KEY_PAIR.getPublic().getEncoded();
         assertRejected(builder(validClaims())
                 .signWith(new SecretKeySpec(publicKeyBytes, "HmacSHA256"), Jwts.SIG.HS256).compact());

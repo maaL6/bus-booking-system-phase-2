@@ -18,8 +18,10 @@ import org.springframework.core.env.MapPropertySource;
 
 import static com.example.busbooking.security.JwtTestSupport.*;
 import static org.assertj.core.api.Assertions.*;
+import static org.assertj.core.api.Assumptions.assumeThat;
 
 class JwtPropertiesTest {
+    private static final String REQUIRED_MESSAGE = "JWT_PRIVATE_KEY is required";
     private static final String BASE64_MESSAGE = "JWT_PRIVATE_KEY must be valid Base64";
     private static final String PKCS8_MESSAGE = "JWT_PRIVATE_KEY must be a PKCS#8 RSA private key";
     private static final String SIZE_MESSAGE = "JWT_PRIVATE_KEY requires an RSA key of at least 2048 bits";
@@ -64,8 +66,25 @@ class JwtPropertiesTest {
         });
         for (String blank : new String[] {null, "", "   "}) {
             assertThatThrownBy(() -> properties(blank).validatedKeyPair())
-                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("JWT_PRIVATE_KEY").hasNoCause();
+                    .isInstanceOf(IllegalStateException.class).hasMessage(REQUIRED_MESSAGE).hasNoCause();
         }
+    }
+
+    @Test
+    void unsetEnvironmentVariableIsReportedAsMissingNotAsBadBase64() {
+        // application.properties maps jwt.private-key=${JWT_PRIVATE_KEY}. Configuration-properties binding
+        // leaves an unresolvable placeholder as its literal text, so the literal reaches JwtProperties.
+        assumeThat(System.getenv("JWT_PRIVATE_KEY")).isNull();
+        runner.withInitializer(context -> context.getEnvironment().getPropertySources()
+                        .addFirst(new MapPropertySource("unset-env", Map.of("jwt.private-key", "${JWT_PRIVATE_KEY}"))))
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure()).hasStackTraceContaining(REQUIRED_MESSAGE)
+                            .hasStackTraceContaining("IllegalStateException");
+                    assertThat(stackTraceOf(context.getStartupFailure())).doesNotContain(BASE64_MESSAGE);
+                });
+        assertThatThrownBy(() -> properties("${JWT_PRIVATE_KEY}").validatedKeyPair())
+                .isInstanceOf(IllegalStateException.class).hasMessage(REQUIRED_MESSAGE).hasNoCause();
     }
 
     @Test
