@@ -1,6 +1,7 @@
 package com.example.busbooking.gateway;
 
 import static com.example.busbooking.gateway.support.GatewayAssertions.JSON;
+import static com.example.busbooking.gateway.support.GatewayAssertions.assertGatewayError;
 import static com.example.busbooking.gateway.support.GatewayAssertions.assertNotFound;
 import static com.example.busbooking.gateway.support.GatewayHttp.headers;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -19,7 +20,9 @@ import java.net.ServerSocket;
 import java.net.SocketTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -27,6 +30,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -285,6 +289,34 @@ class GatewayRoutingIntegrationTest {
             HttpResponse<String> post = docsHttp.json("POST", "/v3/api-docs", "{}");
             assertNotFound(post.statusCode(), headers(post), post.body(), "/v3/api-docs");
             assertThat(stub.requests()).isEmpty();
+        }
+
+        @Test
+        void docsRouteRejectsAnyRequestBody() {
+            stub.reset();
+            // Rejected from the declared length alone, so the body is never sent.
+            RawHttp.Response declared = RawHttp.headOnly(docsPort, """
+                    GET /v3/api-docs HTTP/1.1\r
+                    Host: 127.0.0.1\r
+                    Content-Length: 5""");
+            assertGatewayError(declared.status(), declared::headers, declared.bodyText(),
+                    413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/v3/api-docs");
+
+            // A chunked body is counted while it is forwarded and cut at its first byte.
+            RawHttp.Response chunked = RawHttp.exchange(docsPort, """
+                    GET /swagger-ui/index.html HTTP/1.1\r
+                    Host: 127.0.0.1\r
+                    Transfer-Encoding: chunked""", "5\r\nhello\r\n0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            assertGatewayError(chunked.status(), chunked::headers, chunked.bodyText(),
+                    413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/swagger-ui/index.html");
+
+            // The backend may have seen the start of the chunked request, but never a complete one.
+            Awaitility.await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2))
+                    .untilAsserted(() -> assertThat(stub.requests()).isEmpty());
+
+            // A bodyless request still passes.
+            assertThat(new GatewayHttp(docsPort).get("/v3/api-docs").statusCode()).isEqualTo(200);
+            assertThat(stub.onlyRequest().rawPath()).isEqualTo("/v3/api-docs");
         }
     }
 

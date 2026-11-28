@@ -14,7 +14,7 @@
 
 **Nguyên tắc:** Các endpoint public không yêu cầu đăng nhập. Endpoint protected yêu cầu JWT hợp lệ và tài khoản đủ điều kiện. `ADMIN` và `SUPER_ADMIN` sử dụng các API quản trị nghiệp vụ; chỉ `SUPER_ADMIN` được quản lý vai trò. Quyền sở hữu Booking vẫn được kiểm tra tại tầng nghiệp vụ. Bearer token không hợp lệ nếu được gửi tới endpoint public có thể bị chặn theo cấu hình bảo mật hiện tại.
 
-Các mã HTTP thường gặp: `200` (đọc/cập nhật/hủy mềm thành công), `201` (tạo), `202` (tiếp nhận yêu cầu), `204` (thành công không body), `400` (đầu vào không hợp lệ), `401` (chưa xác thực), `403` (không đủ quyền), `404` (không tìm thấy), `409` (xung đột nghiệp vụ), `422` (`Idempotency-Key` dùng lại với request khác), `429` (vượt giới hạn tần suất; qua gateway có thể đến từ gateway trên mọi route, kèm `Retry-After`), `503` (dịch vụ email không khả dụng; `SERVICE_BUSY` khi database bận). Mã và body cụ thể phải theo controller/handler; OpenAPI hiện ghi sai `200` thay vì `201` cho POST Booking và POST Admin Location/Operator/Route/Vehicle.
+Các mã HTTP thường gặp: `200` (đọc/cập nhật/hủy mềm thành công), `201` (tạo), `202` (tiếp nhận yêu cầu), `204` (thành công không body), `400` (đầu vào không hợp lệ), `401` (chưa xác thực), `403` (không đủ quyền), `404` (không tìm thấy), `409` (xung đột nghiệp vụ), `422` (`Idempotency-Key` dùng lại với request khác), `429` (vượt giới hạn tần suất; qua gateway có thể đến từ gateway trên mọi route, kèm `Retry-After`), `503` (dịch vụ email không khả dụng; `SERVICE_BUSY` khi database bận). Mã và body cụ thể phải theo controller/handler; OpenAPI hiện ghi sai `200` thay vì `201` cho POST Admin Location/Operator/Route/Vehicle (POST Booking đã ghi đúng `201`).
 
 ### Phân trang
 

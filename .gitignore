@@ -43,3 +43,7 @@ build/
 
 ### Local TLS material (scripts/generate-dev-cert.sh) ###
 .certs/
+
+### Agent worktrees and scratch files ###
+.claude/
+.superpowers/
