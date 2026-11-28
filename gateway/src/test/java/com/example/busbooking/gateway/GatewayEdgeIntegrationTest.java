@@ -290,10 +290,11 @@ class GatewayEdgeIntegrationTest {
 
     @Test
     void bodiesOnBodylessRoutesAre413() {
-        RawHttp.Response declared = RawHttp.exchange(port, """
+        // Rejected from the declared length alone, so the body is never sent.
+        RawHttp.Response declared = RawHttp.headOnly(port, """
                 GET /api/trips HTTP/1.1\r
                 Host: 127.0.0.1\r
-                Content-Length: 5""", "hello".getBytes(StandardCharsets.US_ASCII));
+                Content-Length: 5""");
         assertGatewayError(declared.status(), declared::headers, declared.bodyText(),
                 413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/trips");
 
@@ -304,10 +305,10 @@ class GatewayEdgeIntegrationTest {
         assertGatewayError(chunkedDelete.status(), chunkedDelete::headers, chunkedDelete.bodyText(),
                 413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/bookings/1");
 
-        RawHttp.Response selfRead = RawHttp.exchange(port, """
+        RawHttp.Response selfRead = RawHttp.headOnly(port, """
                 GET /api/users/me HTTP/1.1\r
                 Host: 127.0.0.1\r
-                Content-Length: 2""", "{}".getBytes(StandardCharsets.US_ASCII));
+                Content-Length: 2""");
         assertThat(selfRead.status()).isEqualTo(413);
 
         Awaitility.await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2))
@@ -328,11 +329,13 @@ class GatewayEdgeIntegrationTest {
 
     @Test
     void declaredBodyOverLimitIs413() {
-        RawHttp.Response response = RawHttp.exchange(port, """
+        // Rejected from the declared length alone: the body is never sent, and the read would time out
+        // if the gateway waited for it.
+        RawHttp.Response response = RawHttp.headOnly(port, """
                 POST /api/auth/login HTTP/1.1\r
                 Host: 127.0.0.1\r
                 Content-Type: application/json\r
-                Content-Length: 4097""", jsonOfSize(4097));
+                Content-Length: 4097""");
 
         assertGatewayError(response.status(), response::headers, response.bodyText(),
                 413, "PAYLOAD_TOO_LARGE", "Request body is too large", "/api/auth/login");
