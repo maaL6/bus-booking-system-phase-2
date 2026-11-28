@@ -13,12 +13,13 @@
 | Công cụ | Yêu cầu / ghi chú |
 |---|---|
 | Git | Clone source từ GitHub |
-| Docker Desktop + Docker Compose | Cách chạy ưu tiên; bật Linux containers |
+| Docker Desktop + Docker Compose | Cách chạy ưu tiên trên Windows/macOS; bật Linux containers |
+| Docker Engine + plugin Docker Compose v2 (Linux) | Trên Linux dùng Docker Engine kèm plugin Compose v2 (lệnh `docker compose`, không phải `docker-compose` v1); chỉ overlay `compose.tls.yaml` cần Compose **2.24.4 trở lên** |
 | JDK 21 | Cần khi build/chạy backend trực tiếp trên Windows |
 | Maven | **Không cần cài riêng** nếu dùng Maven Wrapper (`mvnw.cmd`) |
 | PostgreSQL | Có thể chạy bằng Docker; không cần cài trên Windows nếu Compose đã cung cấp database |
 
-Kiểm tra nhanh:
+Kiểm tra nhanh (PowerShell):
 
 ```powershell
 java -version
@@ -27,18 +28,38 @@ docker version
 docker compose version
 ```
 
+Trên Linux/macOS (bash):
+
+```bash
+java -version
+./mvnw -v
+docker version
+docker compose version
+```
+
 ## 6.3. Chuẩn bị cấu hình
 
-1. Clone repository, mở PowerShell ở thư mục `busbooking/`.
-2. Kiểm tra `compose.yaml`, `.env.example` và `src/main/resources/application*.properties` trước khi chạy.
-3. Nếu Compose sử dụng `.env`, sao chép mẫu và **tự điền các giá trị còn thiếu**, không đưa mật khẩu/secret thật lên GitHub:
+1. Clone repository, mở PowerShell (Windows) hoặc terminal bash (Linux/macOS) ở thư mục `busbooking/`.
+2. Kiểm tra `compose.yaml`, `.env.docker.example`, `.env.example` và `src/main/resources/application*.properties` trước khi chạy.
+3. Repository có **hai** file mẫu biến môi trường, dùng cho hai cách chạy khác nhau:
 
-   ```powershell
-   if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+   | File mẫu | Dùng cho |
+   |---|---|
+   | `.env.docker.example` | **Docker Compose** (mục 6.4): đủ các biến `compose.yaml` bắt buộc (`DB_PASSWORD`, `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`, `EMAIL_OTP_SECRET`, `REDIS_EDGE_PASSWORD`) |
+   | `.env.example` | Chạy backend **bằng Maven/IDE** (mục 6.5): `DB_URL`, SMTP, test database...; **không** có `REDIS_EDGE_PASSWORD` |
+
+   Với Compose, sao chép `.env.docker.example` thành `.env` rồi **tự điền các giá trị còn thiếu**, không đưa mật khẩu/secret thật lên GitHub:
+
+   ```bash
+   [ -f .env ] || cp .env.docker.example .env
    ```
 
-   Chỉ dùng lệnh này khi `.env.example` có tồn tại; `.env` là cấu hình cá nhân và phải được `.gitignore` loại trừ.
-4. Chuẩn bị khóa ký JWT và secret OTP **độc lập** với nhau. `JWT_PRIVATE_KEY` là Base64 một dòng của khóa bí mật RSA dạng PKCS#8 DER, **tối thiểu 2048 bit**; backend ký access token bằng **RS256** và tự suy ra khóa công khai từ khóa này. `EMAIL_OTP_SECRET` là chuỗi Base64 giải mã ra **ít nhất 32 byte**. Cách sinh khóa JWT (chạy ở thư mục **ngoài repository** để không lỡ commit file khóa; trên Windows chạy các lệnh này trong **Git Bash**, vì bản cài mặc định của Git for Windows không đưa `openssl` vào `PATH` của PowerShell):
+   ```powershell
+   if (-not (Test-Path .env)) { Copy-Item .env.docker.example .env }
+   ```
+
+   Đừng tạo `.env` từ `.env.example` để chạy Compose: thiếu `REDIS_EDGE_PASSWORD` nên `docker compose` dừng ngay với `REDIS_EDGE_PASSWORD_required`. `.env` là cấu hình cá nhân và đã được `.gitignore` loại trừ.
+4. Chuẩn bị khóa ký JWT và secret OTP **độc lập** với nhau. `JWT_PRIVATE_KEY` là Base64 một dòng của khóa bí mật RSA dạng PKCS#8 DER, **tối thiểu 2048 bit**; backend ký access token bằng **RS256** và tự suy ra khóa công khai từ khóa này. `EMAIL_OTP_SECRET` là chuỗi Base64 giải mã ra **ít nhất 32 byte** (ví dụ `openssl rand -base64 32`). Cách sinh khóa JWT (chạy ở thư mục **ngoài repository** để không lỡ commit file khóa; trên Windows chạy các lệnh này trong **Git Bash**, vì bản cài mặc định của Git for Windows không đưa `openssl` vào `PATH` của PowerShell):
 
    ```sh
    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 | openssl pkcs8 -topk8 -nocrypt -outform DER -out jwt-private.der
@@ -73,7 +94,9 @@ docker compose version
 
 ## 6.4. Cách 1: Chạy bằng Docker Compose (khuyến nghị)
 
-**Bước 1.** Kiểm tra Compose hợp lệ và xem tên service thực tế: `compose.yaml` có `gateway`, `redis-edge`, `backend`, `postgres`, `mailpit`. **Chỉ gateway publish cổng** (`8080:8080`); backend, PostgreSQL và Mailpit nằm trên mạng `internal` và không truy cập được từ máy host (chi tiết mạng: [`09-api-gateway.md`](09-api-gateway.md), mục 9.10). Backend sau gateway chạy với `CORS_ENABLED=false`, `FORWARD_HEADERS_STRATEGY=native`, `TRUSTED_PROXY_REGEX=172\.28\.10\.10` (địa chỉ cố định của gateway); CORS cho trình duyệt cấu hình ở gateway bằng `CORS_ALLOWED_ORIGINS` trong `.env` (Compose tự đọc `.env` ở thư mục gốc repository; các lệnh trong mục này không dùng `--env-file`). Compose cần `JWT_PRIVATE_KEY` (chỉ cấp cho backend) và `JWT_PUBLIC_KEY` (chỉ cấp cho gateway, sinh từ cùng khóa theo mục 6.3); thiếu một trong hai thì `docker compose` dừng ngay với thông báo `..._required`. Compose cũng cần `REDIS_EDGE_PASSWORD` cho `redis-edge`, Redis của rate limit ở gateway (chỉ ở mạng `edge`, không publish cổng, không lưu đĩa); thiếu thì dừng với `REDIS_EDGE_PASSWORD_required`. Danh sách biến Compose cần có nằm trong `.env.docker.example`.
+**Bước 1.** Kiểm tra Compose hợp lệ và xem tên service thực tế: `compose.yaml` có `gateway`, `redis-edge`, `backend`, `postgres`, `mailpit`. **Chỉ gateway publish cổng** (`8080:8080`); backend, PostgreSQL và Mailpit nằm trên mạng `internal` và không truy cập được từ máy host (chi tiết mạng: [`09-api-gateway.md`](09-api-gateway.md), mục 9.10). Backend sau gateway chạy với `CORS_ENABLED=false`, `FORWARD_HEADERS_STRATEGY=native`, `TRUSTED_PROXY_REGEX=172\.28\.10\.10` (địa chỉ cố định của gateway); CORS cho trình duyệt cấu hình ở gateway bằng `CORS_ALLOWED_ORIGINS` trong `.env` (Compose tự đọc `.env` ở thư mục gốc repository; các lệnh trong mục này không dùng `--env-file`). Compose cần `JWT_PRIVATE_KEY` (chỉ cấp cho backend) và `JWT_PUBLIC_KEY` (chỉ cấp cho gateway, sinh từ cùng khóa theo mục 6.3); thiếu một trong hai thì `docker compose` dừng ngay với thông báo `..._required`. Compose cũng cần `REDIS_EDGE_PASSWORD` cho `redis-edge`, Redis của rate limit ở gateway (chỉ ở mạng `edge`, không publish cổng, không lưu đĩa; sinh bằng `openssl rand -hex 24`); thiếu thì dừng với `REDIS_EDGE_PASSWORD_required`. Hai biến bắt buộc còn lại là `DB_PASSWORD` (mật khẩu PostgreSQL của Compose, tự chọn) và `EMAIL_OTP_SECRET` (mục 6.3). Danh sách biến Compose cần có nằm trong `.env.docker.example`; `.env` phải được tạo từ file này (mục 6.3, bước 3), không phải từ `.env.example`.
+
+Các lệnh `docker compose` và `docker` trong mục này giống hệt nhau trên PowerShell và bash.
 
 **Chạy không cần Redis:** đặt `GATEWAY_RATE_LIMIT_ENABLED=false` (trong `.env` với Compose, hoặc trong môi trường khi chạy gateway từ mã nguồn hay bằng `docker run`). Gateway khi đó không giới hạn tần suất và không mở kết nối Redis nào; limiter trong bộ nhớ của backend vẫn giữ 4 endpoint auth. Compose vẫn khởi động `redis-edge`, gateway vẫn chờ nó `healthy` (`depends_on` của `compose.yaml` không đổi theo biến này) và vẫn cần `REDIS_EDGE_PASSWORD`; `compose.yaml` như hiện tại không hỗ trợ chạy thiếu service `redis-edge` (xem [`09-api-gateway.md`](09-api-gateway.md) mục 9.6).
 
