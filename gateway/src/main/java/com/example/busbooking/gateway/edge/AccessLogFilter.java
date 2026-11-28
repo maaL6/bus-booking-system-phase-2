@@ -9,11 +9,15 @@ import org.slf4j.LoggerFactory;
 import org.springframework.cloud.gateway.route.Route;
 import org.springframework.cloud.gateway.support.ServerWebExchangeUtils;
 import org.springframework.core.Ordered;
+import org.reactivestreams.Publisher;
+import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.server.reactive.ServerHttpResponseDecorator;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebFilter;
 import org.springframework.web.server.WebFilterChain;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
 
@@ -52,9 +56,44 @@ public class AccessLogFilter implements WebFilter, Ordered {
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
         long started = System.nanoTime();
-        return chain.filter(exchange)
-                .onErrorResume(ex -> errorHandler.handle(exchange, ex))
-                .doFinally(signal -> log(exchange, started, signal));
+        ServerWebExchange observed = exchange.mutate().response(new AbortDetectingResponse(exchange)).build();
+        return chain.filter(observed)
+                .onErrorResume(ex -> errorHandler.handle(observed, ex))
+                .doFinally(signal -> log(observed, started, signal));
+    }
+
+    /**
+     * Marks the exchange as a client abort when the body being written to the client is cancelled
+     * before it ended. That only happens when the client connection goes away mid-response. How the
+     * exchange then ends depends on the platform: with kqueue (macOS) the server cancels it, which
+     * {@link #log} sees as {@link SignalType#CANCEL}; on Linux the failed write is absorbed and the
+     * exchange completes normally, so without this mark a reset mid-response would be logged as
+     * {@code status=200}.
+     */
+    static final class AbortDetectingResponse extends ServerHttpResponseDecorator {
+
+        private final ServerWebExchange exchange;
+
+        AbortDetectingResponse(ServerWebExchange exchange) {
+            super(exchange.getResponse());
+            this.exchange = exchange;
+        }
+
+        @Override
+        public Mono<Void> writeWith(Publisher<? extends DataBuffer> body) {
+            return super.writeWith(Flux.from(body).doOnCancel(this::markClientAbort));
+        }
+
+        @Override
+        public Mono<Void> writeAndFlushWith(Publisher<? extends Publisher<? extends DataBuffer>> body) {
+            return super.writeAndFlushWith(Flux.from(body)
+                    .map(part -> Flux.from(part).doOnCancel(this::markClientAbort))
+                    .doOnCancel(this::markClientAbort));
+        }
+
+        private void markClientAbort() {
+            exchange.getAttributes().put(GatewayErrorHandler.CLIENT_ABORT_ATTRIBUTE, Boolean.TRUE);
+        }
     }
 
     private static void log(ServerWebExchange exchange, long started, SignalType signal) {

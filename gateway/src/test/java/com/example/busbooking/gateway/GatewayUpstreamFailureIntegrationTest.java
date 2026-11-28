@@ -231,18 +231,21 @@ class GatewayUpstreamFailureIntegrationTest {
 
     @Test
     void clientGoingAwayMidResponseIsAClientAbort(CapturedOutput output) throws IOException {
-        byte[] large = new byte[8 * 1024 * 1024];
-        Arrays.fill(large, (byte) 'q');
-        stub.respond("GET", "/api/trips/8", new StubResponse(200, Map.of("Content-Type", List.of("application/octet-stream")),
-                large, Duration.ZERO));
+        // The backend body never ends, so the gateway cannot finish the response before the client goes
+        // away, whatever the kernel's socket buffers can absorb (a fixed 8 MB body fitted into them on Linux).
+        byte[] block = new byte[64 * 1024];
+        Arrays.fill(block, (byte) 'q');
+        stub.respond("GET", "/api/trips/8", StubResponse.endless("application/octet-stream", block));
         int mark = output.getAll().length();
 
         try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)) {
-            socket.setReceiveBufferSize(1024);
+            socket.setSoTimeout(10_000);
             socket.getOutputStream().write("GET /api/trips/8 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
                     .getBytes(StandardCharsets.US_ASCII));
             socket.getOutputStream().flush();
-            socket.getInputStream().readNBytes(1024);
+            // Read the response head and some body: the exchange is demonstrably mid-response.
+            byte[] received = socket.getInputStream().readNBytes(128 * 1024);
+            assertThat(new String(received, 0, 15, StandardCharsets.US_ASCII)).isEqualTo("HTTP/1.1 200 OK");
             socket.setSoLinger(true, 0); // reset instead of a graceful close
         }
 
@@ -250,6 +253,8 @@ class GatewayUpstreamFailureIntegrationTest {
                 .lines().filter(line -> line.contains("AccessLogFilter") && line.contains("path=/api/trips/8 ")))
                 .singleElement().satisfies(line -> assertThat(line)
                         .contains("INFO", "status=499", "reason=CLIENT_ABORT")));
+        // The gateway dropped the upstream exchange too, so the stub stopped writing.
+        Awaitility.await().atMost(Duration.ofSeconds(5)).until(() -> stub.endlessInProgress() == 0);
         String logged = output.getAll().substring(mark);
         assertThat(logged).doesNotContain("Upstream exchange failed", "UPSTREAM_ERROR", "\tat ");
         assertThat(logged.lines().filter(line -> line.contains(" ERROR "))

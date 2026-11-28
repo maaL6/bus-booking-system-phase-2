@@ -243,10 +243,8 @@ class EdgeRateLimitIntegrationTest {
                     + burst.elapsed().toMillis() + " ms, so 20 tokens/s could legitimately allow all of them");
         }
         long allowed = burst.count(200);
-        System.out.printf("catalog burst: %d x 200, %d x 429 in %d ms (bound %d)%n",
-                allowed, burst.count(429), burst.elapsed().toMillis(), bound);
-
-        assertThat(allowed).isGreaterThanOrEqualTo(40).isLessThanOrEqualTo(bound);
+        assertThat(allowed).as("allowed of 200 concurrent requests in %d ms (bound %d)",
+                burst.elapsed().toMillis(), bound).isGreaterThanOrEqualTo(40).isLessThanOrEqualTo(bound);
         assertThat(burst.count(429)).isGreaterThanOrEqualTo(1);
         assertThat(allowed + burst.count(429)).as("every response is 200 or 429").isEqualTo(200);
         burst.responses().stream().filter(response -> response.statusCode() != 200)

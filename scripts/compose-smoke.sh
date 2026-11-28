@@ -145,21 +145,39 @@ docker_run_failed() {
     [[ $1 -eq 125 || $1 -eq 126 || $1 -eq 127 ]]
 }
 
-# True when no TCP connection to the URL could be made from the edge network (no name, no route,
-# refused or timed out): curl prints time_connect 0.000000 unless a connection was established. Any
-# other outcome, including a failure of the probe container itself, is a failure.
-edge_cannot_connect() {
+# Classifies one curl connection attempt from its exit code ($1) and %{time_connect} ($2):
+#   connected     a TCP connection was established (time_connect > 0), whatever happened next. This
+#                 includes exit 28: a telnet:// probe to a server that waits for data (Redis) runs
+#                 into --max-time after a successful connect.
+#   unreachable   no connection: 6 (name not resolved), 7 (refused or no route) or 28 (connect
+#                 timed out), each with time_connect 0.
+#   probe-failed  anything else, including docker or "compose exec" failing to run curl at all.
+classify_connect() {
+    local code=$1 connect_time=$2
+    if [[ -n "$connect_time" && "$connect_time" != 0 && "$connect_time" != 0.000000 ]]; then
+        echo connected
+    elif [[ -n "$connect_time" && ( $code -eq 6 || $code -eq 7 || $code -eq 28 ) ]]; then
+        echo unreachable
+    else
+        echo "probe-failed (exit $code, time_connect '${connect_time}')"
+    fi
+}
+
+# Classifies a TCP connection attempt to the URL (http:// or telnet://) from the edge network.
+edge_probe() {
     local connect_time code=0
     connect_time="$(edge_curl -s -o /dev/null -w '%{time_connect}' --connect-timeout 3 --max-time 5 "$1" \
         </dev/null)" || code=$?
-    if docker_run_failed "$code" || [[ -z "$connect_time" ]]; then
-        echo "      $1: the probe container did not run (exit $code)"
-        return 1
-    fi
-    if [[ "$connect_time" == 0.000000 || "$connect_time" == 0 ]]; then
-        return 0
-    fi
-    echo "      $1 from the edge network: connected (time_connect=$connect_time)"
+    classify_connect "$code" "$connect_time"
+}
+
+# True when no TCP connection to the URL could be made from the edge network. Any other outcome,
+# including a failure of the probe container itself, is a failure.
+edge_cannot_connect() {
+    local result
+    result="$(edge_probe "$1")"
+    [[ "$result" == unreachable ]] && return 0
+    echo "      $1 from the edge network: $result"
     return 1
 }
 
@@ -311,6 +329,10 @@ if [[ -z "$backend_ip" || -z "$postgres_ip" ]]; then
     echo "      could not read addresses (backend=$backend_ip postgres=$postgres_ip)"
     edge_ok=false
 fi
+# Positive control: the same probe from the same network does reach the gateway, so "unreachable"
+# below is a property of the targets, not of a probe that cannot connect anywhere.
+control="$(edge_probe "http://gateway:8080/api/trips")"
+[[ "$control" == connected ]] || { echo "      control probe edge -> gateway:8080: $control"; edge_ok=false; }
 for target in "http://$backend_ip:8085/actuator/health" "http://$postgres_ip:5432/" \
         "http://backend:8085/actuator/health" "http://postgres:5432/"; do
     edge_cannot_connect "$target" || edge_ok=false
@@ -498,20 +520,38 @@ gateway_ip="$(service_address gateway app || true)"
 # Sends $2 concurrent GET /api/trips from the host, 50 at a time, one curl process each, so the burst
 # takes well under a second even on a slow machine (the catalog refills 20 requests per second, so a
 # slow sequential burst would never be refused). Each full response (status line, headers, body) is
-# kept as $1/<n>; one status code per line is printed.
+# kept as $1/<n>; one status code per line is printed, and the duration in whole seconds is written
+# to $1.seconds.
 catalog_burst() {
-    local dir=$1 count=$2
+    local dir=$1 count=$2 started
     rm -rf "$dir"
     mkdir -p "$dir"
+    started=$(date +%s)
     seq 1 "$count" | xargs -P 50 -I{} curl -s -i --max-time 10 -o "$dir/{}" -w '%{http_code}\n' \
         "$GATEWAY_URL/api/trips" || true
+    echo $(( $(date +%s) - started )) > "$dir.seconds"
 }
 
-# Counts the lines of the whole gateway log that contain $1. grep -c reads all its input, so under
-# pipefail "compose logs" never dies of SIGPIPE (grep -q stopping at the first match would do that).
+# Explains a burst of $2 requests without any 429. The catalog allows 40 plus 20 per Redis second
+# boundary crossed; a burst measured as S whole seconds lasted less than S + 1 s, so it crossed at most
+# S + 1 boundaries. When 40 + 20 * (S + 1) >= $2 the bucket could legitimately allow every request.
+explain_no_429() {
+    local seconds
+    seconds="$(cat "$1.seconds" 2>/dev/null || echo 0)"
+    if [[ $(( 40 + 20 * (seconds + 1) )) -ge $2 ]]; then
+        echo "      runner too slow for this check to be meaningful (burst of $2 took about ${seconds}s)"
+    else
+        echo "      $2 concurrent requests in about ${seconds}s got no 429"
+    fi
+}
+
+# Counts the lines of the whole gateway log that contain $1. Fails (prints nothing) when the log
+# itself cannot be read, so a failed read is never mistaken for a count of 0. grep -c reads all its
+# input (grep -q stopping at the first match would kill "compose logs" with SIGPIPE under pipefail).
 gateway_log_count() {
-    local count
-    count="$(run_bounded 30 compose logs --no-color gateway 2>/dev/null | grep -c -- "$1" || true)"
+    local logs count
+    logs="$(run_bounded 30 compose logs --no-color gateway 2>/dev/null)" || return 1
+    count="$(printf '%s\n' "$logs" | grep -c -- "$1" || true)"
     echo "${count:-0}"
 }
 
@@ -533,6 +573,7 @@ for response_file in "$WORK_DIR"/burst14/*; do
         break
     fi
 done
+[[ $limited_count -ge 1 ]] || explain_no_429 "$WORK_DIR/burst14" 200
 [[ $ok_count -ge 40 && $limited_count -ge 1 ]] && $limited_ok \
     && pass "14 200 concurrent GET /api/trips -> $ok_count x 200, $limited_count x 429 RATE_LIMITED with Retry-After" \
     || fail "14 catalog rate limit at the gateway" "200: $ok_count, 429: $limited_count, 429 shape ok: $limited_ok"
@@ -559,9 +600,14 @@ recent_warnings="$(run_bounded 30 compose logs --no-color --since 15s gateway 2>
 if [[ "${recent_warnings:-0}" -gt 0 ]]; then
     sleep 11
 fi
-warnings_before="$(gateway_log_count 'fail-open')"
-recoveries_before="$(gateway_log_count 'Rate limiter Redis recovered')"
-if run_bounded 60 compose stop redis-edge >/dev/null 2>&1; then
+warnings_before=""
+recoveries_before=""
+warnings_before="$(gateway_log_count 'fail-open')" || true
+recoveries_before="$(gateway_log_count 'Rate limiter Redis recovered')" || true
+if [[ -z "$warnings_before" || -z "$recoveries_before" ]]; then
+    echo "      could not read the gateway log before stopping redis-edge"
+    failopen_ok=false
+elif run_bounded 60 compose stop redis-edge >/dev/null 2>&1; then
     for i in 1 2 3 4 5; do
         started=$(date +%s)
         status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$GATEWAY_URL/api/trips" || true)"
@@ -575,7 +621,8 @@ if run_bounded 60 compose stop redis-edge >/dev/null 2>&1; then
     [[ "$health" == '"status":"UP"' ]] || { echo "      gateway health with redis-edge stopped: ${health:-none}"; failopen_ok=false; }
     new_warning=false
     for i in 1 2 3 4 5; do
-        if [[ "$(gateway_log_count 'fail-open')" -gt "$warnings_before" ]]; then
+        warnings_now="$(gateway_log_count 'fail-open')" || warnings_now=""
+        if [[ -n "$warnings_now" && "$warnings_now" -gt "$warnings_before" ]]; then
             new_warning=true
             break
         fi
@@ -588,11 +635,12 @@ else
 fi
 recovered=false
 limiting_again=false
-if run_bounded 120 compose start redis-edge >/dev/null 2>&1 \
+if $failopen_ok && run_bounded 120 compose start redis-edge >/dev/null 2>&1 \
         && run_bounded 120 compose up -d --wait --wait-timeout 60 redis-edge >/dev/null 2>&1; then
     for i in $(seq 1 60); do
         curl -s -o /dev/null --max-time 3 "$GATEWAY_URL/api/trips" || true
-        if [[ "$(gateway_log_count 'Rate limiter Redis recovered')" -gt "$recoveries_before" ]]; then
+        recoveries_now="$(gateway_log_count 'Rate limiter Redis recovered')" || recoveries_now=""
+        if [[ -n "$recoveries_now" && "$recoveries_now" -gt "$recoveries_before" ]]; then
             recovered=true
             break
         fi
@@ -601,13 +649,15 @@ if run_bounded 120 compose start redis-edge >/dev/null 2>&1 \
     if $recovered; then
         codes="$(catalog_burst "$WORK_DIR/burst15" 100)"
         refused="$(printf '%s\n' "$codes" | grep -c '^429$' || true)"
-        [[ "${refused:-0}" -ge 1 ]] && limiting_again=true \
-            || echo "      after the restart, 100 concurrent requests got no 429"
+        [[ "${refused:-0}" -ge 1 ]] && limiting_again=true || explain_no_429 "$WORK_DIR/burst15" 100
     else
         echo "      no new recovery line within 60 s of the restart of redis-edge"
     fi
-else
+elif $failopen_ok; then
     echo "      could not start redis-edge again"
+else
+    # Restart it anyway so that later checks find it running; this check has already failed.
+    run_bounded 120 compose up -d --wait --wait-timeout 60 redis-edge >/dev/null 2>&1 || true
 fi
 $failopen_ok && $recovered && $limiting_again \
     && pass "15 redis-edge stopped -> GET /api/trips 200 (fail-open, new warning), gateway UP; restarted -> recovered, 429 again" \
@@ -629,17 +679,20 @@ if compose exec -T backend getent hosts redis-edge >/dev/null 2>&1; then
     isolation_ok=false
 fi
 redis_ip="$(service_address redis-edge edge)"
-# curl must itself report the failure: 7 (refused or no route) or 28 (timed out). Any other exit,
-# including a failure of "compose exec" or of curl, proves nothing and fails the check.
-code=0
-connect_time="$(compose exec -T backend curl -s -o /dev/null -w '%{time_connect}' --connect-timeout 3 \
-    --max-time 5 "telnet://$redis_ip:6379" </dev/null 2>/dev/null)" || code=$?
 if [[ -z "$redis_ip" ]]; then
     echo "      could not read the address of redis-edge"
     isolation_ok=false
-elif [[ $code -ne 7 && $code -ne 28 ]]; then
-    echo "      backend -> $redis_ip:6379: curl exit $code (time_connect=${connect_time:-none}), expected 7 or 28"
-    isolation_ok=false
+else
+    # Positive control: the same telnet:// probe from the edge network does connect to redis-edge
+    # (and then runs into --max-time, exit 28, with time_connect > 0), so the probe can tell a
+    # reachable Redis from an unreachable one.
+    control="$(edge_probe "telnet://$redis_ip:6379")"
+    [[ "$control" == connected ]] || { echo "      control probe edge -> $redis_ip:6379: $control"; isolation_ok=false; }
+    code=0
+    connect_time="$(compose exec -T backend curl -s -o /dev/null -w '%{time_connect}' --connect-timeout 3 \
+        --max-time 5 "telnet://$redis_ip:6379" </dev/null 2>/dev/null)" || code=$?
+    result="$(classify_connect "$code" "$connect_time")"
+    [[ "$result" == unreachable ]] || { echo "      backend -> $redis_ip:6379: $result"; isolation_ok=false; }
 fi
 noauth="$(compose exec -T redis-edge sh -c 'unset REDISCLI_AUTH; redis-cli ping' 2>/dev/null | tr -d '\r' || true)"
 [[ "$noauth" == NOAUTH* ]] || { echo "      redis-edge without the password answered: ${noauth:-nothing}"; isolation_ok=false; }

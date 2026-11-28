@@ -2,7 +2,15 @@ package com.example.busbooking.gateway.edge;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.example.busbooking.gateway.error.GatewayErrorHandler;
+import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.core.io.buffer.DefaultDataBufferFactory;
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
+import org.springframework.mock.web.server.MockServerWebExchange;
+import reactor.core.Disposable;
+import reactor.core.publisher.Flux;
 
 class AccessLogFilterTest {
 
@@ -41,5 +49,28 @@ class AccessLogFilterTest {
         assertThat(AccessLogFilter.loggableMethod("GET")).isEqualTo("GET");
         assertThat(AccessLogFilter.loggableMethod("X".repeat(40))).isEqualTo("X".repeat(16) + "...");
         assertThat(AccessLogFilter.loggableMethod("A\u00ff")).isEqualTo("A%FF");
+    }
+
+    @Test
+    void aBodyCancelledWhileBeingWrittenMarksAClientAbort() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/trips"));
+        AccessLogFilter.AbortDetectingResponse response = new AccessLogFilter.AbortDetectingResponse(exchange);
+
+        // The client connection went away: the write gives up on a body that has not ended.
+        Disposable writing = response.writeWith(Flux.<DataBuffer>never()).subscribe();
+        writing.dispose();
+
+        assertThat(exchange.<Boolean>getAttribute(GatewayErrorHandler.CLIENT_ABORT_ATTRIBUTE)).isTrue();
+    }
+
+    @Test
+    void aBodyWrittenToTheEndIsNotAClientAbort() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/trips"));
+        AccessLogFilter.AbortDetectingResponse response = new AccessLogFilter.AbortDetectingResponse(exchange);
+        DataBuffer body = DefaultDataBufferFactory.sharedInstance.wrap("{}".getBytes(StandardCharsets.UTF_8));
+
+        response.writeWith(Flux.just(body)).block();
+
+        assertThat(exchange.<Boolean>getAttribute(GatewayErrorHandler.CLIENT_ABORT_ATTRIBUTE)).isNull();
     }
 }
