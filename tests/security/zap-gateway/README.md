@@ -3,7 +3,7 @@
 The [GitHub Actions workflow](../../../.github/workflows/bus-booking-zap-passive.yml)
 runs on pull requests into `main` and on demand. It builds the checked-out backend
 and gateway with the project's Compose files. The test overlay starts disposable
-PostgreSQL, Mailpit and Redis, binds the gateway and Mailpit to random loopback ports,
+PostgreSQL, Mailpit and Redis, binds the gateway to a random loopback port, keeps Mailpit on the internal data network,
 and enables a throwaway bootstrap account. HTTPS is verified with the fixture
 certificate. The CORS checks use a configured fixture origin.
 

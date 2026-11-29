@@ -156,7 +156,7 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--openapi", type=Path, required=True)
     parser.add_argument("--gateway-port", type=int, required=True)
-    parser.add_argument("--mail-port", type=int, required=True)
+    parser.add_argument("--backend-container", required=True)
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -168,7 +168,7 @@ def main():
         if not declared:
             raise CheckError("Empty business API inventory")
         receipt["openapiSha256"] = sha256(source).hexdigest()
-        api = Gateway(args.gateway_port, args.mail_port, args.scratch / "gateway.pem", declared, receipt)
+        api = Gateway(args.gateway_port, args.backend_container, args.scratch / "gateway.pem", declared, receipt)
         exercise(api)
         receipt["stage"] = "passive"
         scan(args.scratch, api, receipt)

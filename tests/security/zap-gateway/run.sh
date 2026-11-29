@@ -29,7 +29,7 @@ finish() {
     local code=$?
     trap - EXIT
     if $started; then
-        if ! compose down -v --remove-orphans --timeout 10 >"$work/cleanup.log" 2>&1; then
+        if ! compose down -v --remove-orphans --rmi local --timeout 10 >"$work/cleanup.log" 2>&1; then
             stage=cleanup
             code=2
         fi
@@ -72,6 +72,28 @@ export GATEWAY_TLS_KEYSTORE_PASSWORD=$(openssl rand -hex 24)
 export GATEWAY_TLS_KEYSTORE_FILE="$work/gateway.p12"
 export GATEWAY_HSTS_MAX_AGE_SECONDS=300
 export CORS_ALLOWED_ORIGINS=https://frontend.example.test
+# Keep the same fixed-gateway trust boundary on a project-specific subnet.
+BB_ZAP_APP_PREFIX=$(python3 - <<'PYTHON'
+import ipaddress
+import json
+import subprocess
+
+ids = subprocess.check_output(["docker", "network", "ls", "-q"], text=True).split()
+networks = json.loads(subprocess.check_output(["docker", "network", "inspect", *ids], text=True))
+used = [ipaddress.ip_network(config["Subnet"]) for network in networks
+        for config in network["IPAM"].get("Config") or [] if "Subnet" in config]
+for number in range(1, 255):
+    candidate = ipaddress.ip_network(f"10.214.{number}.0/24")
+    if all(not candidate.overlaps(network) for network in used):
+        print(f"10.214.{number}")
+        break
+else:
+    raise SystemExit("No free fixture app subnet")
+PYTHON
+)
+export BB_ZAP_APP_PREFIX
+BB_ZAP_PROXY_REGEX=$(printf '%s.10' "$BB_ZAP_APP_PREFIX" | sed 's/\./\\./g')
+export BB_ZAP_PROXY_REGEX
 
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>"$work/openssl.log" |
     openssl pkcs8 -topk8 -nocrypt -outform DER -out "$work/jwt.der"
@@ -86,15 +108,15 @@ keytool -exportcert -rfc -alias gateway -keystore "$GATEWAY_TLS_KEYSTORE_FILE" \
 chmod 644 "$GATEWAY_TLS_KEYSTORE_FILE"
 
 stage=compose-build
+started=true
 compose build >"$work/build.log" 2>&1
 stage=compose-start
-started=true
 compose up --no-build -d --wait --wait-timeout 180 >"$work/compose.log" 2>&1
 gateway=$(compose port gateway 8443)
-mailpit=$(compose port mailpit 8025)
-[[ "$gateway" =~ ^127\.0\.0\.1:[0-9]+$ && "$mailpit" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+backend=$(compose ps -q backend)
+[[ "$gateway" =~ ^127\.0\.0\.1:[0-9]+$ && "$backend" =~ ^[a-f0-9]{64}$ ]]
 
 stage=passive
 python3 "$suite/gate.py" --revision "$revision" --openapi "$root/docs/openapi.json" \
-    --gateway-port "${gateway##*:}" --mail-port "${mailpit##*:}" \
+    --gateway-port "${gateway##*:}" --backend-container "$backend" \
     --scratch "$work" --output "$out" </dev/null

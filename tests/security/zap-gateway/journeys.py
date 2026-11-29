@@ -1,11 +1,12 @@
 """Send fixed contract tests through the local gateway and record their HTTPS exchanges."""
 from datetime import datetime, timedelta
-from http.client import HTTPConnection, HTTPSConnection
+from http.client import HTTPSConnection
 import json
 import os
 import re
 import secrets
 import ssl
+import subprocess
 from time import monotonic, sleep
 from urllib.parse import parse_qsl, urlsplit
 from zoneinfo import ZoneInfo
@@ -13,7 +14,7 @@ from zoneinfo import ZoneInfo
 ORIGIN = "https://127.0.0.1"
 FRONTEND = "https://frontend.example.test"
 PHONE = "0901234567"
-HSTS = "max-age=300"
+HSTS = "max-age=300; includeSubDomains"
 ADMIN = "/api/admin"
 AUTH = "/api/auth"
 SELF_CHECK = "/_zap_fixture_control"
@@ -54,9 +55,9 @@ def har_entry(method, path, request_headers, body, status, reason, response_head
 
 
 class Gateway:
-    def __init__(self, gateway_port, mail_port, cert, operations, receipt):
+    def __init__(self, gateway_port, backend, cert, operations, receipt):
         self.gateway_port = gateway_port
-        self.mail_port = mail_port
+        self.backend = backend
         self.tls = ssl.create_default_context(cafile=str(cert))
         self.operations = operations
         self.cases = receipt["cases"]
@@ -135,15 +136,10 @@ class Gateway:
     def otp(self, email):
         deadline = monotonic() + 20
         while monotonic() < deadline:
-            connection = HTTPConnection("127.0.0.1", self.mail_port, timeout=5)
-            try:
-                connection.request("GET", "/api/v1/messages")
-                response = connection.getresponse()
-                if response.status != 200:
-                    raise CheckError("Mailpit HTTP failed")
-                inbox = json.loads(response.read())
-            finally:
-                connection.close()
+            response = subprocess.check_output(
+                ["docker", "exec", self.backend, "curl", "--silent", "--fail", "--max-time", "5",
+                 "http://mailpit:8025/api/v1/messages"], stderr=subprocess.DEVNULL, timeout=10)
+            inbox = json.loads(response)
             for message in inbox["messages"]:
                 if any(recipient["Address"] == email for recipient in message["To"]):
                     match = re.search(r"(?<![0-9])[0-9]{6}(?![0-9])", message["Snippet"])
