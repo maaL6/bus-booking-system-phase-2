@@ -1,0 +1,32 @@
+env:
+  contexts:
+    - name: bus-booking-gateway
+      urls:
+        - https://127.0.0.1
+  parameters:
+    failOnError: true
+    failOnWarning: true
+jobs:
+  - type: passiveScan-config
+    parameters:
+      scanOnlyInScope: true
+  - type: import
+    parameters:
+      type: har
+      fileName: /zap/wrk/traffic.har
+      sendRequests: false
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 5
+  - type: export
+    parameters:
+      context: bus-booking-gateway
+      type: har
+      source: history
+      fileName: /zap/wrk/processed.har
+  - type: report
+    parameters:
+      template: traditional-json
+      reportDir: /zap/wrk
+      reportFile: alerts.json
+      reportTitle: Bus Booking gateway passive scan
