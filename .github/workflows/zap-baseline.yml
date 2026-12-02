@@ -11,7 +11,7 @@ permissions:
 jobs:
   baseline:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Create temporary test credentials
@@ -28,12 +28,45 @@ jobs:
           } > /tmp/zap-ci.env
           rm /tmp/zap-key.pem
       - name: Start isolated stack
-        run: docker compose --env-file /tmp/zap-ci.env up -d --build --wait --wait-timeout 240
+        run: docker compose -f compose.yaml -f compose.dev.yaml --env-file /tmp/zap-ci.env up -d --build --wait --wait-timeout 240
       - name: Run passive baseline against gateway
         run: |
           mkdir -p zap-report
           chmod 777 zap-report
           docker run --rm --network host -v "$PWD/zap-report:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t http://localhost:8080/ -m 1 -T 3 -I -r report.html -J report.json
+      - name: Run active OpenAPI scan against test backend
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          docker run -d --name zap-active --network host ghcr.io/zaproxy/zaproxy:stable zap.sh -daemon -host 127.0.0.1 -port 8090 -config api.disablekey=true
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8090/JSON/core/view/version/ >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8086/v3/api-docs -o /tmp/openapi.json
+          python3 -c 'import json; d=json.load(open("/tmp/openapi.json")); assert d.get("paths"), "OpenAPI has no paths"'
+          curl -fsSG http://127.0.0.1:8090/JSON/openapi/action/importUrl/ --data-urlencode 'url=http://127.0.0.1:8086/v3/api-docs' > /tmp/zap-import.json
+          python3 -c 'import json; d=json.load(open("/tmp/zap-import.json")); assert "importUrl" in d, d'
+          curl -fsSG http://127.0.0.1:8090/JSON/ascan/action/scan/ --data-urlencode 'url=http://127.0.0.1:8086' --data-urlencode 'recurse=true' > /tmp/zap-scan.json
+          scan_id=$(python3 -c 'import json; print(json.load(open("/tmp/zap-scan.json"))["scan"])')
+          echo "Active scan ID: $scan_id"
+          for i in $(seq 1 180); do
+            status=$(curl -fsSG http://127.0.0.1:8090/JSON/ascan/view/status/ --data-urlencode "scanId=$scan_id" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')
+            echo "Active scan progress: $status%"
+            if [ "$status" = 100 ]; then exit 0; fi
+            sleep 10
+          done
+          echo 'Active scan timed out before completion' >&2
+          exit 1
+      - name: Collect active scan report
+        if: always()
+        run: |
+          if docker inspect zap-active >/dev/null 2>&1; then
+            curl -fsS http://127.0.0.1:8090/OTHER/core/other/htmlreport/ -o zap-report/active-report.html || true
+            curl -fsS http://127.0.0.1:8090/OTHER/core/other/jsonreport/ -o zap-report/active-report.json || true
+            curl -fsS http://127.0.0.1:8090/JSON/ascan/view/scans/ -o zap-report/active-scans.json || true
+            docker rm -f zap-active
+          fi
       - name: Upload ZAP report
         if: always()
         uses: actions/upload-artifact@v7
@@ -46,6 +79,6 @@ jobs:
         if: always()
         run: |
           if [ -f /tmp/zap-ci.env ]; then
-            docker compose --env-file /tmp/zap-ci.env down -v --remove-orphans
+            docker compose -f compose.yaml -f compose.dev.yaml --env-file /tmp/zap-ci.env down -v --remove-orphans
             rm -f /tmp/zap-ci.env
           fi
