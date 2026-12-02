@@ -1,0 +1,51 @@
+name: ZAP baseline
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/zap-hosted-ci]
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Create temporary test credentials
+        run: |
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /tmp/zap-key.pem 2>/dev/null
+          private=$(openssl pkcs8 -topk8 -nocrypt -in /tmp/zap-key.pem -outform DER | base64 -w 0)
+          public=$(openssl pkey -in /tmp/zap-key.pem -pubout -outform DER | base64 -w 0)
+          {
+            echo "DB_PASSWORD=$(openssl rand -hex 24)"
+            echo "EMAIL_OTP_SECRET=$(openssl rand -hex 32)"
+            echo "REDIS_EDGE_PASSWORD=$(openssl rand -hex 24)"
+            echo "JWT_PRIVATE_KEY=$private"
+            echo "JWT_PUBLIC_KEY=$public"
+          } > /tmp/zap-ci.env
+          rm /tmp/zap-key.pem
+      - name: Start isolated stack
+        run: docker compose --env-file /tmp/zap-ci.env up -d --build --wait --wait-timeout 240
+      - name: Run passive baseline against gateway
+        run: |
+          mkdir -p zap-report
+          chmod 777 zap-report
+          docker run --rm --network host -v "$PWD/zap-report:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t http://localhost:8080/ -m 1 -T 3 -I -r report.html -J report.json
+      - name: Upload ZAP report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: zap-baseline-report
+          path: zap-report/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Remove test stack
+        if: always()
+        run: |
+          if [ -f /tmp/zap-ci.env ]; then
+            docker compose --env-file /tmp/zap-ci.env down -v --remove-orphans
+            rm -f /tmp/zap-ci.env
+          fi
