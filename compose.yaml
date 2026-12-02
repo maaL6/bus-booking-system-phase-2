@@ -5,7 +5,7 @@
 #           store (no published port, password required; the backend cannot reach it)
 #   app   - internal: gateway -> backend; the gateway has the fixed address 172.28.10.10, which is
 #           the only proxy the backend trusts for X-Forwarded-For
-#   data  - internal: backend -> PostgreSQL and Mailpit
+#   data  - internal: backend -> PostgreSQL, redis-app and Mailpit
 services:
   gateway:
     build:
@@ -76,6 +76,32 @@ services:
       timeout: 3s
       retries: 10
 
+  # Application read/principal cache; only on the data network (isolated from redis-edge).
+  # Pure cache-aside: no persistence; evicts LRU/TTL keys cleanly instead of returning -OOM.
+  redis-app:
+    image: redis:7.4
+    restart: unless-stopped
+
+    environment:
+      REDIS_APP_PASSWORD: ${REDIS_APP_PASSWORD:?REDIS_APP_PASSWORD_required}
+      REDISCLI_AUTH: ${REDIS_APP_PASSWORD:?REDIS_APP_PASSWORD_required}
+
+    command:
+      - sh
+      - -c
+      - >-
+        exec redis-server --requirepass "$$REDIS_APP_PASSWORD" --save '' --appendonly no
+        --maxmemory 128mb --maxmemory-policy allkeys-lru
+
+    networks:
+      - data
+
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   postgres:
     image: postgres:16
     container_name: busbooking-db
@@ -128,6 +154,13 @@ services:
       AUTH_BCRYPT_MAX_CONCURRENT: ${AUTH_BCRYPT_MAX_CONCURRENT:-4}
       AUTH_BCRYPT_ACQUIRE_TIMEOUT_MS: ${AUTH_BCRYPT_ACQUIRE_TIMEOUT_MS:-100}
 
+      APP_CACHE_ENABLED: ${APP_CACHE_ENABLED:-true}
+      REDIS_APP_HOST: redis-app
+      REDIS_APP_PORT: 6379
+      REDIS_APP_PASSWORD: ${REDIS_APP_PASSWORD:?REDIS_APP_PASSWORD_required}
+      REDIS_APP_CONNECT_TIMEOUT_MS: ${REDIS_APP_CONNECT_TIMEOUT_MS:-100}
+      REDIS_APP_TIMEOUT_MS: ${REDIS_APP_TIMEOUT_MS:-100}
+
       SMTP_HOST: mailpit
       # The dev profile pins spring.mail.host=localhost; this environment variable takes precedence.
       SPRING_MAIL_HOST: mailpit
@@ -153,6 +186,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis-app:
+        condition: service_started
       mailpit:
         condition: service_started
 

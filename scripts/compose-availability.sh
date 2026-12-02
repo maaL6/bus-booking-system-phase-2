@@ -50,6 +50,7 @@ EMAIL_OTP_SECRET=""
 JWT_PRIVATE_KEY=""
 JWT_PUBLIC_KEY=""
 REDIS_EDGE_PASSWORD=""
+REDIS_APP_PASSWORD=""
 TEST_PASSWORD=""
 ACCESS_TOKEN=""
 SEEDED_TRIP_ID=""
@@ -62,7 +63,7 @@ redact() {
     local line secret
     while IFS= read -r line || [[ -n "$line" ]]; do
         for secret in "$DB_PASSWORD" "$EMAIL_OTP_SECRET" "$JWT_PRIVATE_KEY" "$ACCESS_TOKEN" "$TEST_PASSWORD" \
-                "$REDIS_EDGE_PASSWORD"; do
+                "$REDIS_EDGE_PASSWORD" "$REDIS_APP_PASSWORD"; do
             [[ -n "$secret" ]] && line="${line//"$secret"/<redacted>}"
         done
         printf '%s\n' "$line"
@@ -95,8 +96,8 @@ cleanup() {
     set +e
     if $STARTED; then
         if [[ $status -ne 0 || $FAILURES -ne 0 ]]; then
-            echo "---- last gateway, backend, postgres and redis-edge log lines ----"
-            run_bounded 30 compose logs --no-color --tail 60 gateway backend postgres redis-edge \
+            echo "---- last gateway, backend, postgres, redis-app and redis-edge log lines ----"
+            run_bounded 30 compose logs --no-color --tail 60 gateway backend postgres redis-app redis-edge \
                 >"$WORK_DIR/logs.txt" 2>&1
             redact <"$WORK_DIR/logs.txt"
         fi
@@ -188,11 +189,15 @@ assert_actuator_up() {
     return 0
 }
 
-gateway_log_count() {
-    local logs count
-    logs="$(run_bounded 30 compose logs --no-color gateway 2>/dev/null)" || return 1
-    count="$(printf '%s\n' "$logs" | grep -c -- "$1" || true)"
+service_log_count() {
+    local service=$1 pattern=$2 logs count
+    logs="$(run_bounded 30 compose logs --no-color "$service" 2>/dev/null)" || return 1
+    count="$(printf '%s\n' "$logs" | grep -c -- "$pattern" || true)"
     echo "${count:-0}"
+}
+
+gateway_log_count() {
+    service_log_count gateway "$1"
 }
 
 catalog_burst() {
@@ -277,6 +282,7 @@ rm -f "$WORK_DIR/jwt-private.der"
 [[ -n "$JWT_PRIVATE_KEY" && -n "$JWT_PUBLIC_KEY" ]] || { echo "could not generate JWT key pair" >&2; exit 1; }
 TEST_PASSWORD="Avail-$(openssl rand -hex 12 | tr -d '\r\n')"
 REDIS_EDGE_PASSWORD="$(openssl rand -hex 24 | tr -d '\r\n')"
+REDIS_APP_PASSWORD="$(openssl rand -hex 24 | tr -d '\r\n')"
 
 cat > "$WORK_DIR/avail.env" <<EOF
 DB_PASSWORD=$DB_PASSWORD
@@ -286,11 +292,13 @@ JWT_PUBLIC_KEY=$JWT_PUBLIC_KEY
 JWT_ISSUER=busbooking
 CORS_ALLOWED_ORIGINS=
 REDIS_EDGE_PASSWORD=$REDIS_EDGE_PASSWORD
+REDIS_APP_PASSWORD=$REDIS_APP_PASSWORD
 EOF
-export DB_PASSWORD EMAIL_OTP_SECRET JWT_PRIVATE_KEY JWT_PUBLIC_KEY REDIS_EDGE_PASSWORD
+export DB_PASSWORD EMAIL_OTP_SECRET JWT_PRIVATE_KEY JWT_PUBLIC_KEY REDIS_EDGE_PASSWORD REDIS_APP_PASSWORD
 export JWT_ISSUER=busbooking
 export CORS_ALLOWED_ORIGINS=""
-unset DB_LOCK_TIMEOUT_MS DB_STATEMENT_TIMEOUT_MS DB_POOL_TIMEOUT_MS GATEWAY_RATE_LIMIT_ENABLED REDIS_EDGE_TIMEOUT_MS
+unset DB_LOCK_TIMEOUT_MS DB_STATEMENT_TIMEOUT_MS DB_POOL_TIMEOUT_MS GATEWAY_RATE_LIMIT_ENABLED REDIS_EDGE_TIMEOUT_MS \
+    APP_CACHE_ENABLED REDIS_APP_CONNECT_TIMEOUT_MS REDIS_APP_TIMEOUT_MS
 unset COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME
 
 echo "Project $PROJECT"
@@ -591,9 +599,11 @@ $backend_down_ok && $backend_recovered \
     && pass "6b full backend outage: 503 UPSTREAM_UNAVAILABLE + Retry-After: 1 <=4s, no leak; recovered -> 200" \
     || fail "6b full backend outage and recovery"
 
-# 7. PostgreSQL outage & recovery: liveness stays UP, readiness becomes 503 DOWN, auto-recovers without backend restart.
+# 7. PostgreSQL outage & recovery: liveness stays UP, readiness becomes 503 DOWN, uncached DB fails fast, warm cache stays UP, auto-recovers.
 pg_down_ok=true
 pg_recovered=false
+# Warm the trip-list cache just before stopping PostgreSQL so we verify both warm read survival and uncached DB fast-fail.
+[[ "$(http_status "$GATEWAY_URL/api/trips")" == 200 ]] || pg_down_ok=false
 if run_bounded 60 compose stop postgres >/dev/null 2>&1; then
     assert_actuator_up backend 8085 /actuator/health/liveness || pg_down_ok=false
 
@@ -609,11 +619,17 @@ if run_bounded 60 compose stop postgres >/dev/null 2>&1; then
         pg_down_ok=false
     fi
 
+    warm_status="$(http_status "$GATEWAY_URL/api/trips")"
+    if [[ "$warm_status" != 200 ]]; then
+        echo "      cached GET /api/trips while postgres down: status=$warm_status (expected 200)"
+        pg_down_ok=false
+    fi
+
     started=$(date +%s)
-    api_status="$(http_status "$GATEWAY_URL/api/trips")"
+    api_status="$(http_status "$GATEWAY_URL/api/trips/999999")"
     elapsed=$(( $(date +%s) - started ))
     if [[ ( "$api_status" != 503 && "$api_status" != 504 ) || $elapsed -gt 6 ]]; then
-        echo "      GET /api/trips while postgres down: status=$api_status elapsed=${elapsed}s (expected 503/504 <=6s)"
+        echo "      uncached GET /api/trips/999999 while postgres down: status=$api_status elapsed=${elapsed}s (expected 503/504 <=6s)"
         pg_down_ok=false
     fi
 else
@@ -714,6 +730,85 @@ if run_bounded 60 compose restart gateway >/dev/null 2>&1 \
 fi
 $gw_restart_ok && pass "9 gateway restart recovered to 200 and readiness UP in ${restart_elapsed}s" \
     || fail "9 gateway restart recovery"
+
+# 10. Redis app cache outage & recovery: reads + /api/auth/me stay 200 fail-open, readiness UP, recovers.
+app_redis_ok=true
+app_redis_recovered=false
+if $setup_ok; then
+    # Populate trip, location and principal caches, then confirm keys exist in redis-app.
+    [[ "$(http_status "$GATEWAY_URL/api/trips")" == 200 ]] || app_redis_ok=false
+    [[ "$(http_status "$GATEWAY_URL/api/trips/$SEEDED_TRIP_ID")" == 200 ]] || app_redis_ok=false
+    [[ "$(http_status "$GATEWAY_URL/api/locations")" == 200 ]] || app_redis_ok=false
+    [[ "$(http_status -H "Authorization: Bearer $ACCESS_TOKEN" "$GATEWAY_URL/api/auth/me")" == 200 ]] || app_redis_ok=false
+    app_keys="$(compose exec -T redis-app redis-cli --scan --pattern 'app:*' 2>/dev/null | head -n 5 || true)"
+    if [[ -z "$app_keys" ]]; then
+        echo "      expected cached app:* keys in redis-app before outage test"
+        app_redis_ok=false
+    fi
+
+    app_warn_before="$(service_log_count backend 'App cache unavailable')" || app_warn_before=""
+    app_rec_before="$(service_log_count backend 'App cache Redis recovered')" || app_rec_before=""
+    if [[ -z "$app_warn_before" || -z "$app_rec_before" ]]; then
+        echo "      could not read backend logs before stopping redis-app"
+        app_redis_ok=false
+    elif run_bounded 60 compose stop redis-app >/dev/null 2>&1; then
+        for path in /actuator/health /actuator/health/liveness /actuator/health/readiness; do
+            assert_actuator_up backend 8085 "$path" || app_redis_ok=false
+        done
+        for pass in 1 2; do
+            for req_url in "$GATEWAY_URL/api/trips" "$GATEWAY_URL/api/trips/$SEEDED_TRIP_ID" "$GATEWAY_URL/api/locations"; do
+                started=$(date +%s)
+                st="$(http_status "$req_url")"
+                elapsed=$(( $(date +%s) - started ))
+                if [[ "$st" != 200 || $elapsed -gt 2 ]]; then
+                    echo "      redis-app down GET $req_url (pass $pass): status=$st elapsed=${elapsed}s"
+                    app_redis_ok=false
+                fi
+            done
+        done
+        me_st="$(http_status -H "Authorization: Bearer $ACCESS_TOKEN" "$GATEWAY_URL/api/auth/me")"
+        [[ "$me_st" == 200 ]] || { echo "      redis-app down GET /api/auth/me: status=$me_st"; app_redis_ok=false; }
+
+        new_app_warn=false
+        for i in 1 2 3 4 5; do
+            app_warn_now="$(service_log_count backend 'App cache unavailable')" || app_warn_now=""
+            if [[ -n "$app_warn_now" && "$app_warn_now" -gt "$app_warn_before" ]]; then
+                new_app_warn=true
+                break
+            fi
+            sleep 1
+        done
+        $new_app_warn || { echo "      no fail-open warning logged by backend for redis-app outage"; app_redis_ok=false; }
+        if run_bounded 30 compose logs --no-color --tail 80 backend 2>/dev/null | grep -qF "$REDIS_APP_PASSWORD"; then
+            echo "      REDIS_APP_PASSWORD leaked in backend logs"
+            app_redis_ok=false
+        fi
+    else
+        echo "      could not stop redis-app"
+        app_redis_ok=false
+    fi
+
+    if run_bounded 120 compose start redis-app >/dev/null 2>&1 \
+            && run_bounded 120 compose up -d --wait --wait-timeout 60 redis-app >/dev/null 2>&1; then
+        # Wait past the 10s circuit-open window so the next request probes and closes the breaker.
+        sleep 11
+        for i in $(seq 1 15); do
+            [[ "$(http_status "$GATEWAY_URL/api/trips/$SEEDED_TRIP_ID")" == 200 ]] || true
+            [[ "$(http_status "$GATEWAY_URL/api/locations")" == 200 ]] || true
+            app_rec_now="$(service_log_count backend 'App cache Redis recovered')" || app_rec_now=""
+            if [[ -n "$app_rec_now" && "$app_rec_now" -gt "$app_rec_before" ]]; then
+                app_redis_recovered=true
+                break
+            fi
+            sleep 1
+        done
+    fi
+else
+    app_redis_ok=false
+fi
+$app_redis_ok && $app_redis_recovered \
+    && pass "10 redis-app outage: fail-open 200 <=2s, readiness UP; recovered -> cache active again" \
+    || fail "10 redis-app cache fail-open and recovery"
 
 COMPLETED=true
 if [[ $FAILURES -eq 0 ]]; then
