@@ -10,17 +10,21 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import tools.jackson.databind.ObjectMapper;
 import com.example.busbooking.business.command.SaveTripCommand;
 import com.example.busbooking.domain.exception.*;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import static org.assertj.core.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -228,6 +232,10 @@ class AdminManagementIntegrationTest {
     // Hold a real transaction open, then observe the competing PostgreSQL connection waiting on
     // its row lock before allowing commit. No sleep-based assumptions about thread scheduling.
     Throwable compete(Runnable holder, Supplier<?> contender) throws Exception {
+        return compete(holder, tx -> contender.get());
+    }
+
+    Throwable compete(Runnable holder, Consumer<TransactionStatus> contender) throws Exception {
         var held = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         String applicationName = "admin-race-" + suffix;
@@ -246,9 +254,9 @@ class AdminManagementIntegrationTest {
             assertThat(held.await(10, TimeUnit.SECONDS)).as("Holder acquired lock").isTrue();
             Future<Throwable> second = pool.submit(() -> {
                 try {
-                    new TransactionTemplate(transactionManager).execute(tx -> {
+                    new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
                         jdbc.queryForObject("SELECT set_config('application_name', ?, true)", String.class, applicationName);
-                        return contender.get();
+                        contender.accept(tx);
                     });
                     return null;
                 } catch (RuntimeException error) {
@@ -341,20 +349,47 @@ class AdminManagementIntegrationTest {
 
     @Test @Tag("concurrency") void bookingWaitsForCancellationAndCannotBookCancelledTrip() throws Exception {
         Long id = createTrip();
-        Throwable failure = compete(() -> trips.cancel(id),
-                () -> bookings.create(user, id, "Passenger", "0901234567", 1, null));
-        assertThat(failure).isInstanceOf(BusinessException.class);
+        assertThat(compete(
+                () -> assertDoesNotThrow(() -> mvc.perform(delete("/api/admin/trips/" + id)
+                                .header("Authorization", token(admin)))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.status").value("CANCELLED"))),
+                tx -> {
+                    assertDoesNotThrow(() -> mvc.perform(bookingRequest(id))
+                            .andExpect(status().isBadRequest())
+                            .andExpect(jsonPath("$.error").value("BUSINESS_ERROR")));
+                    // MockMvc renders the service exception as HTTP. The outer test transaction
+                    // joined by the service still needs to roll back.
+                    if (tx.isRollbackOnly()) tx.setRollbackOnly();
+                })).isNull();
         assertThat(jdbc.queryForObject("SELECT status FROM trips WHERE id = ?", String.class, id)).isEqualTo("CANCELLED");
         assertSeatInvariant(id, 10, 0);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM bookings WHERE trip_id = ?", Long.class, id)).isZero();
     }
 
     @Test @Tag("concurrency") void cancellationWaitsForBookingAndThenRejectsConfirmedBooking() throws Exception {
         Long id = createTrip();
-        Throwable failure = compete(() -> bookings.create(user, id, "Passenger", "0901234567", 1, null),
-                () -> trips.cancel(id));
-        assertThat(failure).isInstanceOf(TripConflictException.class);
+        assertThat(compete(
+                () -> assertDoesNotThrow(() -> mvc.perform(bookingRequest(id))
+                        .andExpect(status().isCreated())
+                        .andExpect(jsonPath("$.status").value("CONFIRMED"))),
+                tx -> {
+                    assertDoesNotThrow(() -> mvc.perform(delete("/api/admin/trips/" + id)
+                                    .header("Authorization", token(admin)))
+                            .andExpect(status().isConflict())
+                            .andExpect(jsonPath("$.error").value("TRIP_CONFLICT")));
+                    if (tx.isRollbackOnly()) tx.setRollbackOnly();
+                })).isNull();
         assertThat(jdbc.queryForObject("SELECT status FROM trips WHERE id = ?", String.class, id)).isEqualTo("SCHEDULED");
         assertSeatInvariant(id, 10, 1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM bookings WHERE trip_id = ?", Long.class, id)).isEqualTo(1);
+    }
+
+    private MockHttpServletRequestBuilder bookingRequest(Long tripId) {
+        return post("/api/bookings").header("Authorization", token(user)).contentType(APPLICATION_JSON)
+                .content("""
+                        {"tripId":%d,"passengerName":"Passenger","passengerPhone":"0901234567","quantity":1}
+                        """.formatted(tripId));
     }
 
     @Test @Tag("concurrency") void twoDifferentUsersCannotBookTheFinalSeat() throws Exception {
