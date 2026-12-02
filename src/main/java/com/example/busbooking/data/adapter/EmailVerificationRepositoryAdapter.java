@@ -72,12 +72,18 @@ public class EmailVerificationRepositoryAdapter implements EmailVerificationRepo
     @Override
     @Transactional
     public ResendResult replace(String email, String digest, Instant now, Instant expiresAt, Duration cooldown) {
+        return replaceAndIdentify(email, digest, now, expiresAt, cooldown).result();
+    }
+
+    @Override
+    @Transactional
+    public ResendOutcome replaceAndIdentify(String email, String digest, Instant now, Instant expiresAt, Duration cooldown) {
         List<Challenge> rows = lock(email);
-        if (rows.isEmpty()) { return ResendResult.IGNORED; }
+        if (rows.isEmpty()) { return new ResendOutcome(ResendResult.IGNORED, null); }
         Challenge challenge = rows.getFirst();
-        if (challenge.verified() || !challenge.active()) { return ResendResult.IGNORED; }
+        if (challenge.verified() || !challenge.active()) { return new ResendOutcome(ResendResult.IGNORED, null); }
         if (challenge.sentAt() != null && now.isBefore(challenge.sentAt().plus(cooldown))) {
-            return ResendResult.TOO_SOON;
+            return new ResendOutcome(ResendResult.TOO_SOON, null);
         }
         jdbc.update("""
                 INSERT INTO email_verifications(user_id, code_hash, sent_at, expires_at)
@@ -86,7 +92,7 @@ public class EmailVerificationRepositoryAdapter implements EmailVerificationRepo
                 SET code_hash = EXCLUDED.code_hash, sent_at = EXCLUDED.sent_at,
                     expires_at = EXCLUDED.expires_at, failed_attempts = 0
                 """, challenge.userId(), digest, Timestamp.from(now), Timestamp.from(expiresAt));
-        return ResendResult.REPLACED;
+        return new ResendOutcome(ResendResult.REPLACED, challenge.userId());
     }
 
     private List<Challenge> lock(String email) {
