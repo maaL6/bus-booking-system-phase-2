@@ -1,7 +1,7 @@
 # 10. Kế hoạch nâng cấp và kết quả đo Availability
 
 > **Trạng thái hiện tại (2026-12-02, nhánh `availability`, commit nền `f75202b`):**
-> **Đã hoàn thành đo Baseline (Trước nâng cấp) và triển khai + đo kiểm Bước 1 (Multi-instance Backend + Graceful Shutdown + Gateway Load Balancing & Failover `GET`).** Chưa triển khai Bước 2–4.
+> **Đã hoàn thành đo Baseline (Trước nâng cấp), triển khai + đo kiểm Bước 1 (Multi-instance Backend + Graceful Shutdown + Gateway Load Balancing & Failover `GET`) và Bước 2 (DB Transient Retry + BCrypt Bulkhead).** Chưa triển khai Bước 3–4.
 > Tài liệu này ghi lại kết quả Baseline thực tế, lộ trình các bước nâng cấp Availability và bảng đối chiếu Trước / Sau cho từng bước.
 
 ---
@@ -85,14 +85,17 @@ Mỗi bước dưới đây sau khi triển khai đều phải **chạy lại đ
     - Log gateway ghi nhận `BackendRegistry` tự phát hiện `http://172.28.10.2:8085` unready khi restart và tự đưa lại vào pool sau ~15s khi ready trở lại.
 
 ### Bước 2 — Chịu lỗi nội bộ Backend (DB Transient Retry + Bulkhead BCrypt/DB)
-- **Trạng thái:** *Chưa triển khai*
-- **Thay đổi dự kiến:**
-  1. Thêm `@Retryable` (tối đa 2 lần, backoff ngắn) cho lỗi deadlock / serialization (`40001`, `40P01`) trên đường ghi đặt vé/hủy vé.
-  2. Thêm Bulkhead (`@ConcurrencyLimit` hoặc semaphore) giới hạn số phép băm BCrypt đồng thời để flood `login` không chiếm hết CPU của `GET /api/trips` và `POST /api/bookings`.
-  3. *(Khuyến nghị khi scale nhanh)* Tách bước chạy Flyway thành job/container chạy trước khi nâng replica backend.
-- **Thử nghiệm sau Bước 2:**
-  - Bắn burst `POST /api/auth/login` đồng thời với `availability-probe.sh` (`A0`) để kiểm tra độ trễ `p95` của đường đọc không bị suy giảm mạnh; kiểm tra retry deadlock trên bài tranh chấp ghế.
-- **Kết quả thực tế sau Bước 2:** *(Chưa đo — điền sau khi hoàn thành Bước 2)*
+- **Trạng thái:** **Đã triển khai và đo kiểm** (chỉ giữ lại mục tách Flyway job cho lúc scale nhanh nhiều replica cùng khởi động).
+- **Thay đổi đã thực hiện:**
+  1. **Transient DB Concurrency Retry ngoài `@Transactional`:** Thêm [TransientDatabaseRetryConfig.java](file:///D:/demo/bus-booking-system-phase-2/src/main/java/com/example/busbooking/config/TransientDatabaseRetryConfig.java) dùng `DefaultPointcutAdvisor` (`Ordered.HIGHEST_PRECEDENCE`) bọc ngoài `BookingService.create` và `BookingService.cancel`; thử lại tối đa `booking.transient-retry.max-retries=2` lần với backoff `booking.transient-retry.backoff-ms=50` ms (`50 ms`, `100 ms`) chỉ khi chuỗi nguyên nhân có `SQLException` với SQLState `40P01` (deadlock) hoặc `40001` (serialization failure). Không retry `55P03` (`lock_timeout`), `57014` (`statement_timeout`) hay cạn connection pool để giữ cơ chế fast-fail `503 SERVICE_BUSY` (đã có bài test đơn vị ở [TransientDatabaseRetryConfigTest.java](file:///D:/demo/bus-booking-system-phase-2/src/test/java/com/example/busbooking/config/TransientDatabaseRetryConfigTest.java)).
+  2. **Bulkhead BCrypt bảo vệ CPU đường đọc/đặt vé:** Thêm [ServiceBusyException.java](file:///D:/demo/bus-booking-system-phase-2/src/main/java/com/example/busbooking/domain/exception/ServiceBusyException.java), cấu hình `Semaphore` công bằng (`fair=true`) trong [BCryptPasswordHasher.java](file:///D:/demo/bus-booking-system-phase-2/src/main/java/com/example/busbooking/security/BCryptPasswordHasher.java) với `auth.bcrypt.bulkhead-enabled=true`, `auth.bcrypt.max-concurrent=4`, `auth.bcrypt.acquire-timeout-ms=100` (kiểm tra độ dài/định dạng hash trước khi lấy permit; nhả permit trong `finally`), và xử lý tại [GlobalExceptionHandler.java](file:///D:/demo/bus-booking-system-phase-2/src/main/java/com/example/busbooking/exception/GlobalExceptionHandler.java) trả HTTP `503 SERVICE_BUSY` + `Retry-After: 1` (đã cấu hình qua [application.properties](file:///D:/demo/bus-booking-system-phase-2/src/main/resources/application.properties) và [compose.yaml](file:///D:/demo/bus-booking-system-phase-2/compose.yaml), test tại [BCryptBulkheadTest.java](file:///D:/demo/bus-booking-system-phase-2/src/test/java/com/example/busbooking/security/BCryptBulkheadTest.java) và [ServiceBusyExceptionHandlerTest.java](file:///D:/demo/bus-booking-system-phase-2/src/test/java/com/example/busbooking/exception/ServiceBusyExceptionHandlerTest.java)).
+  3. *(Chưa làm — tùy chọn khi scale nhanh)* Tách bước chạy Flyway thành job/container chạy trước khi nâng replica backend.
+- **Kết quả kiểm thử & đo kiểm sau Bước 2:**
+  - **Backend unit + integration (`./mvnw verify`):** **`389/389` PASS** (`0` Failures, `0` Errors, `0` Skipped — chạy với PostgreSQL 16 test trên port `55433`, bao gồm cả `DatabaseTimeoutIntegrationTest`, `BCryptBulkheadTest`, `ServiceBusyExceptionHandlerTest`, `TransientDatabaseRetryConfigTest`).
+  - **Bộ 10 kịch bản chịu lỗi ([compose-availability.sh](file:///D:/demo/bus-booking-system-phase-2/scripts/compose-availability.sh)):** **`10/10 PASS`** (kịch bản `8` DB lock contention tiếp tục trả nhanh `503 SERVICE_BUSY` + `Retry-After: 1` và retry cùng `Idempotency-Key` thành `201 Created` sau khi nhả lock).
+  - **Đo A/B dưới burst login (`24` luồng `POST /api/auth/login` liên tục song song `availability-probe.sh --duration 20 --interval-ms 250 --min-availability 0`, 2 backend, tắt rate-limit tạm thời để ép thẳng tới lớp BCrypt):**
+    - **Trước (tắt bulkhead, `AUTH_BCRYPT_BULKHEAD_ENABLED=false`):** `GET /api/trips` `17/17` (`100.00%`), `min=22.90 ms`, `avg=65.28 ms`, **`p95=264.90 ms`**, `max=264.90 ms` (login flood: `1029` req, `HTTP 401: 1029`).
+    - **Sau (bật bulkhead, `max=4`, `wait=100ms`):** `GET /api/trips` `18/18` (`100.00%`), `min=18.06 ms`, `avg=43.30 ms`, **`p95=81.25 ms`**, `max=81.25 ms` — **giảm độ trễ `p95` đường đọc >3 lần** (login flood: `942` req, `HTTP 401: 941`, `HTTP 503: 1`).
 
 ### Bước 3 — Redis App (`Cache-Aside`, Fail-Open) cho Đường đọc & Principal
 - **Trạng thái:** *Chưa triển khai*
@@ -121,11 +124,11 @@ Mỗi bước dưới đây sau khi triển khai đều phải **chạy lại đ
 
 ## 10.4. Bảng tổng hợp đối chiếu Trước vs. Sau (Tracking Matrix)
 
-| Kịch bản / Chỉ số | Baseline (Trước nâng cấp) | Sau Bước 1 (Multi-backend + Retry + Graceful) | Sau Bước 2–3 (+ Bulkhead + Redis App) | Sau Bước 4 (+ Outbox/RabbitMQ) |
-|---|---|---|---|---|
-| **Bộ test chịu lỗi** (`compose-availability.sh`) | **9/9 PASS** | **10/10 PASS** *(bao gồm `6a` tắt 1/2 backend vẫn `200`)* | *Chờ triển khai* | *Chờ triển khai* |
-| **A0 — Bình thường** (`250ms`, `30s`) | **100.00%**, `p95 = 77.72 ms` | **100.00%**, `p95 = 97.21 ms` | *Chờ đo* | *Chờ đo* |
-| **A1 — Restart / tắt 1 `backend`** (trung vị 3 lượt) | **73.68%**, `30` lỗi `5xx`, `p95 = 125.99 ms`, `max = 1022.93 ms` | **`100.00%`, `0` lỗi `5xx`**, trung vị `p95 = 177.01 ms`, `max = 309.98 ms` *(rolling 2 node: `100.00%`, `0` lỗi `5xx`)* | *Chờ đo* | *Chờ đo* |
-| **A2 — Restart `gateway`** (`30s`, `250ms`) | **80.00%**, `24` lỗi `Conn/Timeout` | *Chờ đo* | *Chờ đo* | *Chờ đo* |
-| **A3 — `mailpit` dừng + `POST /api/auth/register`** | **`503 EMAIL_DELIVERY_UNAVAILABLE`** (`0.643 s`) | *Chờ đo* | *Chờ đo* | *Mục tiêu: `201 Created` (`< 200 ms`)* |
-| **Mất `redis-app`** *(mới từ Bước 3)* | *(Chưa có)* | *(Chưa có)* | *Mục tiêu: `100%` (`200`), readiness `UP`* | *Chờ đo* |
+| Kịch bản / Chỉ số | Baseline (Trước nâng cấp) | Sau Bước 1 (Multi-backend + Retry + Graceful) | Sau Bước 2 (+ DB Retry + BCrypt Bulkhead) | Sau Bước 3 (+ Redis App) | Sau Bước 4 (+ Outbox/RabbitMQ) |
+|---|---|---|---|---|---|
+| **Bộ test chịu lỗi** (`compose-availability.sh`) | **9/9 PASS** | **10/10 PASS** *(bao gồm `6a` tắt 1/2 backend vẫn `200`)* | **10/10 PASS** *(test backend `389/389 PASS`)* | *Chờ triển khai* | *Chờ triển khai* |
+| **A0 — Bình thường** (`250ms`, `30s`) | **100.00%**, `p95 = 77.72 ms` | **100.00%**, `p95 = 97.21 ms` | *(Đo A/B dưới burst login: `p95` giảm từ `264.90 ms` xuống **`81.25 ms`**)* | *Chờ đo* | *Chờ đo* |
+| **A1 — Restart / tắt 1 `backend`** (trung vị 3 lượt) | **73.68%**, `30` lỗi `5xx`, `p95 = 125.99 ms`, `max = 1022.93 ms` | **`100.00%`, `0` lỗi `5xx`**, trung vị `p95 = 177.01 ms`, `max = 309.98 ms` *(rolling 2 node: `100.00%`, `0` lỗi `5xx`)* | *(Kế thừa failover Bước 1; chưa đo riêng `A1` mới)* | *Chờ đo* | *Chờ đo* |
+| **A2 — Restart `gateway`** (`30s`, `250ms`) | **80.00%**, `24` lỗi `Conn/Timeout` | *Chờ đo* | *Chờ đo* | *Chờ đo* | *Chờ đo* |
+| **A3 — `mailpit` dừng + `POST /api/auth/register`** | **`503 EMAIL_DELIVERY_UNAVAILABLE`** (`0.643 s`) | *Chờ đo* | *Chờ đo* | *Chờ đo* | *Mục tiêu: `201 Created` (`< 200 ms`)* |
+| **Mất `redis-app`** *(mới từ Bước 3)* | *(Chưa có)* | *(Chưa có)* | *(Chưa có)* | *Mục tiêu: `100%` (`200`), readiness `UP`* | *Chờ đo* |
