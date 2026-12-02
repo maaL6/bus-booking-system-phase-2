@@ -4,6 +4,8 @@ import com.example.busbooking.gateway.edge.GatewayTlsProperties;
 import com.example.busbooking.gateway.edge.MaxBodySizeGatewayFilterFactory;
 import com.example.busbooking.gateway.jwt.EdgeJwtProperties;
 import com.example.busbooking.gateway.ratelimit.EdgeRateLimitGatewayFilterFactory;
+import com.example.busbooking.gateway.upstream.BackendProperties;
+import java.security.Security;
 import java.time.Clock;
 import java.time.Duration;
 import org.springframework.beans.factory.annotation.Value;
@@ -20,8 +22,14 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.http.HttpMethod;
 
 @SpringBootApplication
-@EnableConfigurationProperties({EdgeJwtProperties.class, GatewayTlsProperties.class})
+@EnableConfigurationProperties({EdgeJwtProperties.class, GatewayTlsProperties.class, BackendProperties.class})
 public class GatewayApplication {
+
+    static {
+        // Keep JVM DNS cache short so multi-replica backend IP changes in Docker DNS are picked up quickly.
+        Security.setProperty("networkaddress.cache.ttl", "1");
+        Security.setProperty("networkaddress.cache.negative.ttl", "1");
+    }
 
     public static void main(String[] args) {
         SpringApplication.run(GatewayApplication.class, args);

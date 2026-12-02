@@ -11,5 +11,11 @@ public interface EmailVerificationRepository {
     boolean verify(String email, String digest, Clock clock, int maxAttempts);
     ResendResult replace(String email, String digest, Instant now, Instant expiresAt, Duration cooldown);
 
+    default ResendOutcome replaceAndIdentify(String email, String digest, Instant now, Instant expiresAt, Duration cooldown) {
+        return new ResendOutcome(replace(email, digest, now, expiresAt, cooldown), null);
+    }
+
     enum ResendResult { REPLACED, IGNORED, TOO_SOON }
+
+    record ResendOutcome(ResendResult result, Long userId) {}
 }

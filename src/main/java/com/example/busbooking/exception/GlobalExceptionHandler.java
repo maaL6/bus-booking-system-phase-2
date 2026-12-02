@@ -157,6 +157,16 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return reply(request, 409, "INSUFFICIENT_SEATS", error.getMessage(), Map.of(), new HttpHeaders());
     }
 
+    @ExceptionHandler(ServiceBusyException.class)
+    public ResponseEntity<Object> serviceBusy(ServiceBusyException error, WebRequest request) {
+        var servletRequest = ((ServletWebRequest) request).getRequest();
+        log.warn("{}: {} {} rejected by {} bulkhead", DatabaseBusy.CODE,
+                servletRequest.getMethod(), servletRequest.getRequestURI(), error.getBulkhead());
+        HttpHeaders headers = new HttpHeaders();
+        headers.set(HttpHeaders.RETRY_AFTER, DatabaseBusy.RETRY_AFTER_SECONDS);
+        return reply(request, DatabaseBusy.STATUS, DatabaseBusy.CODE, DatabaseBusy.MESSAGE, Map.of(), headers);
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Object> unexpected(Exception error, WebRequest request) {
         if (DatabaseBusy.matches(error)) {

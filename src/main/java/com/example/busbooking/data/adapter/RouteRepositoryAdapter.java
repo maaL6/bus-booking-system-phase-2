@@ -1,6 +1,7 @@
 package com.example.busbooking.data.adapter;
 
 import com.example.busbooking.business.port.repository.RouteRepository;
+import com.example.busbooking.cache.AppCacheClient;
 import com.example.busbooking.data.entity.RouteEntity;
 import com.example.busbooking.data.mapper.RoutePersistenceMapper;
 import com.example.busbooking.data.repository.SpringDataRouteRepository;
@@ -9,6 +10,7 @@ import com.example.busbooking.domain.exception.DuplicateRouteException;
 import com.example.busbooking.domain.exception.ResourceNotFoundException;
 import com.example.busbooking.domain.model.Route;
 import jakarta.persistence.EntityManager;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
 import java.util.List;
@@ -19,12 +21,20 @@ public class RouteRepositoryAdapter implements RouteRepository {
     private final SpringDataRouteRepository repository;
     private final RoutePersistenceMapper mapper;
     private final EntityManager entityManager;
+    private final AppCacheClient cache;
 
     public RouteRepositoryAdapter(SpringDataRouteRepository repository, RoutePersistenceMapper mapper,
                                   EntityManager entityManager) {
+        this(repository, mapper, entityManager, AppCacheClient.noop());
+    }
+
+    @Autowired
+    public RouteRepositoryAdapter(SpringDataRouteRepository repository, RoutePersistenceMapper mapper,
+                                  EntityManager entityManager, AppCacheClient cache) {
         this.repository = repository;
         this.mapper = mapper;
         this.entityManager = entityManager;
+        this.cache = cache;
     }
 
     @Override
@@ -75,7 +85,9 @@ public class RouteRepositoryAdapter implements RouteRepository {
             // Scalar foreign keys own the relationship columns. Refresh so an endpoint update does
             // not return already-initialized origin/destination associations from before the change.
             entityManager.refresh(entity);
-            return repository.findDetailedById(entity.getId()).map(mapper::toDomain).orElseThrow();
+            Route saved = repository.findDetailedById(entity.getId()).map(mapper::toDomain).orElseThrow();
+            cache.afterCommitInvalidateCatalog();
+            return saved;
         } catch (DataIntegrityViolationException error) {
             if (hasConstraint(error, "uk_routes_origin_destination")) {
                 throw new DuplicateRouteException();

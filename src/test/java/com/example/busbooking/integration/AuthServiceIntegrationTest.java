@@ -1,6 +1,7 @@
 package com.example.busbooking.integration;
 
 import com.example.busbooking.business.command.*;
+import com.example.busbooking.business.port.notification.EmailVerificationOutbox;
 import com.example.busbooking.business.port.notification.EmailVerificationSender;
 import com.example.busbooking.business.port.repository.*;
 import com.example.busbooking.business.port.security.*;
@@ -9,12 +10,15 @@ import com.example.busbooking.business.service.*;
 import com.example.busbooking.domain.enums.*;
 import com.example.busbooking.domain.exception.*;
 import com.example.busbooking.domain.model.*;
+import com.example.busbooking.outbox.OutboxOtpSealer;
+import com.example.busbooking.outbox.OutboxStoredPayload;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.*;
 import java.util.*;
@@ -33,6 +37,9 @@ class AuthServiceIntegrationTest {
     @Autowired private EmailVerificationRepository verificationRepository;
     @Autowired private PasswordHasher passwords;
     @Autowired private VerificationCodeProvider codes;
+    @Autowired private EmailVerificationOutbox outbox;
+    @Autowired private OutboxOtpSealer sealer;
+    @Autowired private ObjectMapper json;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private DataSource dataSource;
     private final MutableClock clock = new MutableClock();
@@ -51,6 +58,7 @@ class AuthServiceIntegrationTest {
 
     @AfterEach
     void cleanFixtures() {
+        jdbc.update("DELETE FROM outbox_events WHERE aggregate_type = 'USER' AND aggregate_id IN (SELECT id FROM users WHERE email LIKE 'auth.phase1.%@example.com')");
         jdbc.update("DELETE FROM users WHERE email LIKE 'auth.phase1.%@example.com'");
     }
 
@@ -276,6 +284,37 @@ class AuthServiceIntegrationTest {
             catch (InvalidVerificationCodeException rejected) { return "rejected"; }
         });
         assertThat(outcomes).containsExactlyInAnyOrder("verified", "rejected");
+    }
+
+    @Test
+    void asyncOutboxPersistsSealedVerificationAndUnsealingCompletesVerification() {
+        EmailVerificationService asyncVerification = new EmailVerificationService(
+                verificationRepository,
+                codes,
+                (email, code, expiry) -> {
+                    throw new AssertionError("Synchronous SMTP sender must not run when async outbox is enabled");
+                },
+                outbox,
+                true,
+                clock);
+        AuthService asyncAuth = auth(users, asyncVerification);
+
+        var registered = asyncAuth.register(command(EMAIL));
+        assertThat(registered.emailVerified()).isFalse();
+
+        Map<String, Object> row = jdbc.queryForMap(
+                "SELECT event_type, status, payload FROM outbox_events WHERE aggregate_type = 'USER' AND aggregate_id = ?",
+                registered.id());
+        assertThat(row.get("event_type")).isEqualTo("UserRegistered");
+        assertThat(row.get("status")).isEqualTo("PENDING");
+        String payloadJson = (String) row.get("payload");
+        OutboxStoredPayload payload = json.readValue(payloadJson, OutboxStoredPayload.class);
+        String code = sealer.unseal("UserRegistered", payload.userId(), payload.email(), payload.expiresAt(), payload.sealedCode());
+        assertThat(code).matches("[0-9]{6}");
+        assertThat(payloadJson).doesNotContain(code);
+
+        asyncVerification.verify(new VerifyEmailCommand(EMAIL, code));
+        assertThat(users.findByEmail(EMAIL).orElseThrow().isEmailVerified()).isTrue();
     }
 
     private AuthService auth(UserRepository repository, EmailVerificationService verifier) {

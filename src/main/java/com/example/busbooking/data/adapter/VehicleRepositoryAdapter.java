@@ -1,6 +1,7 @@
 package com.example.busbooking.data.adapter;
 
 import com.example.busbooking.business.port.repository.VehicleRepository;
+import com.example.busbooking.cache.AppCacheClient;
 import com.example.busbooking.data.entity.VehicleEntity;
 import com.example.busbooking.data.mapper.VehiclePersistenceMapper;
 import com.example.busbooking.data.repository.SpringDataVehicleRepository;
@@ -9,6 +10,7 @@ import com.example.busbooking.domain.exception.DuplicateVehicleException;
 import com.example.busbooking.domain.exception.ResourceNotFoundException;
 import com.example.busbooking.domain.model.Vehicle;
 import jakarta.persistence.EntityManager;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
 import java.util.List;
@@ -19,13 +21,23 @@ public class VehicleRepositoryAdapter implements VehicleRepository {
     private final SpringDataVehicleRepository repository;
     private final VehiclePersistenceMapper mapper;
     private final EntityManager entityManager;
+    private final AppCacheClient cache;
 
     public VehicleRepositoryAdapter(SpringDataVehicleRepository repository,
                                     VehiclePersistenceMapper mapper,
                                     EntityManager entityManager) {
+        this(repository, mapper, entityManager, AppCacheClient.noop());
+    }
+
+    @Autowired
+    public VehicleRepositoryAdapter(SpringDataVehicleRepository repository,
+                                    VehiclePersistenceMapper mapper,
+                                    EntityManager entityManager,
+                                    AppCacheClient cache) {
         this.repository = repository;
         this.mapper = mapper;
         this.entityManager = entityManager;
+        this.cache = cache;
     }
 
     @Override
@@ -69,7 +81,9 @@ public class VehicleRepositoryAdapter implements VehicleRepository {
         try {
             repository.saveAndFlush(entity);
             entityManager.refresh(entity);
-            return repository.findDetailedById(entity.getId()).map(mapper::toDomain).orElseThrow();
+            Vehicle saved = repository.findDetailedById(entity.getId()).map(mapper::toDomain).orElseThrow();
+            cache.afterCommitInvalidateCatalog();
+            return saved;
         } catch (DataIntegrityViolationException error) {
             if (hasConstraint(error, "uk_vehicles_license_plate")) throw new DuplicateVehicleException();
             throw error;

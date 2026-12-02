@@ -120,6 +120,8 @@ jobs:
           JWT_PRIVATE_KEY: dummy
           JWT_PUBLIC_KEY: dummy
           REDIS_EDGE_PASSWORD: dummy
+          REDIS_APP_PASSWORD: dummy
+          RABBITMQ_PASSWORD: dummy
           GATEWAY_TLS_KEYSTORE_PASSWORD: dummy
         run: |
           set -euo pipefail

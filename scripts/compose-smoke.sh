@@ -30,7 +30,7 @@ APP_SUBNET="172.28.10.0/24"
 GATEWAY_APP_ADDRESS="172.28.10.10"
 EXPECTED_TRUSTED_PROXY_REGEX='172\.28\.10\.10'
 # Fixed container names in compose.yaml; another stack using them makes "up" fail.
-FIXED_CONTAINER_NAMES=(busbooking-db busbooking-backend busbooking-docker-mailpit)
+FIXED_CONTAINER_NAMES=(busbooking-db busbooking-docker-mailpit)
 
 WORK_DIR=""
 STARTED=false
@@ -41,6 +41,8 @@ EMAIL_OTP_SECRET=""
 JWT_PRIVATE_KEY=""
 JWT_PUBLIC_KEY=""
 REDIS_EDGE_PASSWORD=""
+REDIS_APP_PASSWORD=""
+RABBITMQ_PASSWORD=""
 SMOKE_PASSWORD=""
 ACCESS_TOKEN=""
 
@@ -54,7 +56,7 @@ redact() {
     while IFS= read -r line || [[ -n "$line" ]]; do
         # JWT_PUBLIC_KEY is not secret; the access token and the test account's password are.
         for secret in "$DB_PASSWORD" "$EMAIL_OTP_SECRET" "$JWT_PRIVATE_KEY" "$ACCESS_TOKEN" "$SMOKE_PASSWORD" \
-                "$REDIS_EDGE_PASSWORD"; do
+                "$REDIS_EDGE_PASSWORD" "$REDIS_APP_PASSWORD" "$RABBITMQ_PASSWORD"; do
             [[ -n "$secret" ]] && line="${line//"$secret"/<redacted>}"
         done
         printf '%s\n' "$line"
@@ -89,8 +91,8 @@ cleanup() {
     set +e
     if $STARTED; then
         if [[ $status -ne 0 || $FAILURES -ne 0 ]]; then
-            echo "---- last gateway, backend, postgres and redis-edge log lines ----"
-            run_bounded 30 compose logs --no-color --tail 60 gateway backend postgres redis-edge \
+            echo "---- last gateway, backend, worker, postgres, rabbitmq, redis-app and redis-edge log lines ----"
+            run_bounded 30 compose logs --no-color --tail 60 gateway backend worker postgres rabbitmq redis-app redis-edge \
                 >"$WORK_DIR/logs.txt" 2>&1
             redact <"$WORK_DIR/logs.txt"
         fi
@@ -125,9 +127,10 @@ project_network() {
 
 # Address of a service's container on one of this project's networks.
 service_address() {
-    local network_name
+    local network_name container_id
     network_name="$(docker network inspect -f '{{.Name}}' "$(project_network "$2")")"
-    docker inspect -f "{{(index .NetworkSettings.Networks \"$network_name\").IPAddress}}" "$(compose ps -q "$1")"
+    container_id="$(compose ps -q "$1" | tr -d '\r' | head -n 1)"
+    docker inspect -f "{{(index .NetworkSettings.Networks \"$network_name\").IPAddress}}" "$container_id"
 }
 
 # Runs curl in a throwaway container attached to this project's edge network. The image is pulled
@@ -234,20 +237,25 @@ done
 # ---- Throwaway configuration. ----
 
 WORK_DIR="$(mktemp -d)"
+if command -v cygpath >/dev/null 2>&1; then
+    WORK_DIR="$(cygpath -m "$WORK_DIR")"
+fi
 umask 077
-DB_PASSWORD="$(openssl rand -hex 24)"
-EMAIL_OTP_SECRET="$(openssl rand -base64 32 | tr -d '\n')"
+DB_PASSWORD="$(openssl rand -hex 24 | tr -d '\r\n')"
+EMAIL_OTP_SECRET="$(openssl rand -base64 32 | tr -d '\r\n')"
 # One RSA pair: the private key (backend only) and its public half (gateway only). PKCS#8 DER on every
 # OpenSSL: genpkey -outform DER writes PKCS#1 on OpenSSL 3.x, so convert explicitly.
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null \
     | openssl pkcs8 -topk8 -nocrypt -outform DER -out "$WORK_DIR/jwt-private.der"
-JWT_PRIVATE_KEY="$(base64 < "$WORK_DIR/jwt-private.der" | tr -d '\n')"
+JWT_PRIVATE_KEY="$(base64 < "$WORK_DIR/jwt-private.der" | tr -d '\r\n')"
 JWT_PUBLIC_KEY="$(openssl pkey -inform DER -in "$WORK_DIR/jwt-private.der" -pubout -outform DER \
-    | base64 | tr -d '\n')"
+    | base64 | tr -d '\r\n')"
 rm -f "$WORK_DIR/jwt-private.der"
 [[ -n "$JWT_PRIVATE_KEY" && -n "$JWT_PUBLIC_KEY" ]] || { echo "could not generate the JWT key pair" >&2; exit 1; }
-SMOKE_PASSWORD="Smoke-$(openssl rand -hex 12)"
-REDIS_EDGE_PASSWORD="$(openssl rand -hex 24)"
+SMOKE_PASSWORD="Smoke-$(openssl rand -hex 12 | tr -d '\r\n')"
+REDIS_EDGE_PASSWORD="$(openssl rand -hex 24 | tr -d '\r\n')"
+REDIS_APP_PASSWORD="$(openssl rand -hex 24 | tr -d '\r\n')"
+RABBITMQ_PASSWORD="$(openssl rand -hex 24 | tr -d '\r\n')"
 cat > "$WORK_DIR/smoke.env" <<EOF
 DB_PASSWORD=$DB_PASSWORD
 EMAIL_OTP_SECRET=$EMAIL_OTP_SECRET
@@ -256,13 +264,16 @@ JWT_PUBLIC_KEY=$JWT_PUBLIC_KEY
 JWT_ISSUER=busbooking
 CORS_ALLOWED_ORIGINS=
 REDIS_EDGE_PASSWORD=$REDIS_EDGE_PASSWORD
+REDIS_APP_PASSWORD=$REDIS_APP_PASSWORD
+RABBITMQ_PASSWORD=$RABBITMQ_PASSWORD
 EOF
 # Compose gives exported shell variables priority over --env-file: export the generated values and
 # drop anything else from the caller's environment that compose.yaml or Compose itself would read.
-export DB_PASSWORD EMAIL_OTP_SECRET JWT_PRIVATE_KEY JWT_PUBLIC_KEY REDIS_EDGE_PASSWORD
+export DB_PASSWORD EMAIL_OTP_SECRET JWT_PRIVATE_KEY JWT_PUBLIC_KEY REDIS_EDGE_PASSWORD REDIS_APP_PASSWORD RABBITMQ_PASSWORD
 export JWT_ISSUER=busbooking
 export CORS_ALLOWED_ORIGINS=""
-unset DB_LOCK_TIMEOUT_MS DB_STATEMENT_TIMEOUT_MS DB_POOL_TIMEOUT_MS GATEWAY_RATE_LIMIT_ENABLED REDIS_EDGE_TIMEOUT_MS
+unset DB_LOCK_TIMEOUT_MS DB_STATEMENT_TIMEOUT_MS DB_POOL_TIMEOUT_MS GATEWAY_RATE_LIMIT_ENABLED REDIS_EDGE_TIMEOUT_MS \
+    APP_CACHE_ENABLED REDIS_APP_CONNECT_TIMEOUT_MS REDIS_APP_TIMEOUT_MS AUTH_VERIFICATION_ASYNC_OUTBOX
 unset COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME
 
 echo "Project $PROJECT"
@@ -310,7 +321,7 @@ for port in 8086 5435 8026; do
         echo "      note: something listens on localhost:$port, but it is not a port of project $PROJECT"
     fi
 done
-if [[ ${#containers[@]} -eq 5 && ${#published[@]} -gt 0 && -z "$unexpected" ]]; then
+if [[ ${#containers[@]} -ge 9 && ${#published[@]} -gt 0 && -z "$unexpected" ]]; then
     pass "3 only the gateway publishes a port (8080); host cannot reach 8086/5435/8026"
 else
     fail "3 published ports" "containers=${#containers[@]} published=[${published[*]+"${published[*]}"}]"
