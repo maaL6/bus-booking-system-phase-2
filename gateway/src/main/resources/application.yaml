@@ -1,5 +1,6 @@
 server:
   port: ${GATEWAY_PORT:8080}
+  shutdown: graceful
   # Client addresses come from the TCP connection only; never trust forwarding headers sent by
   # clients. Set explicitly because Boot would switch to NATIVE when it detects a cloud platform.
   forward-headers-strategy: none
@@ -15,6 +16,8 @@ server:
 spring:
   application:
     name: busbooking-gateway
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
   data:
     redis:
       # Redis for the edge rate limit only (docs/09-api-gateway.md). The password is never logged.
@@ -179,6 +182,12 @@ gateway:
   # Longest silence allowed while reading a backend response, headers or body (a stalled body is cut).
   upstream-read-idle-timeout: 30s
   backend-uri: ${BACKEND_URI:http://localhost:8085}
+  backend:
+    refresh-interval: ${BACKEND_REFRESH_INTERVAL:2s}
+    health-check-enabled: ${BACKEND_HEALTH_CHECK_ENABLED:true}
+    health-check-timeout: ${BACKEND_HEALTH_CHECK_TIMEOUT:1s}
+    unhealthy-cooldown: ${BACKEND_UNHEALTHY_COOLDOWN:5s}
+    max-get-attempts: ${BACKEND_MAX_GET_ATTEMPTS:3}
   docs-enabled: ${GATEWAY_DOCS_ENABLED:false}
   rate-limit:
     # Off: EdgeRateLimit lets every request through and Redis is never contacted.
