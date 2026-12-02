@@ -30,7 +30,7 @@ APP_SUBNET="172.28.10.0/24"
 GATEWAY_APP_ADDRESS="172.28.10.10"
 EXPECTED_TRUSTED_PROXY_REGEX='172\.28\.10\.10'
 # Fixed container names in compose.yaml; another stack using them makes "up" fail.
-FIXED_CONTAINER_NAMES=(busbooking-db busbooking-backend busbooking-docker-mailpit)
+FIXED_CONTAINER_NAMES=(busbooking-db busbooking-docker-mailpit)
 
 WORK_DIR=""
 STARTED=false

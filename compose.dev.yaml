@@ -22,6 +22,8 @@ services:
       - "127.0.0.1:8026:8025"
 
   backend:
+    deploy:
+      replicas: 1
     networks:
       - devaccess
     ports:

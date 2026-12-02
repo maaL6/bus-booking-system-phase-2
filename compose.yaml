@@ -103,8 +103,10 @@ services:
       context: .
       dockerfile: Dockerfile
 
-    container_name: busbooking-backend
     restart: unless-stopped
+    deploy:
+      replicas: ${BACKEND_REPLICAS:-2}
+    stop_grace_period: 25s
 
     environment:
       SPRING_PROFILES_ACTIVE: dev
