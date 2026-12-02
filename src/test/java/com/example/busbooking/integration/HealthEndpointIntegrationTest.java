@@ -61,6 +61,8 @@ class HealthEndpointIntegrationTest {
         // The status alone would stay UP if "db" were dropped from the group, so check the membership.
         assertThat(groups.get("readiness").isMember("db")).isTrue();
         assertThat(groups.get("readiness").isMember("readinessState")).isTrue();
+        // Redis cache outages must fail open to PostgreSQL and never take readiness DOWN.
+        assertThat(groups.get("readiness").isMember("redis")).isFalse();
         // Liveness must not depend on the database: a DB outage must not get the process restarted.
         assertThat(groups.get("liveness").isMember("db")).isFalse();
 
