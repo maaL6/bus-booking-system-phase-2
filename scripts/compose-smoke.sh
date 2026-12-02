@@ -42,6 +42,7 @@ JWT_PRIVATE_KEY=""
 JWT_PUBLIC_KEY=""
 REDIS_EDGE_PASSWORD=""
 REDIS_APP_PASSWORD=""
+RABBITMQ_PASSWORD=""
 SMOKE_PASSWORD=""
 ACCESS_TOKEN=""
 
@@ -55,7 +56,7 @@ redact() {
     while IFS= read -r line || [[ -n "$line" ]]; do
         # JWT_PUBLIC_KEY is not secret; the access token and the test account's password are.
         for secret in "$DB_PASSWORD" "$EMAIL_OTP_SECRET" "$JWT_PRIVATE_KEY" "$ACCESS_TOKEN" "$SMOKE_PASSWORD" \
-                "$REDIS_EDGE_PASSWORD" "$REDIS_APP_PASSWORD"; do
+                "$REDIS_EDGE_PASSWORD" "$REDIS_APP_PASSWORD" "$RABBITMQ_PASSWORD"; do
             [[ -n "$secret" ]] && line="${line//"$secret"/<redacted>}"
         done
         printf '%s\n' "$line"
@@ -90,8 +91,8 @@ cleanup() {
     set +e
     if $STARTED; then
         if [[ $status -ne 0 || $FAILURES -ne 0 ]]; then
-            echo "---- last gateway, backend, postgres, redis-app and redis-edge log lines ----"
-            run_bounded 30 compose logs --no-color --tail 60 gateway backend postgres redis-app redis-edge \
+            echo "---- last gateway, backend, worker, postgres, rabbitmq, redis-app and redis-edge log lines ----"
+            run_bounded 30 compose logs --no-color --tail 60 gateway backend worker postgres rabbitmq redis-app redis-edge \
                 >"$WORK_DIR/logs.txt" 2>&1
             redact <"$WORK_DIR/logs.txt"
         fi
@@ -254,6 +255,7 @@ rm -f "$WORK_DIR/jwt-private.der"
 SMOKE_PASSWORD="Smoke-$(openssl rand -hex 12 | tr -d '\r\n')"
 REDIS_EDGE_PASSWORD="$(openssl rand -hex 24 | tr -d '\r\n')"
 REDIS_APP_PASSWORD="$(openssl rand -hex 24 | tr -d '\r\n')"
+RABBITMQ_PASSWORD="$(openssl rand -hex 24 | tr -d '\r\n')"
 cat > "$WORK_DIR/smoke.env" <<EOF
 DB_PASSWORD=$DB_PASSWORD
 EMAIL_OTP_SECRET=$EMAIL_OTP_SECRET
@@ -263,14 +265,15 @@ JWT_ISSUER=busbooking
 CORS_ALLOWED_ORIGINS=
 REDIS_EDGE_PASSWORD=$REDIS_EDGE_PASSWORD
 REDIS_APP_PASSWORD=$REDIS_APP_PASSWORD
+RABBITMQ_PASSWORD=$RABBITMQ_PASSWORD
 EOF
 # Compose gives exported shell variables priority over --env-file: export the generated values and
 # drop anything else from the caller's environment that compose.yaml or Compose itself would read.
-export DB_PASSWORD EMAIL_OTP_SECRET JWT_PRIVATE_KEY JWT_PUBLIC_KEY REDIS_EDGE_PASSWORD REDIS_APP_PASSWORD
+export DB_PASSWORD EMAIL_OTP_SECRET JWT_PRIVATE_KEY JWT_PUBLIC_KEY REDIS_EDGE_PASSWORD REDIS_APP_PASSWORD RABBITMQ_PASSWORD
 export JWT_ISSUER=busbooking
 export CORS_ALLOWED_ORIGINS=""
 unset DB_LOCK_TIMEOUT_MS DB_STATEMENT_TIMEOUT_MS DB_POOL_TIMEOUT_MS GATEWAY_RATE_LIMIT_ENABLED REDIS_EDGE_TIMEOUT_MS \
-    APP_CACHE_ENABLED REDIS_APP_CONNECT_TIMEOUT_MS REDIS_APP_TIMEOUT_MS
+    APP_CACHE_ENABLED REDIS_APP_CONNECT_TIMEOUT_MS REDIS_APP_TIMEOUT_MS AUTH_VERIFICATION_ASYNC_OUTBOX
 unset COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME
 
 echo "Project $PROJECT"
@@ -318,7 +321,7 @@ for port in 8086 5435 8026; do
         echo "      note: something listens on localhost:$port, but it is not a port of project $PROJECT"
     fi
 done
-if [[ ${#containers[@]} -ge 7 && ${#published[@]} -gt 0 && -z "$unexpected" ]]; then
+if [[ ${#containers[@]} -ge 9 && ${#published[@]} -gt 0 && -z "$unexpected" ]]; then
     pass "3 only the gateway publishes a port (8080); host cannot reach 8086/5435/8026"
 else
     fail "3 published ports" "containers=${#containers[@]} published=[${published[*]+"${published[*]}"}]"

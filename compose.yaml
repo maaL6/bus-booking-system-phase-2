@@ -5,7 +5,7 @@
 #           store (no published port, password required; the backend cannot reach it)
 #   app   - internal: gateway -> backend; the gateway has the fixed address 172.28.10.10, which is
 #           the only proxy the backend trusts for X-Forwarded-For
-#   data  - internal: backend -> PostgreSQL, redis-app and Mailpit
+#   data  - internal: backend -> PostgreSQL, redis-app, rabbitmq, worker and Mailpit
 services:
   gateway:
     build:
@@ -161,6 +161,12 @@ services:
       REDIS_APP_CONNECT_TIMEOUT_MS: ${REDIS_APP_CONNECT_TIMEOUT_MS:-100}
       REDIS_APP_TIMEOUT_MS: ${REDIS_APP_TIMEOUT_MS:-100}
 
+      AUTH_VERIFICATION_ASYNC_OUTBOX: ${AUTH_VERIFICATION_ASYNC_OUTBOX:-true}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: ${RABBITMQ_USER:-busbooking}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD_required}
+
       SMTP_HOST: mailpit
       # The dev profile pins spring.mail.host=localhost; this environment variable takes precedence.
       SPRING_MAIL_HOST: mailpit
@@ -188,6 +194,79 @@ services:
         condition: service_healthy
       redis-app:
         condition: service_started
+      mailpit:
+        condition: service_started
+
+  rabbitmq:
+    image: rabbitmq:3.13
+    restart: unless-stopped
+
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-busbooking}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD_required}
+
+    networks:
+      - data
+
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    restart: unless-stopped
+    deploy:
+      replicas: ${WORKER_REPLICAS:-1}
+    stop_grace_period: 25s
+
+    environment:
+      SPRING_PROFILES_ACTIVE: dev,worker
+
+      DB_URL: jdbc:postgresql://postgres:5432/busbooking_dev_fresh
+      DB_USERNAME: busbooking_user
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD_required}
+
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?JWT_PRIVATE_KEY_required}
+      JWT_ISSUER: ${JWT_ISSUER:-busbooking}
+      EMAIL_OTP_SECRET: ${EMAIL_OTP_SECRET:?EMAIL_OTP_SECRET_required}
+
+      DB_LOCK_TIMEOUT_MS: ${DB_LOCK_TIMEOUT_MS:-2000}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-3000}
+      DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-3000}
+
+      APP_CACHE_ENABLED: "false"
+
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: ${RABBITMQ_USER:-busbooking}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD_required}
+
+      SMTP_HOST: mailpit
+      SPRING_MAIL_HOST: mailpit
+      SMTP_PORT: 1025
+      SMTP_AUTH: "false"
+      SMTP_STARTTLS: "false"
+      SMTP_FROM: no-reply@busbooking.local
+
+      BOOTSTRAP_SUPER_ADMIN_ENABLED: "false"
+      CORS_ENABLED: "false"
+      JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh"
+
+    networks:
+      - data
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
       mailpit:
         condition: service_started
 

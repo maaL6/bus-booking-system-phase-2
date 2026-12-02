@@ -51,6 +51,7 @@ JWT_PRIVATE_KEY=""
 JWT_PUBLIC_KEY=""
 REDIS_EDGE_PASSWORD=""
 REDIS_APP_PASSWORD=""
+RABBITMQ_PASSWORD=""
 TEST_PASSWORD=""
 ACCESS_TOKEN=""
 SEEDED_TRIP_ID=""
@@ -63,7 +64,7 @@ redact() {
     local line secret
     while IFS= read -r line || [[ -n "$line" ]]; do
         for secret in "$DB_PASSWORD" "$EMAIL_OTP_SECRET" "$JWT_PRIVATE_KEY" "$ACCESS_TOKEN" "$TEST_PASSWORD" \
-                "$REDIS_EDGE_PASSWORD" "$REDIS_APP_PASSWORD"; do
+                "$REDIS_EDGE_PASSWORD" "$REDIS_APP_PASSWORD" "$RABBITMQ_PASSWORD"; do
             [[ -n "$secret" ]] && line="${line//"$secret"/<redacted>}"
         done
         printf '%s\n' "$line"
@@ -96,8 +97,8 @@ cleanup() {
     set +e
     if $STARTED; then
         if [[ $status -ne 0 || $FAILURES -ne 0 ]]; then
-            echo "---- last gateway, backend, postgres, redis-app and redis-edge log lines ----"
-            run_bounded 30 compose logs --no-color --tail 60 gateway backend postgres redis-app redis-edge \
+            echo "---- last gateway, backend, worker, postgres, rabbitmq, redis-app and redis-edge log lines ----"
+            run_bounded 30 compose logs --no-color --tail 60 gateway backend worker postgres rabbitmq redis-app redis-edge \
                 >"$WORK_DIR/logs.txt" 2>&1
             redact <"$WORK_DIR/logs.txt"
         fi
@@ -283,6 +284,7 @@ rm -f "$WORK_DIR/jwt-private.der"
 TEST_PASSWORD="Avail-$(openssl rand -hex 12 | tr -d '\r\n')"
 REDIS_EDGE_PASSWORD="$(openssl rand -hex 24 | tr -d '\r\n')"
 REDIS_APP_PASSWORD="$(openssl rand -hex 24 | tr -d '\r\n')"
+RABBITMQ_PASSWORD="$(openssl rand -hex 24 | tr -d '\r\n')"
 
 cat > "$WORK_DIR/avail.env" <<EOF
 DB_PASSWORD=$DB_PASSWORD
@@ -293,12 +295,13 @@ JWT_ISSUER=busbooking
 CORS_ALLOWED_ORIGINS=
 REDIS_EDGE_PASSWORD=$REDIS_EDGE_PASSWORD
 REDIS_APP_PASSWORD=$REDIS_APP_PASSWORD
+RABBITMQ_PASSWORD=$RABBITMQ_PASSWORD
 EOF
-export DB_PASSWORD EMAIL_OTP_SECRET JWT_PRIVATE_KEY JWT_PUBLIC_KEY REDIS_EDGE_PASSWORD REDIS_APP_PASSWORD
+export DB_PASSWORD EMAIL_OTP_SECRET JWT_PRIVATE_KEY JWT_PUBLIC_KEY REDIS_EDGE_PASSWORD REDIS_APP_PASSWORD RABBITMQ_PASSWORD
 export JWT_ISSUER=busbooking
 export CORS_ALLOWED_ORIGINS=""
 unset DB_LOCK_TIMEOUT_MS DB_STATEMENT_TIMEOUT_MS DB_POOL_TIMEOUT_MS GATEWAY_RATE_LIMIT_ENABLED REDIS_EDGE_TIMEOUT_MS \
-    APP_CACHE_ENABLED REDIS_APP_CONNECT_TIMEOUT_MS REDIS_APP_TIMEOUT_MS
+    APP_CACHE_ENABLED REDIS_APP_CONNECT_TIMEOUT_MS REDIS_APP_TIMEOUT_MS AUTH_VERIFICATION_ASYNC_OUTBOX
 unset COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME
 
 echo "Project $PROJECT"
@@ -428,8 +431,10 @@ fi
 $steady_ok && pass "3 baseline steady availability probes (20/20 -> 200) and fixture seeded (tripId=$SEEDED_TRIP_ID)" \
     || fail "3 baseline steady availability and fixture setup"
 
-# 4. Mailpit (SMTP) outage: health and read traffic remain UP; register fails fast with 503.
+# 4. Mailpit (SMTP) outage: health, reads AND POST /api/auth/register stay UP (201 via outbox);
+#    once Mailpit recovers, the RabbitMQ worker automatically retries and delivers the OTP email.
 mail_ok=true
+mail_recovered_otp=""
 if run_bounded 60 compose stop mailpit >/dev/null 2>&1; then
     for path in /actuator/health /actuator/health/liveness /actuator/health/readiness; do
         assert_actuator_up backend 8085 "$path" || mail_ok=false
@@ -445,17 +450,42 @@ if run_bounded 60 compose stop mailpit >/dev/null 2>&1; then
         "http://gateway:8080/api/auth/register" | tr -d '\r' || true)"
     elapsed=$(( $(date +%s) - started ))
     reg_status="${reg_resp%%$'\n'*}"
-    if [[ "$reg_status" != *" 503"* || "$reg_resp" != *'"error":"EMAIL_DELIVERY_UNAVAILABLE"'* || $elapsed -gt 8 ]]; then
-        echo "      register while mailpit down: status='$reg_status' elapsed=${elapsed}s body=$reg_resp"
+    if [[ "$reg_status" != *" 201"* || $elapsed -gt 2 ]]; then
+        echo "      register while mailpit down: status='$reg_status' elapsed=${elapsed}s (expected 201 <=2s) body=$reg_resp"
         mail_ok=false
     fi
+    sleep 2
 else
     echo "      could not stop mailpit"
     mail_ok=false
 fi
-run_bounded 60 compose start mailpit >/dev/null 2>&1 || mail_ok=false
-$mail_ok && pass "4 mailpit outage: health & reads stay UP (200); register fails cleanly (503 EMAIL_DELIVERY_UNAVAILABLE)" \
-    || fail "4 mailpit outage graceful degradation"
+if run_bounded 60 compose start mailpit >/dev/null 2>&1 && $mail_ok; then
+    for i in $(seq 1 30); do
+        msg_id="$(compose exec -T mailpit wget -qO- \
+            "http://localhost:8025/api/v1/search?query=to:$MAIL_DOWN_EMAIL" 2>/dev/null \
+            | grep -oE '"ID":"[^"]+"' | head -n 1 | cut -d'"' -f4 || true)"
+        if [[ -n "$msg_id" ]]; then
+            mail_recovered_otp="$(compose exec -T mailpit wget -qO- "http://localhost:8025/api/v1/message/$msg_id" \
+                2>/dev/null | grep -oE ': [0-9]{6}[^0-9]' | head -n 1 | tr -cd '0-9' || true)"
+            [[ ${#mail_recovered_otp} -eq 6 ]] && break
+        fi
+        sleep 1
+    done
+    if [[ ${#mail_recovered_otp} -ne 6 ]]; then
+        echo "      worker did not deliver queued OTP after mailpit restarted"
+        mail_ok=false
+    else
+        verify_st="$(edge_curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Content-Type: application/json' \
+            --data "{\"email\":\"$MAIL_DOWN_EMAIL\",\"code\":\"$mail_recovered_otp\"}" \
+            "http://gateway:8080/api/auth/verify-email")" || verify_st="000"
+        [[ "$verify_st" == 204 ]] || { echo "      verify delayed OTP: got HTTP $verify_st, expected 204"; mail_ok=false; }
+    fi
+else
+    run_bounded 60 compose start mailpit >/dev/null 2>&1 || true
+    mail_ok=false
+fi
+$mail_ok && pass "4 mailpit outage: register succeeds fast (201 <=2s via outbox); worker delivers OTP when SMTP recovers (verified 204)" \
+    || fail "4 mailpit outage async outbox delivery and recovery"
 
 # 5. Redis edge outage & recovery: gateway stays UP, rate limiter fails open, recovers on restart.
 redis_ok=true
