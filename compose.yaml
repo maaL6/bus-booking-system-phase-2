@@ -124,6 +124,10 @@ services:
       DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-3000}
       DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-3000}
 
+      AUTH_BCRYPT_BULKHEAD_ENABLED: ${AUTH_BCRYPT_BULKHEAD_ENABLED:-true}
+      AUTH_BCRYPT_MAX_CONCURRENT: ${AUTH_BCRYPT_MAX_CONCURRENT:-4}
+      AUTH_BCRYPT_ACQUIRE_TIMEOUT_MS: ${AUTH_BCRYPT_ACQUIRE_TIMEOUT_MS:-100}
+
       SMTP_HOST: mailpit
       # The dev profile pins spring.mail.host=localhost; this environment variable takes precedence.
       SPRING_MAIL_HOST: mailpit
