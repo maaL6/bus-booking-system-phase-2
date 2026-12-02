@@ -2,6 +2,8 @@ name: ZAP baseline
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '0 20 * * 0'
   push:
     branches: [codex/zap-hosted-ci]
 
@@ -113,6 +115,7 @@ jobs:
         if: always()
         run: |
           if docker inspect zap-active >/dev/null 2>&1; then
+            if [ -f /tmp/openapi.json ]; then python3 scripts/zap-coverage.py || echo 'Coverage collection failed'; fi
             curl -fsS http://127.0.0.1:8090/OTHER/core/other/htmlreport/ -o zap-report/active-report.html || true
             curl -fsS http://127.0.0.1:8090/OTHER/core/other/jsonreport/ -o zap-report/active-report.json || true
             curl -fsS http://127.0.0.1:8090/JSON/ascan/view/scans/ -o zap-report/active-scans.json || true
