@@ -125,6 +125,11 @@ Mỗi bước dưới đây sau khi triển khai đều phải **chạy lại đ
   - **Smoke test ([compose-smoke.sh](file:///D:/demo/bus-booking-system-phase-2/scripts/compose-smoke.sh)):** **`16/16 PASS`**.
   - **Bộ kịch bản chịu lỗi ([compose-availability.sh](file:///D:/demo/bus-booking-system-phase-2/scripts/compose-availability.sh)):** **`11/11 PASS`** (bài `4` tắt `mailpit`: `POST /api/auth/register` trả nhanh **`201 Created <= 2s`**, bật lại `mailpit` thì worker tự retry gửi OTP và `/api/auth/verify-email` thành **`204`**).
   - **Đo `A3` (`stop mailpit` + `POST /api/auth/register`):** chuyển từ **`503 EMAIL_DELIVERY_UNAVAILABLE` (`0.643 s`) → `201 Created` (`0.580 s`, không block bởi SMTP; thời gian chủ yếu là băm BCrypt mật khẩu)**; bảng `outbox_events` không chứa OTP dạng rõ (đỏ/redact `{}` sau `PUBLISHED`), sau khi bật lại `mailpit` `2 s` thì OTP `6` chữ số tự động tới Mailpit và xác minh thành công HTTP `204`.
+  - **Đo tổng hợp cuối trên toàn bộ stack (`redis-app` + `rabbitmq` + `worker` + 2 `backend` + `gateway`, `generate_large_dataset.sql`):**
+    - `A0` (`30s`, `250ms`): `69/69` (**`100.00%`**, `0` lỗi `5xx`), `min=12.73 / avg=18.01 / p95=22.06 / max=94.93 ms`.
+    - `A1` (`30s`, `250ms`, restart `backend-1` × 3 lượt): **`64/64` (`p95=49.08`)**, **`66/66` (`p95=40.54`)**, **`67/67` (`p95=40.04`)** → **trung vị `100.00%`, `0` lỗi `5xx`, `p95=40.54 ms`, `max=404.09 ms`**.
+    - `A1-Rolling` (`45s`, `250ms`, restart tuần tự cả 2 backend): `96/96` (**`100.00%`, `0` lỗi `5xx`**), `avg=37.03 / p95=136.60 / max=1021.87 ms`.
+    - `A2` (`30s`, `250ms`, restart đơn node `gateway`): `52/64` (`81.25%`), `12` lỗi `Conn/Timeout` khi gateway tắt (`0` lỗi `5xx`), `p95=87.44 ms` *(nhất quán với cấu hình 1 container gateway)*.
 
 ---
 
@@ -133,8 +138,8 @@ Mỗi bước dưới đây sau khi triển khai đều phải **chạy lại đ
 | Kịch bản / Chỉ số | Baseline (Trước nâng cấp) | Sau Bước 1 (Multi-backend + Retry + Graceful) | Sau Bước 2 (+ DB Retry + BCrypt Bulkhead) | Sau Bước 3 (+ Redis App) | Sau Bước 4 (+ Outbox/RabbitMQ) |
 |---|---|---|---|---|---|
 | **Bộ test chịu lỗi** (`compose-availability.sh`) | **9/9 PASS** | **10/10 PASS** *(bao gồm `6a` tắt 1/2 backend vẫn `200`)* | **10/10 PASS** *(test backend `389/389 PASS`)* | **11/11 PASS** *(thêm bài `10` mất `redis-app`; smoke `16/16 PASS`, test backend `393/393 PASS`)* | **11/11 PASS** *(bài `4` SMTP down → `201` + gửi bù OTP `204`; smoke `16/16 PASS`, test backend `403/403 PASS`)* |
-| **A0 — Bình thường** (`250ms`, `30s`) | **100.00%**, `p95 = 77.72 ms` | **100.00%**, `p95 = 97.21 ms` | *(Đo A/B dưới burst login: `p95` giảm từ `264.90 ms` xuống **`81.25 ms`**)* | **`100.00%`**, `avg = 17.03 ms`, **`p95 = 28.60 ms`** *(so với tắt cache `26.91 / 47.16 ms`)* | *(Kế thừa Bước 3; chưa đo riêng `A0` mới)* |
-| **A1 — Restart / tắt 1 `backend`** (trung vị 3 lượt) | **73.68%**, `30` lỗi `5xx`, `p95 = 125.99 ms`, `max = 1022.93 ms` | **`100.00%`, `0` lỗi `5xx`**, trung vị `p95 = 177.01 ms`, `max = 309.98 ms` *(rolling 2 node: `100.00%`, `0` lỗi `5xx`)* | *(Kế thừa failover Bước 1; chưa đo riêng `A1` mới)* | *(Kế thừa failover Bước 1; chưa đo riêng `A1` mới)* | *(Kế thừa failover Bước 1; chưa đo riêng `A1` mới)* |
-| **A2 — Restart `gateway`** (`30s`, `250ms`) | **80.00%**, `24` lỗi `Conn/Timeout` | *Chờ đo* | *Chờ đo* | *Chờ đo* | *Chờ đo* |
+| **A0 — Bình thường** (`250ms`, `30s`) | **100.00%**, `p95 = 77.72 ms` | **100.00%**, `p95 = 97.21 ms` | *(Đo A/B dưới burst login: `p95` giảm từ `264.90 ms` xuống **`81.25 ms`**)* | **`100.00%`**, `avg = 17.03 ms`, **`p95 = 28.60 ms`** *(so với tắt cache `26.91 / 47.16 ms`)* | **`100.00%`**, `avg = 18.01 ms`, **`p95 = 22.06 ms`** |
+| **A1 — Restart / tắt 1 `backend`** (trung vị 3 lượt) | **73.68%**, `30` lỗi `5xx`, `p95 = 125.99 ms`, `max = 1022.93 ms` | **`100.00%`, `0` lỗi `5xx`**, trung vị `p95 = 177.01 ms`, `max = 309.98 ms` *(rolling 2 node: `100.00%`, `0` lỗi `5xx`)* | *(Kế thừa failover Bước 1; chưa đo riêng `A1` mới)* | *(Kế thừa failover Bước 1; chưa đo riêng `A1` mới)* | **`100.00%`, `0` lỗi `5xx`**, trung vị **`p95 = 40.54 ms`**, `max = 404.09 ms` *(rolling 2 node: `100.00%`, `0` lỗi `5xx`)* |
+| **A2 — Restart `gateway`** (`30s`, `250ms`) | **80.00%**, `24` lỗi `Conn/Timeout` | *Chờ đo* | *Chờ đo* | *Chờ đo* | **`81.25%`**, `12` lỗi `Conn/Timeout` (`0` lỗi `5xx`, đơn node `gateway`) |
 | **A3 — `mailpit` dừng + `POST /api/auth/register`** | **`503 EMAIL_DELIVERY_UNAVAILABLE`** (`0.643 s`) | *Chờ đo* | *Chờ đo* | *Chờ đo* | **`201 Created`** (`0.580 s`), tự gửi bù OTP sau `2 s` khi SMTP phục hồi (`verify -> 204`) |
 | **Mất `redis-app`** *(mới từ Bước 3)* | *(Chưa có)* | *(Chưa có)* | *(Chưa có)* | **`100%` (`200`, `<= 2s`)**, readiness `UP`, tự hồi phục | **`100%` (`200`, `<= 2s`)**, readiness `UP`, tự hồi phục |
