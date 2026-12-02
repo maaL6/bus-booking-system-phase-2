@@ -9,6 +9,41 @@ permissions:
   contents: read
 
 jobs:
+  security-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: busbooking_test
+          POSTGRES_USER: busbooking_test
+          POSTGRES_PASSWORD: ci_test_password
+        ports: ["55433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U busbooking_test -d busbooking_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DB_URL: jdbc:postgresql://localhost:55433/busbooking_test
+      TEST_DB_USERNAME: busbooking_test
+      TEST_DB_PASSWORD: ci_test_password
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Booking authorization and concurrency regression
+        run: ./mvnw -B -ntp -Dtest=TripBookingIntegrationTest test
+      - name: Upload regression results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: security-regression-results
+          path: target/surefire-reports/
+          if-no-files-found: warn
+          retention-days: 7
   baseline:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -45,6 +80,22 @@ jobs:
           done
           curl -fsS http://127.0.0.1:8086/v3/api-docs -o /tmp/openapi.json
           python3 -c 'import json; d=json.load(open("/tmp/openapi.json")); assert d.get("paths"), "OpenAPI has no paths"'
+          # Disposable account on the isolated runner; email verification is performed in the test DB.
+          password="$(openssl rand -hex 16)Aa1!"
+          register=$(curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data "{\"fullName\":\"CI Security\",\"email\":\"zap-ci@example.com\",\"password\":\"$password\",\"phone\":\"0912345678\"}" http://127.0.0.1:8080/api/auth/register)
+          test "$register" = 201
+          docker compose -f compose.yaml -f compose.dev.yaml --env-file /tmp/zap-ci.env exec -T postgres psql -U busbooking_user -d busbooking_dev_fresh -c "UPDATE users SET email_verified=true WHERE email='zap-ci@example.com'" >/dev/null
+          token=$(curl -fsS -H 'Content-Type: application/json' --data "{\"email\":\"zap-ci@example.com\",\"password\":\"$password\"}" http://127.0.0.1:8080/api/auth/login | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+          echo "::add-mask::$token"
+          # Restrict the header rule to this runner's temporary backend.
+          curl -fsSG http://127.0.0.1:8090/JSON/replacer/action/addRule/ --data-urlencode 'description=temporary-ci-user' --data-urlencode 'enabled=true' --data-urlencode 'matchType=REQ_HEADER' --data-urlencode 'matchRegex=false' --data-urlencode 'matchString=Authorization' --data-urlencode "replacement=Bearer $token" --data-urlencode 'urlRegex=^http://127\.0\.0\.1:8086/.*' >/tmp/zap-rule.json
+          python3 -c 'import json; d=json.load(open("/tmp/zap-rule.json")); assert d.get("Result") == "OK", d'
+          authenticated=$(curl -sS --noproxy '' -x http://127.0.0.1:8090 -o /dev/null -w '%{http_code}' http://127.0.0.1:8086/api/users/me)
+          echo "ZAP proxy GET /api/users/me as USER: $authenticated"
+          test "$authenticated" = 200
+          admin=$(curl -sS --noproxy '' -x http://127.0.0.1:8090 -o /dev/null -w '%{http_code}' http://127.0.0.1:8086/api/admin/bookings)
+          echo "ZAP proxy GET /api/admin/bookings as USER: $admin"
+          test "$admin" = 403
           curl -fsSG http://127.0.0.1:8090/JSON/openapi/action/importUrl/ --data-urlencode 'url=http://127.0.0.1:8086/v3/api-docs' > /tmp/zap-import.json
           python3 -c 'import json; d=json.load(open("/tmp/zap-import.json")); assert "importUrl" in d, d'
           curl -fsSG http://127.0.0.1:8090/JSON/ascan/action/scan/ --data-urlencode 'url=http://127.0.0.1:8086' --data-urlencode 'recurse=true' > /tmp/zap-scan.json

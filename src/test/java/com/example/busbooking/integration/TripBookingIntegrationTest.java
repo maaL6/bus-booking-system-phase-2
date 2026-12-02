@@ -172,6 +172,16 @@ class TripBookingIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(booking.id()));
         mvc.perform(get("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + jwt.issue(otherUserId).value()))
                 .andExpect(status().isForbidden());
+        mvc.perform(delete("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + jwt.issue(otherUserId).value()))
+                .andExpect(status().isForbidden());
+        assertThat(jdbc.queryForObject("SELECT status FROM bookings WHERE id = ?", String.class, booking.id()))
+                .isEqualTo("CONFIRMED");
+        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId))
+                .isEqualTo(2);
+        mvc.perform(get("/api/admin/bookings").header("Authorization", "Bearer " + token))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/admin/bookings").header("Authorization", "Bearer " + jwt.issue(adminId).value()))
+                .andExpect(status().isOk());
         mvc.perform(get("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + jwt.issue(adminId).value()))
                 .andExpect(status().isOk());
         mvc.perform(get("/api/users/me/bookings").header("Authorization", "Bearer " + token))
