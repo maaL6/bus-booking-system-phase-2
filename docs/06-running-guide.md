@@ -45,7 +45,7 @@ docker compose version
 
    | File mẫu | Dùng cho |
    |---|---|
-   | `.env.docker.example` | **Docker Compose** (mục 6.4): đủ các biến `compose.yaml` bắt buộc (`DB_PASSWORD`, `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`, `EMAIL_OTP_SECRET`, `REDIS_EDGE_PASSWORD`) |
+   | `.env.docker.example` | **Docker Compose** (mục 6.4): đủ các biến `compose.yaml` bắt buộc (`DB_PASSWORD`, `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`, `EMAIL_OTP_SECRET`, `REDIS_EDGE_PASSWORD`, `REDIS_APP_PASSWORD`, `RABBITMQ_PASSWORD`) |
    | `.env.example` | Chạy backend **bằng Maven/IDE** (mục 6.5): `DB_URL`, SMTP, test database...; **không** có `REDIS_EDGE_PASSWORD` |
 
    Với Compose, sao chép `.env.docker.example` thành `.env` rồi **tự điền các giá trị còn thiếu**, không đưa mật khẩu/secret thật lên GitHub:
@@ -58,7 +58,7 @@ docker compose version
    if (-not (Test-Path .env)) { Copy-Item .env.docker.example .env }
    ```
 
-   Đừng tạo `.env` từ `.env.example` để chạy Compose: thiếu `REDIS_EDGE_PASSWORD` nên `docker compose` dừng ngay với `REDIS_EDGE_PASSWORD_required`. `.env` là cấu hình cá nhân và đã được `.gitignore` loại trừ.
+   Đừng tạo `.env` từ `.env.example` để chạy Compose: thiếu `REDIS_EDGE_PASSWORD` nên `docker compose` dừng ngay với `REDIS_EDGE_PASSWORD_required` (tương tự với `REDIS_APP_PASSWORD` và `RABBITMQ_PASSWORD`). `.env` là cấu hình cá nhân và đã được `.gitignore` loại trừ.
 4. Chuẩn bị khóa ký JWT và secret OTP **độc lập** với nhau. `JWT_PRIVATE_KEY` là Base64 một dòng của khóa bí mật RSA dạng PKCS#8 DER, **tối thiểu 2048 bit**; backend ký access token bằng **RS256** và tự suy ra khóa công khai từ khóa này. `EMAIL_OTP_SECRET` là chuỗi Base64 giải mã ra **ít nhất 32 byte** (ví dụ `openssl rand -base64 32`). Cách sinh khóa JWT (chạy ở thư mục **ngoài repository** để không lỡ commit file khóa; trên Windows chạy các lệnh này trong **Git Bash**, vì bản cài mặc định của Git for Windows không đưa `openssl` vào `PATH` của PowerShell):
 
    ```sh
@@ -83,6 +83,7 @@ docker compose version
    | Đặt vé | `BOOKING_TIME_ZONE` (mặc định `Asia/Ho_Chi_Minh`, phải khớp múi giờ của `departure_time` đã lưu), `BOOKING_CUTOFF_MINUTES` (mặc định `0`: bán đến giờ khởi hành) |
    | Sau API gateway | Chỉ đặt khi backend chạy sau gateway; chạy độc lập thì để trống. `CORS_ENABLED` (mặc định `true`; `false`: gateway xử lý CORS, backend không đăng ký `CorsFilter`), `FORWARD_HEADERS_STRATEGY` (mặc định `none`: bỏ qua `X-Forwarded-For`/`Forwarded`; `native`: Tomcat lấy địa chỉ client từ `X-Forwarded-For` khi kết nối tới từ proxy tin cậy), `TRUSTED_PROXY_REGEX` (regex khớp **chỉ** địa chỉ của gateway, ví dụ `172\.28\.10\.10`; mặc định rỗng: không tin proxy nào, kể cả khi đặt `native`) |
    | Rate limit ở gateway | `REDIS_EDGE_PASSWORD` (bắt buộc với Compose, ví dụ `openssl rand -hex 24`; mật khẩu của `redis-edge`), `GATEWAY_RATE_LIMIT_ENABLED` (mặc định `true`; `false`: gateway không giới hạn và không dùng Redis), `REDIS_EDGE_TIMEOUT_MS` (mặc định `50`; thời gian chờ Redis tối đa mỗi request, quá thì cho request đi qua); ngoài Compose thêm `REDIS_EDGE_HOST`, `REDIS_EDGE_PORT`. Chi tiết: [`09-api-gateway.md`](09-api-gateway.md) mục 9.6 |
+   | Cache & Outbox / Worker | `REDIS_APP_PASSWORD` (bắt buộc với Compose; mật khẩu của `redis-app`), `APP_CACHE_ENABLED` (mặc định `true`; `false`: tắt cache-aside ở backend), `RABBITMQ_USER` (mặc định `busbooking`), `RABBITMQ_PASSWORD` (bắt buộc với Compose), `AUTH_VERIFICATION_ASYNC_OUTBOX` (mặc định `true`; ghi `outbox_events` thay vì gọi SMTP trực tiếp trong request), `BACKEND_REPLICAS` (mặc định `2`), `WORKER_REPLICAS` (mặc định `1`). Chi tiết: [`phase2Results/availability.md`](phase2Results/availability.md) |
 
    **Địa chỉ client sau gateway:** limiter auth và mọi chỗ dùng địa chỉ client luôn đọc địa chỉ kết nối do Tomcat cung cấp. Với `FORWARD_HEADERS_STRATEGY=native`, Tomcat chỉ thay địa chỉ này bằng giá trị trong `X-Forwarded-For` khi peer TCP khớp `TRUSTED_PROXY_REGEX`; request tới thẳng backend từ địa chỉ khác bị bỏ qua header này, nên client không tự chọn được khóa giới hạn. Khi header có nhiều giá trị, Tomcat lấy giá trị ngoài cùng bên phải không khớp regex, nên giá trị client tự chèn phía trước bị bỏ qua. Không đặt regex rộng (ví dụ cả dải mạng private): mọi máy trong dải đó sẽ được tin. Với `native`, Tomcat cũng áp dụng `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-Port` từ peer tin cậy: scheme, host, cổng và `isSecure()` đi theo gateway, nên khi gateway báo `https` thì Spring Security bắt đầu gửi `Strict-Transport-Security` trong phản hồi của backend. Hiện không có chỗ nào trong backend ra quyết định dựa trên scheme hoặc host.
 
@@ -94,7 +95,7 @@ docker compose version
 
 ## 6.4. Cách 1: Chạy bằng Docker Compose (khuyến nghị)
 
-**Bước 1.** Kiểm tra Compose hợp lệ và xem tên service thực tế: `compose.yaml` có `gateway`, `redis-edge`, `backend`, `postgres`, `mailpit`. **Chỉ gateway publish cổng** (`8080:8080`); backend, PostgreSQL và Mailpit nằm trên mạng `internal` và không truy cập được từ máy host (chi tiết mạng: [`09-api-gateway.md`](09-api-gateway.md), mục 9.10). Backend sau gateway chạy với `CORS_ENABLED=false`, `FORWARD_HEADERS_STRATEGY=native`, `TRUSTED_PROXY_REGEX=172\.28\.10\.10` (địa chỉ cố định của gateway); CORS cho trình duyệt cấu hình ở gateway bằng `CORS_ALLOWED_ORIGINS` trong `.env` (Compose tự đọc `.env` ở thư mục gốc repository; các lệnh trong mục này không dùng `--env-file`). Compose cần `JWT_PRIVATE_KEY` (chỉ cấp cho backend) và `JWT_PUBLIC_KEY` (chỉ cấp cho gateway, sinh từ cùng khóa theo mục 6.3); thiếu một trong hai thì `docker compose` dừng ngay với thông báo `..._required`. Compose cũng cần `REDIS_EDGE_PASSWORD` cho `redis-edge`, Redis của rate limit ở gateway (chỉ ở mạng `edge`, không publish cổng, không lưu đĩa; sinh bằng `openssl rand -hex 24`); thiếu thì dừng với `REDIS_EDGE_PASSWORD_required`. Hai biến bắt buộc còn lại là `DB_PASSWORD` (mật khẩu PostgreSQL của Compose, tự chọn) và `EMAIL_OTP_SECRET` (mục 6.3). Danh sách biến Compose cần có nằm trong `.env.docker.example`; `.env` phải được tạo từ file này (mục 6.3, bước 3), không phải từ `.env.example`.
+**Bước 1.** Kiểm tra Compose hợp lệ và xem tên service thực tế: `compose.yaml` có `gateway`, `redis-edge`, `redis-app`, `backend` (mặc định `2` replicas), `postgres`, `rabbitmq`, `worker` và `mailpit`. **Chỉ gateway publish cổng** (`8080:8080`); `redis-edge`, `redis-app`, `backend`, PostgreSQL, RabbitMQ, `worker` và Mailpit nằm trên mạng nội bộ và không truy cập được từ máy host (chi tiết mạng: [`09-api-gateway.md`](09-api-gateway.md), mục 9.10). Backend sau gateway chạy với `CORS_ENABLED=false`, `FORWARD_HEADERS_STRATEGY=native`, `TRUSTED_PROXY_REGEX=172\.28\.10\.10` (địa chỉ cố định của gateway); CORS cho trình duyệt cấu hình ở gateway bằng `CORS_ALLOWED_ORIGINS` trong `.env` (Compose tự đọc `.env` ở thư mục gốc repository; các lệnh trong mục này không dùng `--env-file`). Compose cần `JWT_PRIVATE_KEY` (chỉ cấp cho backend và `worker`) và `JWT_PUBLIC_KEY` (chỉ cấp cho gateway, sinh từ cùng khóa theo mục 6.3); thiếu một trong hai thì `docker compose` dừng ngay với thông báo `..._required`. Compose cũng cần `REDIS_EDGE_PASSWORD` (cho `redis-edge`), `REDIS_APP_PASSWORD` (cho `redis-app`, cache đọc & principal JWT, chỉ trên mạng `data`), `RABBITMQ_PASSWORD` (cho `rabbitmq`, hàng đợi email xác minh), `DB_PASSWORD` (mật khẩu PostgreSQL của Compose) và `EMAIL_OTP_SECRET` (mục 6.3); sinh các mật khẩu ngẫu nhiên bằng `openssl rand -hex 24`. Danh sách biến Compose cần có nằm trong `.env.docker.example`; `.env` phải được tạo từ file này (mục 6.3, bước 3), không phải từ `.env.example`.
 
 Các lệnh `docker compose` và `docker` trong mục này giống hệt nhau trên PowerShell và bash.
 
@@ -160,8 +161,8 @@ Actuator của backend không đi qua gateway (`http://localhost:8080/actuator/h
 
 ```powershell
 docker compose ps
-docker inspect --format '{{.State.Health.Status}}' busbooking-backend
-curl http://localhost:8086/actuator/health/readiness   # chỉ khi chạy kèm compose.dev.yaml
+docker compose exec backend curl -fsS http://localhost:8085/actuator/health/readiness
+curl http://localhost:8086/actuator/health/readiness   # chỉ khi chạy kèm compose.dev.yaml (1 replica)
 ```
 
 Gateway có `HEALTHCHECK` riêng (cổng quản trị `8081` trong container, không publish) và chỉ khởi động sau khi backend và `redis-edge` `healthy`: lúc khởi động gateway chờ Redis, nên `redis-edge` không lên được thì API cũng không lên. Health của gateway không phụ thuộc Redis: `redis-edge` dừng thì gateway vẫn `healthy` và cho request đi qua không giới hạn.
@@ -180,7 +181,7 @@ docker compose down
 
 Nếu đã khởi động kèm `compose.dev.yaml`, dừng bằng cùng hai file (`docker compose -f compose.yaml -f compose.dev.yaml down`) để mạng `devaccess` cũng được gỡ.
 
-**Smoke test toàn hệ thống:** `scripts/compose-smoke.sh` (bash, cần `openssl`, `curl`, Docker Compose v2 và cổng `8080` trống) dựng stack trong project Compose riêng `busbooking-smoke` với secret sinh ngẫu nhiên, kiểm cô lập mạng, địa chỉ client qua gateway và hành trình có xác thực (đăng ký, OTP từ Mailpit, đăng nhập, token hợp lệ `200`, token sửa chữ ký và thiếu token `401` ngay tại gateway), rate limit ở gateway (`429 RATE_LIMITED` trên `/api/trips`, fail-open khi dừng `redis-edge`, `redis-edge` cô lập khỏi backend), rồi luôn gỡ project đó (`down -v`). Không chạy song song với stack Compose mặc định vì trùng `container_name` và subnet; trên Windows chạy trong Git Bash hoặc WSL.
+**Smoke test & kiểm thử chịu lỗi toàn hệ thống:** `scripts/compose-smoke.sh` (bash, cần `openssl`, `curl`, Docker Compose v2 và cổng `8080` trống) dựng stack trong project Compose riêng `busbooking-smoke` với secret sinh ngẫu nhiên, kiểm cô lập mạng, địa chỉ client qua gateway và hành trình có xác thực (đăng ký, OTP từ Mailpit, đăng nhập, token hợp lệ `200`, token sửa chữ ký và thiếu token `401` ngay tại gateway), rate limit ở gateway (`429 RATE_LIMITED` trên `/api/trips`, fail-open khi dừng `redis-edge`, `redis-edge` cô lập khỏi backend), rồi luôn gỡ project đó (`down -v`). Để kiểm tra các kịch bản chịu lỗi (failover 2 replica backend, mất `redis-edge`/`redis-app`, mất `mailpit` với outbox/worker, khóa dòng DB `503`), chạy thêm `scripts/compose-availability.sh`. Không chạy song song với stack Compose mặc định vì trùng `container_name` và subnet; trên Windows chạy trong Git Bash hoặc WSL.
 
 > **Không dùng `docker compose down -v`** khi muốn giữ dữ liệu. Compose hiện có backend service; khi dùng cách 2 để chạy Java local, dừng backend Compose nếu đang chạy (`docker compose stop backend`), chỉ khởi động `postgres` **kèm `compose.dev.yaml`** (PostgreSQL chỉ mở cổng `5435` ra máy khi có overlay) và dùng SMTP truy cập được từ host theo mục 6.5.
 
@@ -302,7 +303,7 @@ Baseline hiệu năng GET Trip / POST Booking Pha 1 trên Kaggle CPU, script Loc
 | Hiện tượng | Kiểm tra / xử lý |
 |---|---|
 | `Connection refused` PostgreSQL | `docker compose ps` hoặc `docker ps`; kiểm tra đúng **cổng host**, database, user, password và network. PostgreSQL của Compose chỉ mở `5435` ra máy khi chạy kèm `compose.dev.yaml` |
-| Flyway checksum mismatch / missing table | Đối chiếu migration **V1–V18** với lịch sử DB; **không tự ý sửa migration cũ, tắt validation hoặc chạy `flyway repair`** để che lỗi |
+| Flyway checksum mismatch / missing table | Đối chiếu migration **V1–V19** với lịch sử DB; **không tự ý sửa migration cũ, tắt validation hoặc chạy `flyway repair`** để che lỗi |
 | Backend không lên vì khóa JWT/OTP secret | Log báo `JWT_PRIVATE_KEY is required` nghĩa là biến chưa được đặt (hoặc rỗng) trong môi trường của backend. `JWT_PRIVATE_KEY` phải là Base64 một dòng (không xuống dòng) của khóa RSA PKCS#8 DER tối thiểu 2048 bit, sinh như mục 6.3. Lỗi `JWT_PRIVATE_KEY must be a PKCS#8 RSA private key` thường nghĩa là khóa ở dạng PKCS#1 truyền thống (dạng mà `openssl genpkey -outform DER` ghi ra trên OpenSSL 3.x, cũng như `openssl rsa -traditional` hoặc file PEM `BEGIN RSA PRIVATE KEY`); chuyển khóa sẵn có bằng `openssl pkcs8 -topk8 -nocrypt -inform DER -in jwt-private.der -outform DER -out jwt-private-pkcs8.der` (khóa PEM thì bỏ `-inform DER`) rồi Base64 lại file mới; `EMAIL_OTP_SECRET` là Base64 tối thiểu 32 byte sau giải mã. Biến secret HS256 cũ không còn được dùng |
 | `401` với token cũ sau khi nâng cấp | Token HS256 phát trước khi chuyển sang RS256, hoặc token ký bằng khóa đã thay: đăng nhập lại để nhận token mới |
 | Không nhận OTP | Kiểm tra SMTP và Mailpit; profile `dev` cố định host `localhost`, cần `SPRING_MAIL_HOST` để override. Compose đã đặt `SPRING_MAIL_HOST=mailpit` cho backend; backend chạy local cần SMTP publish ra host (ví dụ `compose.dev.yaml`) |
