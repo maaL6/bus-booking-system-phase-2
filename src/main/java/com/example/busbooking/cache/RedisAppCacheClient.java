@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.Executor;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
@@ -30,7 +31,7 @@ import java.util.function.Supplier;
  * Redis-backed {@link AppCacheClient} using versioned cache-aside keys ({@code MGET} in 1 RTT),
  * fail-open reads/writes, a circuit breaker, and {@code AFTER_COMMIT} pipeline invalidations.
  */
-final class RedisAppCacheClient implements AppCacheClient {
+final class RedisAppCacheClient implements AppCacheClient, AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(RedisAppCacheClient.class);
 
@@ -43,6 +44,7 @@ final class RedisAppCacheClient implements AppCacheClient {
     private final ObjectMapper json;
     private final AppCacheProperties properties;
     private final AppCacheCircuitBreaker circuitBreaker;
+    private final AppCacheInvalidationExecutor backgroundInvalidations;
 
     RedisAppCacheClient(
             StringRedisTemplate redis,
@@ -62,10 +64,45 @@ final class RedisAppCacheClient implements AppCacheClient {
             ObjectMapper json,
             AppCacheProperties properties,
             AppCacheCircuitBreaker circuitBreaker) {
+        this(redis, json, properties, circuitBreaker, AppCacheInvalidationExecutor.boundedDaemonPool(
+                AppCacheInvalidationExecutor.DEFAULT_THREADS, properties.getInvalidationQueueCapacity()));
+    }
+
+    /**
+     * {@code invalidationExecutor} runs the invalidations issued while the breaker is not CLOSED. The
+     * client owns it: if it is an {@link java.util.concurrent.ExecutorService}, {@link #close()} shuts it down.
+     */
+    RedisAppCacheClient(
+            StringRedisTemplate redis,
+            ObjectMapper json,
+            AppCacheProperties properties,
+            AppCacheCircuitBreaker circuitBreaker,
+            Executor invalidationExecutor) {
+        this(redis, json, properties, circuitBreaker, new AppCacheInvalidationExecutor(
+                invalidationExecutor, properties.getFailureLogInterval(), System::nanoTime, log::warn));
+    }
+
+    RedisAppCacheClient(
+            StringRedisTemplate redis,
+            ObjectMapper json,
+            AppCacheProperties properties,
+            AppCacheCircuitBreaker circuitBreaker,
+            AppCacheInvalidationExecutor backgroundInvalidations) {
         this.redis = Objects.requireNonNull(redis, "redis");
         this.json = Objects.requireNonNull(json, "json");
         this.properties = Objects.requireNonNull(properties, "properties");
         this.circuitBreaker = Objects.requireNonNull(circuitBreaker, "circuitBreaker");
+        this.backgroundInvalidations = Objects.requireNonNull(backgroundInvalidations, "backgroundInvalidations");
+    }
+
+    /** Called by Spring when the bean is destroyed (the bean is {@link AutoCloseable}). */
+    @Override
+    public void close() {
+        backgroundInvalidations.close();
+    }
+
+    AppCacheInvalidationExecutor backgroundInvalidations() {
+        return backgroundInvalidations;
     }
 
     @Override
@@ -149,6 +186,14 @@ final class RedisAppCacheClient implements AppCacheClient {
     }
 
     @Override
+    public void afterCommitInvalidateTripSeats(Long tripId) {
+        if (tripId == null || tripId <= 0) {
+            return;
+        }
+        runAfterCommit(() -> invalidate("trip.seats.invalidate", List.of(tripVerKey(tripId)), tripKey(tripId)));
+    }
+
+    @Override
     public void afterCommitInvalidatePrincipal(Long userId) {
         if (userId == null || userId <= 0) {
             return;
@@ -223,10 +268,36 @@ final class RedisAppCacheClient implements AppCacheClient {
         }
     }
 
+    /**
+     * Always attempted, whatever the breaker state: a skipped invalidation leaves the other replica
+     * serving a stale entry until its TTL (for a principal, stale roles).
+     *
+     * <p>The pipeline runs on a new dedicated connection per call (there is no connection pool), so the
+     * shared connection's fail-fast {@code REJECT_COMMANDS} does not apply. Against a hung or
+     * black-holed Redis one attempt can take the connect timeout, plus the HELLO/AUTH handshake (bounded
+     * by the command timeout), plus the command timeout itself, and longer if resolving the host is slow.
+     * It runs in {@code afterCommit}, where the request thread still holds its JDBC connection and has
+     * not answered yet. Therefore:
+     * <ul>
+     *   <li>breaker CLOSED: run here, synchronously, so the writer reads its own write on the next
+     *       request; a newly hung Redis costs only the few calls it takes to open the breaker;</li>
+     *   <li>breaker OPEN or HALF_OPEN: handed to {@link AppCacheInvalidationExecutor} (small, bounded,
+     *       daemon threads) and the caller returns at once; if its queue is full the invalidation is
+     *       dropped and logged at WARN, rate-limited.</li>
+     * </ul>
+     * Fail-open either way: nothing is thrown to the caller. It never asks the breaker for permission,
+     * so its outcome is reported through the bypass methods and cannot corrupt the single HALF_OPEN
+     * probe accounting.
+     */
     private void invalidate(String op, List<String> versionKeys, String deleteKey) {
-        if (!circuitBreaker.allowCall()) {
-            return;
+        if (circuitBreaker.state() == AppCacheCircuitBreaker.State.CLOSED) {
+            invalidateNow(op, versionKeys, deleteKey);
+        } else {
+            backgroundInvalidations.submit(op, () -> invalidateNow(op, versionKeys, deleteKey));
         }
+    }
+
+    private void invalidateNow(String op, List<String> versionKeys, String deleteKey) {
         Duration versionTtl = properties.getVersionTtl();
         try {
             redis.executePipelined(new SessionCallback<Object>() {
@@ -243,9 +314,9 @@ final class RedisAppCacheClient implements AppCacheClient {
                     return null;
                 }
             });
-            circuitBreaker.recordSuccess();
+            circuitBreaker.recordBypassSuccess();
         } catch (RuntimeException error) {
-            circuitBreaker.recordFailure(op, error);
+            circuitBreaker.recordBypassFailure(op, error);
         }
     }
 

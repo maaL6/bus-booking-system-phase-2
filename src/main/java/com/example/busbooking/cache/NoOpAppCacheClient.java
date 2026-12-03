@@ -51,6 +51,10 @@ enum NoOpAppCacheClient implements AppCacheClient {
     }
 
     @Override
+    public void afterCommitInvalidateTripSeats(Long tripId) {
+    }
+
+    @Override
     public void afterCommitInvalidatePrincipal(Long userId) {
     }
 }

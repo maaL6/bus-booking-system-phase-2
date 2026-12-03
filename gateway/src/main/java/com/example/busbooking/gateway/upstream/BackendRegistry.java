@@ -11,10 +11,13 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import org.slf4j.Logger;
@@ -34,9 +37,10 @@ import reactor.netty.http.client.HttpClient;
 /**
  * Tracks backend instances and their health.
  *
- * <p>Instances come from {@code gateway.backend.uris} when set, or from {@code gateway.backend-uri}
- * with multi-A-record DNS expansion (for example Docker Compose's {@code backend} service name when
- * scaled to multiple replicas). When more than one instance exists and health checking is enabled,
+ * <p>Instances come from {@code gateway.backend.uris} when set, or from {@code gateway.backend-uri}.
+ * A hostname (other than {@code localhost}) is expanded to one instance per DNS address (for example
+ * Docker Compose's {@code backend} service name when scaled to multiple replicas), re-resolved on every
+ * refresh. When more than one instance exists and health checking is enabled,
  * each instance's {@code /actuator/health/readiness} endpoint is probed periodically so shutting-down
  * or unready replicas are skipped before any request fails.
  */
@@ -52,8 +56,16 @@ public class BackendRegistry implements DisposableBean {
     private final Function<String, List<InetAddress>> dnsLookup;
     private final Function<URI, Mono<Boolean>> readinessProbe;
     private final ConcurrentHashMap<URI, InstanceState> states = new ConcurrentHashMap<>();
+    /**
+     * Last successful DNS answer per hostname seed, kept through failed lookups. Only the constructor
+     * and one refresh cycle at a time touch it; {@link #cycleRunning} orders consecutive cycles.
+     */
+    private final Map<URI, List<URI>> lastResolvedBySeed = new HashMap<>();
     private final AtomicInteger roundRobin = new AtomicInteger();
+    /** True while a background refresh-and-probe cycle is in progress; later ticks are skipped. */
+    private final AtomicBoolean cycleRunning = new AtomicBoolean();
     private final Disposable backgroundTask;
+    private volatile Disposable currentCycle;
 
     private volatile List<URI> instances;
 
@@ -76,15 +88,14 @@ public class BackendRegistry implements DisposableBean {
         this.dnsLookup = dnsLookup;
         this.readinessProbe = readinessProbe;
         this.instances = resolveInstances();
-        this.instances.forEach(uri -> states.putIfAbsent(uri, new InstanceState()));
+        // Instances known at startup are routable before the first probe (and when probing is off).
+        this.instances.forEach(uri -> states.putIfAbsent(uri, new InstanceState(true)));
 
         if (startBackgroundRefresh) {
+            // The subscriber requests without bound and each tick only starts (or skips) a cycle without
+            // waiting for it, so the interval never runs out of demand however long a cycle takes.
             this.backgroundTask = Flux.interval(properties.getRefreshInterval(), Schedulers.boundedElastic())
-                    .flatMap(tick -> Mono.fromRunnable(this::refreshInstances)
-                            .subscribeOn(Schedulers.boundedElastic())
-                            .then(probeAllIfMultiInstance()))
-                    .onErrorContinue((ex, ignored) -> log.debug("Backend refresh tick failed: {}", ex.getMessage()))
-                    .subscribe();
+                    .subscribe(tick -> tick());
         }
         else {
             this.backgroundTask = null;
@@ -123,7 +134,7 @@ public class BackendRegistry implements DisposableBean {
 
     /** Marks a backend instance temporarily unhealthy after a transport-level failure. */
     public void markUnhealthy(URI baseUri) {
-        InstanceState state = states.computeIfAbsent(baseUri, ignored -> new InstanceState());
+        InstanceState state = states.computeIfAbsent(baseUri, ignored -> new InstanceState(true));
         state.cooldownUntil = clock.instant().plus(properties.getUnhealthyCooldown());
     }
 
@@ -144,26 +155,75 @@ public class BackendRegistry implements DisposableBean {
     void refreshInstances() {
         List<URI> resolved = resolveInstances();
         Set<URI> activeSet = Set.copyOf(resolved);
-        resolved.forEach(uri -> states.putIfAbsent(uri, new InstanceState()));
+        // An instance that appears after startup (for example a restarted replica's new IP, published by
+        // DNS while its JVM is still booting) stays out of rotation until its first successful probe.
+        // When no probe will run for this list, it is ready at once so it cannot be stuck unavailable.
+        boolean readyBeforeProbe = !willProbe(resolved);
+        resolved.forEach(uri -> states.putIfAbsent(uri, new InstanceState(readyBeforeProbe)));
         states.keySet().removeIf(uri -> !activeSet.contains(uri));
         this.instances = resolved;
     }
 
-    /** Probes readiness on all current instances when more than one instance is configured. */
+    /**
+     * One background tick (package-private for tests): starts a refresh-and-probe cycle unless the
+     * previous one is still running, in which case this tick is skipped rather than queued. Returns
+     * without waiting for the cycle, so it never blocks the caller. A cycle that fails is logged and the
+     * next tick starts a new one.
+     *
+     * @return {@code true} when this tick started a cycle, {@code false} when it was skipped
+     */
+    boolean tick() {
+        if (!cycleRunning.compareAndSet(false, true)) {
+            log.debug("Backend refresh tick skipped: previous refresh still running");
+            return false;
+        }
+        try {
+            currentCycle = refreshAndProbe()
+                    .doFinally(signal -> cycleRunning.set(false))
+                    .subscribe(null, ex -> log.warn("Backend refresh cycle failed: {}", ex.toString()));
+        }
+        catch (RuntimeException ex) {
+            cycleRunning.set(false);
+            log.warn("Backend refresh cycle could not start: {}", ex.toString());
+        }
+        return true;
+    }
+
+    /**
+     * One refresh-and-probe cycle: refresh the instance list from DNS, then probe the list that refresh
+     * produced (package-private for tests). The probe is deferred so it reads {@link #instances} after
+     * the refresh, not when this chain is assembled.
+     */
+    Mono<Void> refreshAndProbe() {
+        return Mono.fromRunnable(this::refreshInstances)
+                .subscribeOn(Schedulers.boundedElastic())
+                .then(Mono.defer(this::probeAllIfMultiInstance));
+    }
+
+    private boolean willProbe(List<URI> list) {
+        return properties.isHealthCheckEnabled() && list.size() > 1;
+    }
+
+    /**
+     * Probes readiness on all current instances when more than one instance is configured. Each probe
+     * is cut off after {@code health-check-timeout} (the same limit the WebClient probe applies itself)
+     * and counts as unready, so one hung probe cannot hold the cycle, and with it every later tick.
+     */
     Mono<Void> probeAllIfMultiInstance() {
         List<URI> current = this.instances;
-        if (!properties.isHealthCheckEnabled() || current.size() <= 1) {
+        if (!willProbe(current)) {
             return Mono.empty();
         }
         return Flux.fromIterable(current)
                 .flatMap(uri -> readinessProbe.apply(uri)
+                        .timeout(properties.getHealthCheckTimeout())
                         .onErrorReturn(Boolean.FALSE)
                         .doOnNext(up -> updateProbeState(uri, up)))
                 .then();
     }
 
     private void updateProbeState(URI uri, boolean up) {
-        InstanceState state = states.computeIfAbsent(uri, ignored -> new InstanceState());
+        InstanceState state = states.computeIfAbsent(uri, ignored -> new InstanceState(true));
         boolean wasUp = state.probeHealthy;
         state.probeHealthy = up;
         if (up) {
@@ -177,6 +237,15 @@ public class BackendRegistry implements DisposableBean {
         }
     }
 
+    /**
+     * Resolves every hostname seed to one URI per address, also when DNS returns a single address: the
+     * hostname itself is never routed to once it has resolved, because the routing HTTP client would
+     * resolve it again through its own DNS cache, which keeps an answer for the record's TTL (600 s in
+     * Docker) and can still point at a replica that has since exited. When a lookup fails or returns no
+     * address, the seed keeps its last resolved addresses; the hostname is used only until the first
+     * successful lookup. Called only from the constructor and from refresh cycles, which {@link #tick()}
+     * runs one at a time.
+     */
     private List<URI> resolveInstances() {
         LinkedHashSet<URI> resolved = new LinkedHashSet<>();
         for (URI seed : seedUris) {
@@ -188,13 +257,13 @@ public class BackendRegistry implements DisposableBean {
             List<InetAddress> addresses = dnsLookup.apply(host);
             List<InetAddress> ipv4 = addresses.stream().filter(Inet4Address.class::isInstance).toList();
             List<InetAddress> chosen = ipv4.isEmpty() ? addresses : ipv4;
-            if (chosen.size() <= 1) {
-                resolved.add(seed);
+            if (chosen.isEmpty()) {
+                resolved.addAll(lastResolvedBySeed.getOrDefault(seed, List.of(seed)));
                 continue;
             }
-            for (InetAddress address : chosen) {
-                resolved.add(withHost(seed, address.getHostAddress()));
-            }
+            List<URI> forSeed = chosen.stream().map(address -> withHost(seed, address.getHostAddress())).toList();
+            lastResolvedBySeed.put(seed, forSeed);
+            resolved.addAll(forSeed);
         }
         return List.copyOf(resolved);
     }
@@ -264,11 +333,19 @@ public class BackendRegistry implements DisposableBean {
         if (backgroundTask != null) {
             backgroundTask.dispose();
         }
+        Disposable cycle = currentCycle;
+        if (cycle != null) {
+            cycle.dispose();
+        }
     }
 
     private static final class InstanceState {
-        volatile boolean probeHealthy = true;
+        volatile boolean probeHealthy;
         volatile Instant cooldownUntil = Instant.MIN;
+
+        InstanceState(boolean probeHealthy) {
+            this.probeHealthy = probeHealthy;
+        }
 
         boolean isAvailable(Instant now) {
             return probeHealthy && !now.isBefore(cooldownUntil);

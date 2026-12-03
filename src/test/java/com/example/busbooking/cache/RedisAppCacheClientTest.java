@@ -27,14 +27,25 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RedisAppCacheClientTest {
@@ -150,13 +161,11 @@ class RedisAppCacheClientTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void failsOpenToDatabaseAndSwallowsInvalidationErrorsWhenRedisTimesOut() {
+    void failsOpenToDatabaseWhenRedisReadsTimeOut() {
         StringRedisTemplate brokenRedis = mock(StringRedisTemplate.class);
         ValueOperations<String, String> brokenOps = mock(ValueOperations.class);
         when(brokenRedis.opsForValue()).thenReturn(brokenOps);
         when(brokenOps.multiGet(anyList())).thenThrow(new QueryTimeoutException("Redis timed out"));
-        when(brokenRedis.executePipelined(any(SessionCallback.class)))
-                .thenThrow(new QueryTimeoutException("Redis timed out"));
 
         RedisAppCacheClient client = new RedisAppCacheClient(brokenRedis, objectMapper, defaultProps());
 
@@ -171,12 +180,306 @@ class RedisAppCacheClientTest {
             return trip;
         })).isEqualTo(trip);
         assertThat(dbCalls.get()).isEqualTo(2);
+    }
 
-        // Must never propagate Redis failures from write invalidations.
+    @Test
+    @SuppressWarnings("unchecked")
+    void invalidationFailuresNeverPropagateAndEveryInvalidationReachesRedis() {
+        // No read ever happens here, so the breaker is only touched by the invalidations themselves.
+        StringRedisTemplate brokenRedis = mock(StringRedisTemplate.class);
+        when(brokenRedis.executePipelined(any(SessionCallback.class)))
+                .thenThrow(new QueryTimeoutException("Redis timed out"));
+        AppCacheCircuitBreaker breaker = newBreaker();
+        QueuedExecutor background = new QueuedExecutor();
+        RedisAppCacheClient client = new RedisAppCacheClient(
+                brokenRedis, objectMapper, defaultProps(), breaker, background);
+
+        // Must never propagate Redis failures, and (threshold is 2) must keep attempting after the
+        // breaker has opened: each of the five calls has to reach the pipeline.
         client.afterCommitInvalidateTrip(5L);
+        client.afterCommitInvalidateTripSeats(5L);
         client.afterCommitInvalidateLocations();
         client.afterCommitInvalidateCatalog();
         client.afterCommitInvalidatePrincipal(99L);
+
+        // The first two ran on the caller while CLOSED and opened the breaker; the other three were
+        // handed to the background executor instead of making the caller wait.
+        verify(brokenRedis, times(2)).executePipelined(any(SessionCallback.class));
+        assertThat(breaker.state()).isEqualTo(AppCacheCircuitBreaker.State.OPEN);
+        assertThat(background.tasks).hasSize(3);
+
+        background.runAll();
+        verify(brokenRedis, times(5)).executePipelined(any(SessionCallback.class));
+        assertThat(breaker.state()).isEqualTo(AppCacheCircuitBreaker.State.OPEN);
+    }
+
+    @Test
+    void invalidationRunsOnTheCallerWhileTheBreakerIsClosed() {
+        InMemoryRedis backing = new InMemoryRedis();
+        Executor mustNotBeUsed = task -> {
+            throw new AssertionError("a CLOSED breaker must not defer invalidations");
+        };
+        RedisAppCacheClient client = new RedisAppCacheClient(
+                backing.template(), objectMapper, defaultProps(), newBreaker(), mustNotBeUsed);
+
+        client.afterCommitInvalidatePrincipal(7L);
+
+        // Done before the call returned: the writer's next request reads its own write.
+        assertThat(backing.store).containsEntry(RedisAppCacheClient.principalVerKey(7L), "1");
+    }
+
+    @Test
+    void invalidationIsAttemptedInTheBackgroundWhileBreakerIsOpen() {
+        InMemoryRedis backing = new InMemoryRedis();
+        AppCacheCircuitBreaker breaker = newBreaker();
+        openBreaker(breaker);
+        assertThat(breaker.state()).isEqualTo(AppCacheCircuitBreaker.State.OPEN);
+        QueuedExecutor background = new QueuedExecutor();
+        RedisAppCacheClient client = new RedisAppCacheClient(
+                backing.template(), objectMapper, defaultProps(), breaker, background);
+
+        client.afterCommitInvalidatePrincipal(7L);
+
+        assertThat(backing.ops).as("nothing ran on the calling thread").isEmpty();
+        assertThat(background.tasks).hasSize(1);
+
+        background.runAll();
+        assertThat(backing.store).containsEntry(RedisAppCacheClient.principalVerKey(7L), "1");
+        assertThat(backing.ops).contains("INCR " + RedisAppCacheClient.principalVerKey(7L));
+        // A successful invalidation does not close the breaker: only the half-open probe decides that.
+        assertThat(breaker.state()).isEqualTo(AppCacheCircuitBreaker.State.OPEN);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void backgroundInvalidationFailureDoesNotPropagateAndIsReportedToTheBreaker() {
+        StringRedisTemplate brokenRedis = mock(StringRedisTemplate.class);
+        when(brokenRedis.executePipelined(any(SessionCallback.class)))
+                .thenThrow(new QueryTimeoutException("Redis timed out"));
+        AtomicLong nowNanos = new AtomicLong(1_000_000_000L);
+        List<String> warns = new ArrayList<>();
+        AppCacheCircuitBreaker breaker = new AppCacheCircuitBreaker(
+                2, Duration.ofSeconds(10), Duration.ofSeconds(10), nowNanos::get, warns::add, msg -> { });
+        openBreaker(breaker);
+        QueuedExecutor background = new QueuedExecutor();
+        RedisAppCacheClient client = new RedisAppCacheClient(
+                brokenRedis, objectMapper, defaultProps(), breaker, background);
+
+        client.afterCommitInvalidatePrincipal(7L);
+        verify(brokenRedis, never()).executePipelined(any(SessionCallback.class));
+
+        nowNanos.addAndGet(Duration.ofSeconds(11).toNanos()); // past the WARN rate limit
+        background.runAll();
+
+        verify(brokenRedis, times(1)).executePipelined(any(SessionCallback.class));
+        assertThat(breaker.state()).isEqualTo(AppCacheCircuitBreaker.State.OPEN);
+        assertThat(warns.getLast()).contains("op=principal.invalidate").contains("state=OPEN");
+    }
+
+    @Test
+    void backgroundInvalidationSuccessIsReportedToTheBreakerOnceItHasClosed() {
+        InMemoryRedis backing = new InMemoryRedis();
+        AtomicLong nowNanos = new AtomicLong(1_000_000_000L);
+        AppCacheCircuitBreaker breaker = newBreaker(nowNanos);
+        openBreaker(breaker);
+        QueuedExecutor background = new QueuedExecutor();
+        RedisAppCacheClient client = new RedisAppCacheClient(
+                backing.template(), objectMapper, defaultProps(), breaker, background);
+        client.afterCommitInvalidatePrincipal(7L); // queued while OPEN
+
+        // Redis recovers before the queued invalidation runs, then one read fails.
+        nowNanos.addAndGet(Duration.ofSeconds(11).toNanos());
+        assertThat(breaker.allowCall()).isTrue();
+        breaker.recordSuccess();
+        breaker.recordFailure("trips.search", new QueryTimeoutException("Redis timed out"));
+
+        background.runAll(); // succeeds: recordBypassSuccess resets the consecutive-failure count
+
+        breaker.recordFailure("trips.search", new QueryTimeoutException("Redis timed out"));
+        assertThat(breaker.state()).isEqualTo(AppCacheCircuitBreaker.State.CLOSED);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void invalidationRejectedByAFullQueueIsDroppedWithoutThrowing() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        AppCacheCircuitBreaker breaker = newBreaker();
+        openBreaker(breaker);
+        Executor full = task -> {
+            throw new RejectedExecutionException("queue full");
+        };
+        RedisAppCacheClient client = new RedisAppCacheClient(redis, objectMapper, defaultProps(), breaker, full);
+
+        TransactionSynchronizationManager.initSynchronization();
+        client.afterCommitInvalidatePrincipal(7L);
+        for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+            sync.afterCommit();
+        }
+        TransactionSynchronizationManager.clearSynchronization();
+
+        verify(redis, never()).executePipelined(any(SessionCallback.class));
+        assertThat(breaker.state()).isEqualTo(AppCacheCircuitBreaker.State.OPEN);
+    }
+
+    @Test
+    void closeShutsDownTheOwnedExecutor() {
+        ExecutorService pool = AppCacheInvalidationExecutor.boundedDaemonPool(1, 4);
+        RedisAppCacheClient client = new RedisAppCacheClient(
+                new InMemoryRedis().template(), objectMapper, defaultProps(), newBreaker(), pool);
+
+        client.close();
+
+        assertThat(pool.isShutdown()).isTrue();
+    }
+
+    @Test
+    void invalidationIsAttemptedWhileAnotherThreadHoldsTheHalfOpenProbe() {
+        InMemoryRedis backing = new InMemoryRedis();
+        AtomicLong nowNanos = new AtomicLong(1_000_000_000L);
+        AppCacheCircuitBreaker breaker = newBreaker(nowNanos);
+        openBreaker(breaker);
+        nowNanos.addAndGet(Duration.ofSeconds(11).toNanos());
+        assertThat(breaker.allowCall()).isTrue(); // another caller is the half-open probe
+        assertThat(breaker.state()).isEqualTo(AppCacheCircuitBreaker.State.HALF_OPEN);
+        QueuedExecutor background = new QueuedExecutor();
+        RedisAppCacheClient client = new RedisAppCacheClient(
+                backing.template(), objectMapper, defaultProps(), breaker, background);
+
+        client.afterCommitInvalidatePrincipal(7L);
+        assertThat(backing.ops).as("HALF_OPEN is not CLOSED: deferred too").isEmpty();
+        background.runAll();
+
+        assertThat(backing.store).containsEntry(RedisAppCacheClient.principalVerKey(7L), "1");
+        // The invalidation neither completed nor stole the in-flight probe.
+        assertThat(breaker.state()).isEqualTo(AppCacheCircuitBreaker.State.HALF_OPEN);
+        assertThat(breaker.allowCall()).isFalse();
+    }
+
+    /**
+     * The production wiring (no injected executor) with a hung Redis: once the breaker is open, an
+     * invalidation run from {@code afterCommit} must return without waiting for Redis, because the
+     * request thread still holds its JDBC connection there. The Redis call still happens, on another
+     * thread. The bounds below are waits on latches, not sleeps: they only fail the test instead of
+     * hanging the build.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void afterCommitInvalidationDoesNotWaitOnAHungRedisWhileTheBreakerIsOpen() throws Exception {
+        CountDownLatch redisReleased = new CountDownLatch(1);
+        CountDownLatch redisCalled = new CountDownLatch(1);
+        AtomicReference<Thread> redisCaller = new AtomicReference<>();
+        StringRedisTemplate hungRedis = mock(StringRedisTemplate.class);
+        when(hungRedis.executePipelined(any(SessionCallback.class))).thenAnswer(inv -> {
+            redisCaller.set(Thread.currentThread());
+            redisCalled.countDown();
+            redisReleased.await(10, TimeUnit.SECONDS); // a black-holed Redis
+            throw new QueryTimeoutException("Redis timed out");
+        });
+        AppCacheCircuitBreaker breaker = newBreaker();
+        openBreaker(breaker);
+        RedisAppCacheClient client = new RedisAppCacheClient(hungRedis, objectMapper, defaultProps(), breaker);
+        try {
+            TransactionSynchronizationManager.initSynchronization();
+            client.afterCommitInvalidatePrincipal(7L);
+            List<TransactionSynchronization> syncs = TransactionSynchronizationManager.getSynchronizations();
+            TransactionSynchronizationManager.clearSynchronization();
+
+            assertTimeoutPreemptively(Duration.ofSeconds(2),
+                    () -> syncs.forEach(TransactionSynchronization::afterCommit),
+                    "afterCommit waited on a hung Redis while the breaker was open");
+
+            assertThat(redisCalled.await(5, TimeUnit.SECONDS)).as("invalidation still attempted").isTrue();
+            assertThat(redisCaller.get()).isNotSameAs(Thread.currentThread());
+            assertThat(redisCaller.get().isDaemon()).isTrue();
+        } finally {
+            redisReleased.countDown();
+            client.close();
+        }
+    }
+
+    @Test
+    void tripInvalidationTouchesTripVersionGlobalSearchVersionAndDetailKey() {
+        InMemoryRedis backing = new InMemoryRedis();
+        RedisAppCacheClient client = new RedisAppCacheClient(backing.template(), objectMapper, defaultProps());
+
+        client.afterCommitInvalidateTrip(10L);
+
+        assertThat(backing.ops).containsExactlyInAnyOrder(
+                "INCR app:ver:trip:10", "EXPIRE app:ver:trip:10",
+                "INCR app:ver:trips", "EXPIRE app:ver:trips",
+                "DEL app:trip:v1:10");
+    }
+
+    @Test
+    void seatInvalidationTouchesOnlyTheTripVersionAndDetailKey() {
+        InMemoryRedis backing = new InMemoryRedis();
+        RedisAppCacheClient client = new RedisAppCacheClient(backing.template(), objectMapper, defaultProps());
+
+        client.afterCommitInvalidateTripSeats(10L);
+
+        assertThat(backing.ops).containsExactlyInAnyOrder(
+                "INCR app:ver:trip:10", "EXPIRE app:ver:trip:10",
+                "DEL app:trip:v1:10");
+        assertThat(backing.store).doesNotContainKey(RedisAppCacheClient.VER_TRIPS);
+    }
+
+    @Test
+    void seatInvalidationRefreshesTripDetailButKeepsCachedSearchPages() {
+        InMemoryRedis backing = new InMemoryRedis();
+        RedisAppCacheClient client = new RedisAppCacheClient(backing.template(), objectMapper, defaultProps());
+        LocalDate date = LocalDate.of(2026, 12, 10);
+        TripResponse before = sampleTrip(10L, 4);
+        PageResponse<TripResponse> page = new PageResponse<>(List.of(before), 0, 20, 1, 1, false);
+        AtomicInteger searchLoads = new AtomicInteger();
+        AtomicInteger tripLoads = new AtomicInteger();
+        client.searchTrips(1L, 2L, date, 0, 20, () -> {
+            searchLoads.incrementAndGet();
+            return page;
+        });
+        client.getTripById(10L, () -> {
+            tripLoads.incrementAndGet();
+            return before;
+        });
+
+        client.afterCommitInvalidateTripSeats(10L);
+
+        client.searchTrips(1L, 2L, date, 0, 20, () -> {
+            searchLoads.incrementAndGet();
+            return page;
+        });
+        TripResponse after = sampleTrip(10L, 3);
+        assertThat(client.getTripById(10L, () -> {
+            tripLoads.incrementAndGet();
+            return after;
+        })).isEqualTo(after);
+        assertThat(searchLoads.get()).isEqualTo(1);
+        assertThat(tripLoads.get()).isEqualTo(2);
+
+        // A full trip invalidation (admin save) still drops every cached search page.
+        client.afterCommitInvalidateTrip(10L);
+        client.searchTrips(1L, 2L, date, 0, 20, () -> {
+            searchLoads.incrementAndGet();
+            return page;
+        });
+        assertThat(searchLoads.get()).isEqualTo(2);
+    }
+
+    @Test
+    void catalogAndLocationInvalidationsStillBumpTheGlobalTripSearchVersion() {
+        InMemoryRedis backing = new InMemoryRedis();
+        RedisAppCacheClient client = new RedisAppCacheClient(backing.template(), objectMapper, defaultProps());
+
+        client.afterCommitInvalidateCatalog();
+        assertThat(backing.ops).containsExactlyInAnyOrder(
+                "INCR app:ver:catalog", "EXPIRE app:ver:catalog",
+                "INCR app:ver:trips", "EXPIRE app:ver:trips");
+
+        backing.ops.clear();
+        client.afterCommitInvalidateLocations();
+        assertThat(backing.ops).containsExactlyInAnyOrder(
+                "INCR app:ver:locations", "EXPIRE app:ver:locations",
+                "INCR app:ver:catalog", "EXPIRE app:ver:catalog",
+                "INCR app:ver:trips", "EXPIRE app:ver:trips");
     }
 
     @Test
@@ -190,6 +493,20 @@ class RedisAppCacheClientTest {
 
         assertThat(actual).isEqualTo(expected);
         assertThat(backing.store.get(RedisAppCacheClient.tripKey(42L))).contains("\"availableSeats\":12");
+    }
+
+    private static AppCacheCircuitBreaker newBreaker() {
+        return newBreaker(new AtomicLong(1_000_000_000L));
+    }
+
+    private static AppCacheCircuitBreaker newBreaker(AtomicLong nowNanos) {
+        return new AppCacheCircuitBreaker(
+                2, Duration.ofSeconds(10), Duration.ofSeconds(10), nowNanos::get, msg -> { }, msg -> { });
+    }
+
+    private static void openBreaker(AppCacheCircuitBreaker breaker) {
+        breaker.recordFailure("trips.search", new QueryTimeoutException("Redis timed out"));
+        breaker.recordFailure("trips.search", new QueryTimeoutException("Redis timed out"));
     }
 
     private static AppCacheProperties defaultProps() {
@@ -217,8 +534,26 @@ class RedisAppCacheClientTest {
                 TripStatus.SCHEDULED);
     }
 
+    /** Collects submitted tasks so a test decides when (and on which thread: its own) they run. */
+    private static final class QueuedExecutor implements Executor {
+        final List<Runnable> tasks = new ArrayList<>();
+
+        @Override
+        public void execute(Runnable task) {
+            tasks.add(task);
+        }
+
+        void runAll() {
+            List<Runnable> pending = new ArrayList<>(tasks);
+            tasks.clear();
+            pending.forEach(Runnable::run);
+        }
+    }
+
     private static final class InMemoryRedis {
         final Map<String, String> store = new HashMap<>();
+        /** Pipeline commands in the order issued, e.g. {@code INCR key}, {@code EXPIRE key}, {@code DEL key}. */
+        final List<String> ops = new ArrayList<>();
 
         @SuppressWarnings("unchecked")
         StringRedisTemplate template() {
@@ -243,12 +578,19 @@ class RedisAppCacheClientTest {
             when(pipelineOps.opsForValue()).thenReturn(pipeValueOps);
             when(pipeValueOps.increment(anyString())).thenAnswer(inv -> {
                 String key = inv.getArgument(0);
+                ops.add("INCR " + key);
                 long next = Long.parseLong(store.getOrDefault(key, "0")) + 1L;
                 store.put(key, Long.toString(next));
                 return next;
             });
-            when(pipelineOps.expire(anyString(), any(Duration.class))).thenReturn(true);
-            when(pipelineOps.delete(anyString())).thenAnswer(inv -> store.remove(inv.getArgument(0)) != null);
+            when(pipelineOps.expire(anyString(), any(Duration.class))).thenAnswer(inv -> {
+                ops.add("EXPIRE " + inv.getArgument(0));
+                return true;
+            });
+            when(pipelineOps.delete(anyString())).thenAnswer(inv -> {
+                ops.add("DEL " + inv.getArgument(0));
+                return store.remove(inv.getArgument(0)) != null;
+            });
 
             when(redis.executePipelined(any(SessionCallback.class))).thenAnswer(inv -> {
                 SessionCallback<Object> cb = inv.getArgument(0);

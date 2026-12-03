@@ -15,7 +15,6 @@ import org.springframework.core.Ordered;
 import org.springframework.http.HttpMethod;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
-import org.springframework.web.util.UriComponentsBuilder;
 import reactor.core.publisher.Mono;
 import reactor.netty.http.client.PrematureCloseException;
 
@@ -101,17 +100,42 @@ public class BackendLoadBalancerFilter implements GlobalFilter, Ordered {
         return false;
     }
 
-    private static URI replaceBase(URI originalUrl, URI targetBase) {
+    /**
+     * Swaps scheme, host and port of {@code originalUrl} for those of {@code targetBase} and keeps the
+     * raw user info, path, query and fragment byte-for-byte. The parts are copied as raw strings and not
+     * re-validated or re-encoded: {@code originalUrl} is already a valid {@link URI} (built by
+     * {@code RouteToRequestUrlFilter}), and a strict re-check would reject characters such as {@code [}
+     * that {@link URI} accepts in a query.
+     */
+    static URI replaceBase(URI originalUrl, URI targetBase) {
         if (targetBase.getScheme().equalsIgnoreCase(originalUrl.getScheme())
                 && targetBase.getHost().equalsIgnoreCase(originalUrl.getHost())
                 && targetBase.getPort() == originalUrl.getPort()) {
             return originalUrl;
         }
-        return UriComponentsBuilder.fromUri(originalUrl)
-                .scheme(targetBase.getScheme())
-                .host(targetBase.getHost())
-                .port(targetBase.getPort())
-                .build(true)
-                .toUri();
+        StringBuilder url = new StringBuilder(targetBase.getScheme()).append("://");
+        if (originalUrl.getRawUserInfo() != null) {
+            url.append(originalUrl.getRawUserInfo()).append('@');
+        }
+        String host = targetBase.getHost();
+        if (host.indexOf(':') >= 0 && !host.startsWith("[")) {
+            url.append('[').append(host).append(']');
+        }
+        else {
+            url.append(host);
+        }
+        if (targetBase.getPort() != -1) {
+            url.append(':').append(targetBase.getPort());
+        }
+        if (originalUrl.getRawPath() != null) {
+            url.append(originalUrl.getRawPath());
+        }
+        if (originalUrl.getRawQuery() != null) {
+            url.append('?').append(originalUrl.getRawQuery());
+        }
+        if (originalUrl.getRawFragment() != null) {
+            url.append('#').append(originalUrl.getRawFragment());
+        }
+        return URI.create(url.toString());
     }
 }

@@ -5,6 +5,7 @@ import static com.example.busbooking.gateway.support.GatewayHttp.headers;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.example.busbooking.gateway.support.GatewayHttp;
+import com.example.busbooking.gateway.support.RawHttp;
 import com.example.busbooking.gateway.support.StubBackend;
 import com.example.busbooking.gateway.support.StubBackend.StubResponse;
 import com.example.busbooking.gateway.support.TestJwt;
@@ -17,6 +18,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -74,6 +77,26 @@ class BackendFailoverIntegrationTest {
         // Only the first probe hit stub1 before cooldown evicted it; stub2 served all 6 requests.
         assertThat(stub1.requests()).hasSizeLessThanOrEqualTo(1);
         assertThat(stub2.requests()).hasSize(6);
+    }
+
+    /**
+     * With two instances, the request URL is rebased onto whichever instance is chosen. The query must
+     * reach both instances byte-for-byte as the client sent it: no 500 for characters such as {@code [},
+     * no second round of percent-encoding, {@code +} left alone.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"ids[]=1", "filter[from]=HN", "a=%5B1%5D", "q=%C3%A9%E2%82%AC", "q=a+b"})
+    void queryStringReachesEveryInstanceUnchanged(String rawQuery) {
+        // Round-robin over two instances: two consecutive requests land on stub1 and stub2.
+        for (int i = 0; i < 2; i++) {
+            RawHttp.Response response = RawHttp.get(port, "/api/trips?" + rawQuery);
+            assertThat(response.status()).as("status for ?%s (attempt %d), body %s", rawQuery, i + 1,
+                    response.bodyText()).isEqualTo(200);
+        }
+        assertThat(stub1.onlyRequest().rawPath()).isEqualTo("/api/trips");
+        assertThat(stub1.onlyRequest().rawQuery()).isEqualTo(rawQuery);
+        assertThat(stub2.onlyRequest().rawPath()).isEqualTo("/api/trips");
+        assertThat(stub2.onlyRequest().rawQuery()).isEqualTo(rawQuery);
     }
 
     @Test
