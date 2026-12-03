@@ -18,6 +18,7 @@ submission=$(git rev-parse HEAD)
 project=classroom-zap-$(openssl rand -hex 6)
 credentials=$(mktemp -d)
 phase=revision
+last_completed=initialization
 started=false
 
 compose() {
@@ -28,7 +29,27 @@ cleanup() {
     local status=$?
     set +e
     if $started; then
-        compose ps -a --format '{{.Service}} {{.State}} {{.Health}}' > "$output/services.txt" 2>/dev/null
+        {
+            printf 'exit_before_cleanup=%s\nphase=%s\nlast_completed=%s\n' "$status" "$phase" "$last_completed"
+            for service in postgres redis-edge mailpit backend gateway zap; do
+                container=$(compose ps -a -q "$service" 2>/dev/null)
+                printf '%s: ' "$service"
+                if [[ -n "$container" ]]; then
+                    docker inspect --format '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}{{if .State.Health}} health={{.State.Health.Status}} failing_streak={{.State.Health.FailingStreak}}{{end}}' "$container" 2>/dev/null
+                else
+                    printf 'container unavailable\n'
+                fi
+            done
+            if [[ -f "$credentials/readiness.log" ]]; then
+                if grep -iq 'overlap\|fully subnetted' "$credentials/readiness.log"; then
+                    printf 'readiness_hint=network allocation conflict\n'
+                elif grep -iq 'unhealthy\|wait timeout\|deadline exceeded' "$credentials/readiness.log"; then
+                    printf 'readiness_hint=service health window expired\n'
+                elif grep -iq 'no space left' "$credentials/readiness.log"; then
+                    printf 'readiness_hint=disk space exhausted\n'
+                fi
+            fi
+        } > "$output/services.txt"
         if ! compose down --volumes --remove-orphans --rmi local --timeout 10 > /dev/null 2>&1; then
             printf 'Project cleanup failed for %s\n' "$project" >> "$output/services.txt"
             status=2
@@ -52,6 +73,7 @@ trap 'exit 2' INT TERM
 git merge-base --is-ancestor "$assignment" "$submission"
 git diff --quiet "$assignment" -- pom.xml mvnw .mvn .dockerignore Dockerfile compose.yaml src gateway
 git diff --cached --quiet "$assignment" -- pom.xml mvnw .mvn .dockerignore Dockerfile compose.yaml src gateway
+last_completed=revision
 phase=credentials
 umask 077
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null \
@@ -71,11 +93,16 @@ set -a
 # shellcheck disable=SC1091
 source "$credentials/env"
 set +a
+last_completed=credentials
 
 # Drive the stock Compose stack and restrict the classroom runtime to internal networks.
-phase=build-and-readiness
+phase=build
 started=true
-compose up -d --build --wait --wait-timeout 150
+compose build backend gateway
+last_completed=build
+phase=readiness
+compose up -d --no-build --wait --wait-timeout 150 > "$credentials/readiness.log" 2>&1
+last_completed=readiness
 {
     printf 'Architecture: %s\n' "$(uname -m)"
     printf 'GitHub Actions run: %s attempt %s\n' "${GITHUB_RUN_ID:-local}" "${GITHUB_RUN_ATTEMPT:-local}"
@@ -86,6 +113,8 @@ compose up -d --build --wait --wait-timeout 150
 phase=fixture
 trip=$(compose exec -T postgres psql -XqAt -v ON_ERROR_STOP=1 -U busbooking_user -d busbooking_dev_fresh < security/zap/fixture.sql)
 [[ "$trip" =~ ^[0-9]+$ ]]
+last_completed=fixture
 
 phase=evidence
 python3 security/zap/suite.py "$project" "$credentials/env" "$assignment" "$submission" "$case_id" "$trip" "$output"
+last_completed=evidence

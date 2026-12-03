@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - 'security/codex/**'
+      - 'security-codex/**'
 
 permissions:
   contents: read
@@ -39,6 +40,20 @@ jobs:
     name: Defensive component checks
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: busbooking_test
+          POSTGRES_USER: busbooking_test
+          POSTGRES_PASSWORD: ci_test_password
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U busbooking_test -d busbooking_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -50,6 +65,10 @@ jobs:
           cache: maven
       - name: Run isolated component checks
         run: bash security/zap/components.sh component-evidence
+        env:
+          TEST_DB_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports['5432'] }}/busbooking_test
+          TEST_DB_USERNAME: busbooking_test
+          TEST_DB_PASSWORD: ci_test_password
       - name: Upload component evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

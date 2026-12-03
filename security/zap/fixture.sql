@@ -13,8 +13,11 @@ WITH origin AS (
 ), vehicle AS (
     INSERT INTO vehicles (operator_id, license_plate, vehicle_type, seat_capacity, status)
     SELECT id, 'QA-01234', 'SLEEPER', 10, 'ACTIVE' FROM operator RETURNING id
+), trips_created AS (
+    INSERT INTO trips (route_id, vehicle_id, departure_time, arrival_time, price, available_seats, status)
+    SELECT route.id, vehicle.id, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + hours * interval '1 hour',
+           (now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + (hours + 2) * interval '1 hour', 100000, 10, 'SCHEDULED'
+    FROM route CROSS JOIN vehicle CROSS JOIN (VALUES (48), (72)) AS offsets(hours)
+    RETURNING id, departure_time
 )
-INSERT INTO trips (route_id, vehicle_id, departure_time, arrival_time, price, available_seats, status)
-SELECT route.id, vehicle.id, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + interval '2 days',
-       (now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + interval '50 hours', 100000, 10, 'SCHEDULED'
-FROM route CROSS JOIN vehicle RETURNING id;
+SELECT id FROM trips_created ORDER BY departure_time LIMIT 1;

@@ -134,21 +134,21 @@ class Suite:
         self.zap("context/action/includeInContext", contextName="classroom", regex=SCOPE)
         self.zap("pscan/action/setScanOnlyInScope", onlyInScope="true")
         mode = self.zap("core/view/mode")["mode"]
+        include = self.zap("context/view/includeRegexs", contextName="classroom")["includeRegexs"]
+        exclude = self.zap("context/view/excludeRegexs", contextName="classroom")["excludeRegexs"]
         scoped = self.zap("pscan/view/scanOnlyInScope")["scanOnlyInScope"]
         rules = self.zap("pscan/view/scanners")["scanners"]
         addons = self.zap("autoupdate/view/installedAddons")["installedAddons"]
-        if mode != "safe" or str(scoped).lower() != "true" or not rules:
+        if mode != "safe" or str(scoped).lower() != "true" or include != [SCOPE] or exclude or not rules:
             raise MissingEvidence("Required ZAP mode, scope, or passive scanner rules were unavailable")
         passive_addons = [{"id": a["id"], "version": a["version"]} for a in addons
-                          if a.get("id") in {"pscan", "pscanrules"}]
-        return {"version": version, "mode": mode, "scope": SCOPE, "only_in_scope": True,
+                          if a.get("id") in {"pscan", "pscanrules", "authhelper"}]
+        return {"version": version, "mode": mode, "scope": include, "excluded": exclude, "only_in_scope": True,
                 "passive_addons": passive_addons, "passive_rule_count": len(rules)}
 
     def traffic(self):
         catalog, _ = self.request("CATALOG-01", "GET", "/api/trips?page=0&size=1", 200)
-        trip_present = any(item.get("id") == self.args.trip for item in catalog.get("content", []))
-        self.expect("CATALOG-02", catalog.get("size") == 1 and trip_present,
-                    expected_page_size=1, fixture_trip_present=trip_present)
+        self.check_catalog(catalog)
         _, challenge = self.request("AUTH-01", "GET", "/api/users/me", 401)
         self.expect("AUTH-02", challenge.get("www-authenticate") == "Bearer",
                     bearer_challenge=challenge.get("www-authenticate") == "Bearer")
@@ -176,6 +176,13 @@ class Suite:
                     and profile.get("role") == "USER" and profile.get("emailVerified") is True)
         self.expect("PROP-01", identity and set(profile) == PROFILE_FIELDS, fixture_identity_matches=identity,
                     exact_profile_field_set=set(profile) == PROFILE_FIELDS)
+        changes = {"fullName": "Classroom Updated", "phone": "0912345679"}
+        self.request("PROP-02", "PUT", "/api/users/me", 200, body=changes, token=token, actor="verified passenger")
+        persisted, _ = self.request("PROP-03", "GET", "/api/users/me", 200, token=token, actor="verified passenger")
+        unchanged = all(persisted.get(field) == profile.get(field) for field in ("id", "email", "role", "emailVerified"))
+        applied = all(persisted.get(field) == value for field, value in changes.items())
+        self.expect("PROP-04", identity and unchanged and applied,
+                    allowed_edits_persisted=applied, protected_fields_unchanged=unchanged)
 
         payload = {"tripId": self.args.trip, "passengerName": "Classroom Passenger",
                    "passengerPhone": "0912345678", "quantity": 1}
@@ -195,6 +202,14 @@ class Suite:
                                   token=token, actor="booking owner")
         self.expect("OBJ-02", details.get("id") == booking_id and details.get("tripId") == self.args.trip,
                     fixture_booking_matches=details.get("id") == booking_id)
+
+    def check_catalog(self, catalog):
+        rows = catalog.get("content")
+        count = len(rows) if isinstance(rows, list) else None
+        first_matches = count == 1 and isinstance(rows[0], dict) and rows[0].get("id") == self.args.trip
+        self.expect("CATALOG-02", catalog.get("size") == 1 and catalog.get("totalElements") == 2 and first_matches,
+                    expected_page_size=1, observed_row_count=count, fixture_first_trip=first_matches,
+                    two_fixture_trips=catalog.get("totalElements") == 2)
 
     def report_zap(self, metadata):
         self.phase = "zap-passive-drain"
@@ -241,8 +256,10 @@ class Suite:
         if self.args.case == "missing-evidence":
             edge.pop("zap_message_id", None)
         alerts = self.zap("alert/view/alerts", baseurl=TARGET)["alerts"]
+        test_by_message = {str(obs["zap_message_id"]): obs["test"] for obs in self.observations if "zap_message_id" in obs}
         report = [{"rule_id": a.get("pluginId"), "risk": a.get("risk"), "confidence": a.get("confidence"),
-                   "route": urlsplit(a["url"]).path, "message_id": a.get("messageId")}
+                   "route": urlsplit(a["url"]).path, "message_id": a.get("messageId"),
+                   "test": test_by_message.get(str(a.get("messageId")))}
                   for a in alerts if a.get("url", "").startswith(f"{TARGET}/")]
         self.write("zap-report.json", {"assignment_sha": self.args.assignment, "submission_sha": self.args.submission,
                                       "case": self.args.case, "session": metadata, "records_to_scan": 0,
