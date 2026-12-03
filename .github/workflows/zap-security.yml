@@ -23,7 +23,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify response assertions with offline fixtures
+      - name: Verify response assertions and evidence verdicts offline
         run: python3 -B -m unittest discover -s security/zap
       - name: Run passive ZAP suite
         run: bash security/zap/run.sh "$CASE_ID" zap-evidence

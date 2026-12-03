@@ -391,9 +391,16 @@ class AdminManagementIntegrationTest {
         Long id = createTrip();
         Throwable failure = compete(() -> trips.cancel(id),
                 () -> bookings.create(user, id, "Passenger", "0901234567", 1, null));
-        assertThat(failure).isInstanceOf(BusinessException.class);
-        assertThat(jdbc.queryForObject("SELECT status FROM trips WHERE id = ?", String.class, id)).isEqualTo("CANCELLED");
-        assertSeatInvariant(id, 10, 0);
+        assertThat(failure).isInstanceOf(BusinessException.class).hasMessage("Trip is not available for booking");
+        String persistedStatus = jdbc.queryForObject("SELECT status FROM trips WHERE id = ?", String.class, id);
+        int remainingSeats = jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, id);
+        long bookingRows = jdbc.queryForObject("SELECT count(*) FROM bookings WHERE trip_id = ?", Long.class, id);
+        assertThat(persistedStatus).isEqualTo("CANCELLED");
+        assertThat(remainingSeats).isEqualTo(10);
+        assertThat(bookingRows).isZero();
+        System.out.println(("CLASSROOM_EVIDENCE cancelled_trip reservation_denied=%b"
+                + " cancelled=%b remaining_seats=%d booking_rows=%d").formatted(
+                failure instanceof BusinessException, "CANCELLED".equals(persistedStatus), remainingSeats, bookingRows));
     }
 
     @Test @Tag("concurrency") void cancellationWaitsForBookingAndThenRejectsConfirmedBooking() throws Exception {

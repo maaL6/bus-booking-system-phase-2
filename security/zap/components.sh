@@ -14,10 +14,10 @@ case "$module" in
             'JwtAuthIntegrationTest#productionWiringIssuesRealJwtOnlyAfterEmailVerification+validTokenCannotAuthenticateAfterAccountIsDisabled+validTokenCannotAuthenticateAfterAccountDeletion+validTokenCannotAuthenticateAfterEmailVerificationIsRevoked'
             'AuthHttpIntegrationTest#expiredOtpIsRejectedAndSmtpFailureLeavesARecoverableAccount+duplicateRegistrationReturns409+resendAcknowledgementDoesNotDistinguishVerifiedAndUnknownAccounts+infrastructureFailuresInFilterAndMvcAre500WithoutLeakingDetails'
             'AuthServiceIntegrationTest#registrationSendsOtpAndLoginSucceedsOnlyAfterOneTimeVerification+wrongAttemptsPersistAndFiveFailuresBlockEvenCorrectCode+expiresExactlyAtTenMinutesWithoutSleeping+resendingHasCooldownAndInvalidatesPreviousChallenge+inactivePendingUserCannotVerifyOrReceiveResend+persistedChallengesStayBoundToTheirOwnAccount+smtpFailureKeepsRecoverablePendingAccountAndResendWorks+mailTransportHasFiniteConnectReadAndWriteTimeouts'
-            'TripBookingIntegrationTest#bookingLifecyclePersistsValuesProtectsOwnershipAndRestoresSeats'
+            'TripBookingIntegrationTest#bookingLifecyclePersistsValuesProtectsOwnershipAndRestoresSeats+departedTripStaysReadableButCannotBeBooked'
             'PaginationIntegrationTest#bookingHistoryIsPagedNewestFirstAndOnlyContainsOwnBookings+adminBookingListCountsOnlyFilteredRows+adminTripListPagesTripsInEveryState'
             'BookingIdempotencyIntegrationTest#concurrentSameKeyCreatesExactlyOneBooking+replayAfterCancelReturnsCancelledBookingWithoutRebooking+sameKeyFromTwoUsersCreatesTwoBookings+sameKeyDifferentPayloadIs422'
-            'AdminManagementIntegrationTest#twoDifferentUsersCannotBookTheFinalSeat+confirmedBookingPreventsCancellationWithoutChangingAnything+adminBookingListIncludesMultipleUsersAndCombinesFiltersWithoutSecrets+readAndCreateRequireAdminRoleAndValidJwt+passengerBookingFunctionsKeepTheirUserOnlyRole+inventoryUsesTripCapacityAcrossTwoOrdinaryGroupReservations'
+            'AdminManagementIntegrationTest#twoDifferentUsersCannotBookTheFinalSeat+confirmedBookingPreventsCancellationWithoutChangingAnything+adminBookingListIncludesMultipleUsersAndCombinesFiltersWithoutSecrets+readAndCreateRequireAdminRoleAndValidJwt+passengerBookingFunctionsKeepTheirUserOnlyRole+inventoryUsesTripCapacityAcrossTwoOrdinaryGroupReservations+bookingWaitsForCancellationAndCannotBookCancelledTrip'
             'DatabaseTimeoutIntegrationTest#connectionsCarryConfiguredTimeouts'
             'ForwardedClientIpIntegrationTest$TrustedPeer#rateLimitIsKeyedByForwardedClient'
             'ForwardedClientIpIntegrationTest$UntrustedPeer#forwardedHeaderFromUntrustedPeerIsIgnored'
@@ -62,6 +62,8 @@ signal_fields = {
         ('admin_write', ('denied_status', 'rows_after_denial', 'rows_after_allowed')),
     ('AdminManagementIntegrationTest', 'inventoryUsesTripCapacityAcrossTwoOrdinaryGroupReservations'):
         ('allocation', ('trip_capacity', 'confirmed_account_seats')),
+    ('AdminManagementIntegrationTest', 'bookingWaitsForCancellationAndCannotBookCancelledTrip'):
+        ('cancelled_trip', ('reservation_denied', 'cancelled', 'remaining_seats', 'booking_rows')),
     ('AuthServiceIntegrationTest', 'persistedChallengesStayBoundToTheirOwnAccount'):
         ('challenge_binding', ('mismatched_accepted', 'other_attempts')),
     ('AuthServiceIntegrationTest', 'smtpFailureKeepsRecoverablePendingAccountAndResendWorks'):
@@ -72,6 +74,10 @@ signal_fields = {
         ('database_budget', ('lock_is_two_seconds', 'statement_is_three_seconds')),
     ('TripBookingIntegrationTest', 'bookingLifecyclePersistsValuesProtectsOwnershipAndRestoresSeats'):
         ('cancellation', ('is_cancelled', 'seats_after_repeat')),
+    ('TripBookingIntegrationTest', 'departedTripStaysReadableButCannotBeBooked'):
+        ('departure_cutoff', ('before_status', 'before_seats', 'before_bookings',
+                              'at_status', 'at_seats', 'at_bookings',
+                              'after_status', 'after_seats', 'after_bookings')),
     ('EdgeRateLimitGatewayFilterFactoryTest', 'unexpectedRedisReplyUsesDegradedDecisionWithoutLeakingDetails'):
         ('redis_reply', ('degraded_forwarded', 'unknown_decision_status')),
     ('GatewayEdgeIntegrationTest', 'forwardsOnePeerAddressAndOneTransportScheme'):

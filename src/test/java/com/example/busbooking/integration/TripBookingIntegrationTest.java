@@ -307,31 +307,49 @@ class TripBookingIntegrationTest {
                 .andExpect(jsonPath("$.id").value(departed))
                 .andExpect(jsonPath("$.status").value("SCHEDULED"));
 
-        for (Long id : new Long[]{departed, departingNow}) {
-            mvc.perform(post("/api/bookings").header("Authorization", "Bearer " + token)
-                            .contentType(APPLICATION_JSON)
-                            .content("""
-                                    {"tripId":%d,"passengerName":"Late","passengerPhone":"0901234567","quantity":1}
-                                    """.formatted(id)))
-                    .andExpect(status().isBadRequest())
-                    .andExpect(jsonPath("$.error").value("BUSINESS_ERROR"));
-            assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, id))
-                    .isEqualTo(4);
-            assertThat(jdbc.queryForObject("SELECT count(*) FROM bookings WHERE trip_id = ?", Long.class, id))
-                    .isZero();
-        }
-
+        var beforeCutoff = assertDepartureDenial(departed, token);
+        var atCutoff = assertDepartureDenial(departingNow, token);
         Long nextMinute = insertTrip(NOW.plusMinutes(1), 4, "SCHEDULED");
-        mvc.perform(post("/api/bookings").header("Authorization", "Bearer " + token)
+        var accepted = mvc.perform(post("/api/bookings").header("Authorization", "Bearer " + token)
                         .contentType(APPLICATION_JSON)
                         .content("""
                                 {"tripId":%d,"passengerName":"On time","passengerPhone":"0901234567","quantity":1}
                                 """.formatted(nextMinute)))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.bookedAt").value("2026-10-20T08:00:00"));
-        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, nextMinute))
-                .isEqualTo(3);
+                .andExpect(jsonPath("$.bookedAt").value("2026-10-20T08:00:00"))
+                .andExpect(jsonPath("$.tripId").value(nextMinute))
+                .andReturn();
+        var available = reservationState(nextMinute, accepted.getResponse().getStatus());
+        assertThat(available).isEqualTo(new ReservationObservation(201, 3, 1));
+        System.out.println(("CLASSROOM_EVIDENCE departure_cutoff before_status=%d before_seats=%d before_bookings=%d"
+                + " at_status=%d at_seats=%d at_bookings=%d after_status=%d after_seats=%d after_bookings=%d").formatted(
+                beforeCutoff.httpStatus(), beforeCutoff.seats(), beforeCutoff.bookings(),
+                atCutoff.httpStatus(), atCutoff.seats(), atCutoff.bookings(),
+                available.httpStatus(), available.seats(), available.bookings()));
     }
+
+    private ReservationObservation assertDepartureDenial(long trip, String token) throws Exception {
+        var denied = mvc.perform(post("/api/bookings").header("Authorization", "Bearer " + token)
+                        .contentType(APPLICATION_JSON)
+                        .content("""
+                                {"tripId":%d,"passengerName":"Passenger","passengerPhone":"0901234567","quantity":1}
+                                """.formatted(trip)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("BUSINESS_ERROR"))
+                .andExpect(jsonPath("$.message").value("Trip is no longer open for booking"))
+                .andReturn();
+        var observation = reservationState(trip, denied.getResponse().getStatus());
+        assertThat(observation).isEqualTo(new ReservationObservation(400, 4, 0));
+        return observation;
+    }
+
+    private ReservationObservation reservationState(long trip, int httpStatus) {
+        int seats = jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, trip);
+        long bookings = jdbc.queryForObject("SELECT count(*) FROM bookings WHERE trip_id = ?", Long.class, trip);
+        return new ReservationObservation(httpStatus, seats, bookings);
+    }
+
+    private record ReservationObservation(int httpStatus, int seats, long bookings) { }
 
     @Test
     @Order(9)

@@ -19,6 +19,7 @@ PROFILE_FIELDS = {"id", "fullName", "email", "phone", "role", "emailVerified"}
 TRIP_FIELDS = {"id", "routeId", "vehicleId", "route", "vehicle", "origin", "destination", "vehicleType",
                "operatorName", "departureTime", "arrivalTime", "price", "availableSeats", "status"}
 ADMIN_TRIPS = "/api/admin/trips?page=0&size=1"
+REQUIRED_REDIS_CHECKS = ("DEP-01", "DEP-02", "DEP-03", "DEP-04")
 EDGE_HEADERS = {
     "x-content-type-options": "nosniff",
     "x-frame-options": "DENY",
@@ -260,8 +261,14 @@ class Suite:
                     fixture_booking_matches=details.get("id") == booking_id)
 
         other_token = self.other_passenger_policy(booking_id)
-        if other_token and self.admin_read_policy(token):
-            self.redis_outage_policy(token, other_token)
+        if other_token:
+            self.check_admin_and_redis_outage(token, other_token)
+
+    def check_admin_and_redis_outage(self, admin_token, passenger_token):
+        if self.admin_read_policy(admin_token):
+            self.redis_outage_policy(admin_token, passenger_token)
+        elif self.required_condition is None:
+            self.required_condition = "ROLE-06 did not establish the administrator baseline for the Redis outage"
 
     def other_passenger_policy(self, booking_id):
         email = "second-passenger@example.com"
@@ -413,14 +420,23 @@ class Suite:
 
     def run(self):
         reason = None
+        missing_checks = list(REQUIRED_REDIS_CHECKS)
         try:
             metadata = self.configure()
             try:
                 self.traffic()
             except (MissingEvidence, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
                 self.required_condition = f"{self.phase}: {safe_diagnostic(error)}"
+            observed_checks = {item["id"] for item in self.results}
+            missing_checks = [check for check in REQUIRED_REDIS_CHECKS if check not in observed_checks]
             if self.observations:
                 self.report_zap(metadata)
+            if missing_checks:
+                self.phase = "required-check-evidence"
+                reason = "Required Redis outage checks absent: " + ", ".join(missing_checks)
+                if self.required_condition:
+                    reason += ". " + self.required_condition
+                raise MissingEvidence(reason)
             if self.required_condition:
                 raise MissingEvidence(self.required_condition)
             failed = [item["id"] for item in self.results if not item["passed"]]
@@ -430,7 +446,8 @@ class Suite:
         except (MissingEvidence, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
             verdict, code = "invalid", 2
             reason = f"{self.phase}: {safe_diagnostic(error)}"
-        self.write("checks.json", {"results": self.results, "transactions": self.observations})
+        self.write("checks.json", {"results": self.results, "transactions": self.observations,
+                                   "missing_required_checks": missing_checks})
         self.write("verdict.json", {"assignment_sha": self.args.assignment, "submission_sha": self.args.submission,
                                    "case": self.args.case, "verdict": verdict, "reason": reason})
         return code
