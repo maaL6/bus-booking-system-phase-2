@@ -234,6 +234,24 @@ class EdgeRateLimitGatewayFilterFactoryTest {
     }
 
     @Test
+    void unexpectedRedisReplyUsesDegradedDecisionWithoutLeakingDetails(CapturedOutput output) {
+        GatewayFilter filter = factory(true, Duration.ofSeconds(2)).apply(config("booking-create", KeyType.USER, 1, 10, 2));
+        redis.reply = Flux.just(List.of(1L));
+        boolean degradedForwarded = run(filter, exchange("42"));
+        assertThat(degradedForwarded).isTrue();
+        assertThat(output).contains("fail-open", "route=booking-create", "IllegalStateException")
+                .doesNotContain("request_rate_limiter", "unexpected rate limiter reply");
+
+        redisAnswers(2, 8);
+        var unknownDecision = exchange("42");
+        assertThat(run(filter, unknownDecision)).isFalse();
+        int unknownStatus = unknownDecision.getResponse().getStatusCode().value();
+        assertThat(unknownStatus).isEqualTo(429);
+        System.out.printf("CLASSROOM_EVIDENCE redis_reply degraded_forwarded=%b unknown_decision_status=%d%n",
+                degradedForwarded, unknownStatus);
+    }
+
+    @Test
     void invalidConfigurationIsRefused() {
         EdgeRateLimitGatewayFilterFactory factory = factory(true, Duration.ofSeconds(2));
         assertThatIllegalArgumentException().isThrownBy(() -> factory.apply(config("r", null, 1, 10, 1)));

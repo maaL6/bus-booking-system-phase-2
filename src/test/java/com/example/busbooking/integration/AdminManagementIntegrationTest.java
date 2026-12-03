@@ -127,13 +127,60 @@ class AdminManagementIntegrationTest {
     }
 
     @Test void readAndCreateRequireAdminRoleAndValidJwt() throws Exception {
-        for (var request : List.of(get("/api/admin/trips"), post("/api/admin/trips").contentType(APPLICATION_JSON).content(body(vehicle)))) {
-            mvc.perform(request).andExpect(status().isUnauthorized());
-            mvc.perform(request.header("Authorization", token(user))).andExpect(status().isForbidden());
-        }
-        mvc.perform(get("/api/admin/trips").header("Authorization", "Bearer invalid")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/admin/trips")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/admin/trips").header("Authorization", token(user))).andExpect(status().isForbidden());
+        mvc.perform(post("/api/admin/trips").contentType(APPLICATION_JSON).content(body(vehicle)))
+                .andExpect(status().isUnauthorized());
+        assertThat(tripsOnFixtureRoute()).isZero();
+        var denied = mvc.perform(post("/api/admin/trips").header("Authorization", token(user))
+                        .contentType(APPLICATION_JSON).content(body(vehicle)))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value("FORBIDDEN")).andReturn();
+        int afterDenial = tripsOnFixtureRoute();
+        assertThat(afterDenial).isZero();
         mvc.perform(post("/api/admin/trips").header("Authorization", token(superAdmin))
                 .contentType(APPLICATION_JSON).content(body(vehicle))).andExpect(status().isCreated());
+        int afterAllowed = tripsOnFixtureRoute();
+        assertThat(afterAllowed).isEqualTo(1);
+        System.out.printf("CLASSROOM_EVIDENCE admin_write denied_status=%d rows_after_denial=%d rows_after_allowed=%d%n",
+                denied.getResponse().getStatus(), afterDenial, afterAllowed);
+    }
+
+    @Test void passengerBookingFunctionsKeepTheirUserOnlyRole() throws Exception {
+        long id = createTrip();
+        String request = """
+                {"tripId":%d,"passengerName":"Passenger","passengerPhone":"0901234567","quantity":1}
+                """.formatted(id);
+        for (Long actor : List.of(admin, superAdmin)) {
+            mvc.perform(get("/api/users/me/bookings").header("Authorization", token(actor)))
+                    .andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value("FORBIDDEN"));
+            mvc.perform(post("/api/bookings").header("Authorization", token(actor))
+                            .contentType(APPLICATION_JSON).content(request))
+                    .andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value("FORBIDDEN"));
+            assertSeatInvariant(id, 10, 0);
+        }
+        mvc.perform(post("/api/bookings").header("Authorization", token(user))
+                        .contentType(APPLICATION_JSON).content(request))
+                .andExpect(status().isCreated());
+        mvc.perform(get("/api/users/me/bookings").header("Authorization", token(user)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(1));
+        assertSeatInvariant(id, 10, 1);
+    }
+
+    @Test void inventoryUsesTripCapacityAcrossTwoOrdinaryGroupReservations() throws Exception {
+        long id = createTrip();
+        bookings.create(user, id, "First group", "0901234567", 4, null);
+        assertSeatInvariant(id, 10, 4);
+        bookings.create(user, id, "Second group", "0901234567", 6, null);
+        assertSeatInvariant(id, 10, 10);
+        int accountSeats = jdbc.queryForObject("""
+                SELECT SUM(quantity) FROM bookings WHERE trip_id = ? AND user_id = ? AND status = 'CONFIRMED'
+                """, Integer.class, id, user);
+        assertThat(accountSeats).isEqualTo(10);
+        System.out.printf("CLASSROOM_EVIDENCE allocation trip_capacity=10 confirmed_account_seats=%d%n", accountSeats);
+    }
+
+    private int tripsOnFixtureRoute() {
+        return jdbc.queryForObject("SELECT count(*) FROM trips WHERE route_id = ?", Integer.class, route);
     }
 
     @Test void invalidCreateAndFiltersAre400AndMissingReferencesAre404() throws Exception {

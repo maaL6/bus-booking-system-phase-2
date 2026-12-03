@@ -16,6 +16,9 @@ TARGET = "http://gateway:8080"
 SCOPE = r"http://gateway:8080(?:/.*)?"
 PASSENGER_EMAIL = "passenger@example.com"
 PROFILE_FIELDS = {"id", "fullName", "email", "phone", "role", "emailVerified"}
+TRIP_FIELDS = {"id", "routeId", "vehicleId", "route", "vehicle", "origin", "destination", "vehicleType",
+               "operatorName", "departureTime", "arrivalTime", "price", "availableSeats", "status"}
+ADMIN_TRIPS = "/api/admin/trips?page=0&size=1"
 EDGE_HEADERS = {
     "x-content-type-options": "nosniff",
     "x-frame-options": "DENY",
@@ -38,6 +41,32 @@ print(json.dumps([response.status, response.getheaders(), body.decode('utf-8', '
 
 class MissingEvidence(Exception):
     pass
+
+
+def matches_error(body, status, code, message, path):
+    timestamp = body.get("timestamp")
+    return (set(body) == {"timestamp", "status", "error", "message", "path"}
+            and isinstance(timestamp, str)
+            and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z", timestamp) is not None
+            and (body.get("status"), body.get("error"), body.get("message"), body.get("path"))
+            == (status, code, message, path))
+
+
+def matches_trip_projection(trip):
+    return (type(trip) is dict and set(trip) == TRIP_FIELDS
+            and type(trip["route"]) is dict and set(trip["route"]) == {
+                "origin", "destination", "estimatedDurationMinutes"}
+            and type(trip["vehicle"]) is dict and set(trip["vehicle"]) == {
+                "vehicleType", "seatCapacity", "operatorName"}
+            and all(type(trip[key]) is expected for key, expected in (
+                ("id", int), ("routeId", int), ("vehicleId", int), ("availableSeats", int),
+                ("origin", str), ("destination", str), ("vehicleType", str), ("operatorName", str),
+                ("departureTime", str), ("arrivalTime", str), ("status", str)))
+            and type(trip["price"]) in (int, float)
+            and type(trip["route"]["estimatedDurationMinutes"]) is int
+            and all(type(trip["route"][key]) is str for key in ("origin", "destination"))
+            and type(trip["vehicle"]["seatCapacity"]) is int
+            and all(type(trip["vehicle"][key]) is str for key in ("vehicleType", "operatorName")))
 
 
 class Suite:
@@ -76,7 +105,7 @@ class Suite:
         self.results.append({"id": check_id, "passed": bool(passed), **signals})
 
     def request(self, check_id, method, route, expected_status, *, body=None, token=None,
-                idempotency_key=None, actor="anonymous"):
+                idempotency_key=None, actor="anonymous", origin=None):
         self.phase = check_id
         headers = {"Accept": "application/json"}
         if token:
@@ -85,6 +114,8 @@ class Suite:
             headers["Idempotency-Key"] = idempotency_key
         if body is not None:
             headers["Content-Type"] = "application/json"
+        if origin:
+            headers["Origin"] = origin
         status, pairs, raw = self.http(method, f"{TARGET}{route}", headers,
                                        json.dumps(body) if body is not None else None)
         received = {name.lower(): value for name, value in pairs}
@@ -153,6 +184,9 @@ class Suite:
     def traffic(self):
         catalog, _ = self.request("CATALOG-01", "GET", "/api/trips?page=0&size=1", 200)
         self.check_catalog(catalog)
+        _, cors = self.request("CFG-02", "GET", "/api/trips", 403, origin="https://classroom-client.example")
+        blocked_cors = "access-control-allow-origin" not in cors and "access-control-allow-credentials" not in cors
+        self.expect("CFG-03", blocked_cors, no_cross_origin_access=blocked_cors)
         _, challenge = self.request("AUTH-01", "GET", "/api/users/me", 401)
         self.expect("AUTH-02", challenge.get("www-authenticate") == "Bearer",
                     bearer_challenge=challenge.get("www-authenticate") == "Bearer")
@@ -176,6 +210,11 @@ class Suite:
         code = self.mailbox_code(email)
         self.request("AUTH-04", "POST", "/api/auth/verify-email", 204, actor="new passenger",
                      body={"email": email, "code": code})
+        bad_login, bad_headers = self.request("AUTH-09", "POST", "/api/auth/login", 401, actor="verified passenger",
+                                              body={"email": email, "password": password + "-typo"})
+        rejected = matches_error(bad_login, 401, "UNAUTHORIZED", "Authentication is required", "/api/auth/login")
+        self.expect("AUTH-10", rejected and bad_headers.get("www-authenticate") == "Bearer",
+                    generic_error_envelope=rejected, bearer_challenge=bad_headers.get("www-authenticate") == "Bearer")
         login, _ = self.request("AUTH-05", "POST", "/api/auth/login", 200, actor="verified passenger",
                                 body={"email": email, "password": password})
         token = login.get("token")
@@ -214,13 +253,15 @@ class Suite:
         trip, _ = self.request("FLOW-04", "GET", f"/api/trips/{self.args.trip}", 200)
         seats = trip.get("availableSeats")
         self.expect("FLOW-05", seats == 9, expected_seats=9, observed_seats=seats if type(seats) is int else None)
+        self.expect("PROP-08", matches_trip_projection(trip), exact_public_trip_projection=matches_trip_projection(trip))
         details, _ = self.request("OBJ-01", "GET", f"/api/bookings/{booking_id}", 200,
                                   token=token, actor="booking owner")
         self.expect("OBJ-02", details.get("id") == booking_id and details.get("tripId") == self.args.trip,
                     fixture_booking_matches=details.get("id") == booking_id)
 
-        self.other_passenger_policy(booking_id)
-        self.admin_read_policy(token)
+        other_token = self.other_passenger_policy(booking_id)
+        if other_token and self.admin_read_policy(token):
+            self.redis_outage_policy(token, other_token)
 
     def other_passenger_policy(self, booking_id):
         email = "second-passenger@example.com"
@@ -240,15 +281,19 @@ class Suite:
         if not self.prerequisite(isinstance(token, str) and bool(token), "no second fixture access token"):
             return
         account_view, _ = self.request("OBJ-06", "GET", "/api/users/me", 200, token=token, actor="second passenger")
-        denied, _ = self.request("OBJ-07", "GET", f"/api/bookings/{booking_id}", 403,
+        booking_route = f"/api/bookings/{booking_id}"
+        denied, _ = self.request("OBJ-07", "GET", booking_route, 403,
                                  token=token, actor="second passenger")
         identity = (account_view.get("id") == account.get("id") and account_view.get("email") == email
                     and account_view.get("role") == "USER" and account_view.get("emailVerified") is True)
-        redacted = not ({"id", "bookingCode", "passengerName", "passengerPhone"} & denied.keys())
-        self.expect("OBJ-08", identity and redacted, distinct_verified_passenger=identity, no_booking_data=redacted)
+        safe_error = matches_error(denied, 403, "FORBIDDEN", "You do not have permission to perform this operation",
+                                   booking_route)
+        self.expect("OBJ-08", identity and safe_error, distinct_verified_passenger=identity,
+                    exact_booking_denial_envelope=safe_error)
+        return token
 
     def admin_read_policy(self, token):
-        route = "/api/admin/trips?page=0&size=1"
+        route = ADMIN_TRIPS
         self.request("ROLE-01", "GET", route, 401)
         denied, _ = self.request("ROLE-02", "GET", route, 403, token=token, actor="verified passenger")
         self.expect("ROLE-03", "content" not in denied, no_trip_page="content" not in denied)
@@ -274,6 +319,29 @@ class Suite:
                         and rows[0].get("id") == self.args.trip)
         self.expect("ROLE-06", admin_role and fixture_trip,
                     same_account_with_admin_role=admin_role, returned_fixture_trip=fixture_trip)
+        return admin_role and fixture_trip
+
+    def redis_outage_policy(self, admin_token, passenger_token):
+        self.phase = "fixture-redis-outage"
+        stopped = subprocess.run([*self.compose, "stop", "--timeout", "5", "redis-edge"],
+                                 capture_output=True, timeout=20)
+        services = subprocess.run([*self.compose, "ps", "--status", "running", "--services"],
+                                  capture_output=True, text=True, timeout=20)
+        if not self.prerequisite(stopped.returncode == 0 and services.returncode == 0
+                                 and {"gateway", "backend"} <= set(services.stdout.splitlines())
+                                 and "redis-edge" not in services.stdout.splitlines(),
+                                 "Redis outage fixture did not leave gateway and backend running"):
+            return
+        self.request("DEP-01", "GET", ADMIN_TRIPS, 401)
+        denied, _ = self.request("DEP-02", "GET", ADMIN_TRIPS, 403, token=passenger_token, actor="second passenger")
+        allowed, _ = self.request("DEP-03", "GET", ADMIN_TRIPS, 200, token=admin_token, actor="fixture administrator")
+        forbidden = matches_error(denied, 403, "FORBIDDEN", "You do not have permission to access this resource",
+                                  "/api/admin/trips")
+        rows = allowed.get("content")
+        entitled = (isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+                    and rows[0].get("id") == self.args.trip)
+        self.expect("DEP-04", forbidden and entitled, redis_stopped=True,
+                    passenger_denied_by_backend=forbidden, administrator_received_fixture=entitled)
 
     def check_catalog(self, catalog):
         rows = catalog.get("content")
@@ -282,6 +350,9 @@ class Suite:
         self.expect("CATALOG-02", catalog.get("size") == 1 and catalog.get("totalElements") == 2 and first_matches,
                     expected_page_size=1, observed_row_count=count, fixture_first_trip=first_matches,
                     two_fixture_trips=catalog.get("totalElements") == 2)
+        projection = (count == 1 and matches_trip_projection(rows[0])
+                      and set(catalog) == {"content", "page", "size", "totalElements", "totalPages", "hasNext"})
+        self.expect("PROP-07", projection, exact_catalog_projection=projection)
 
     def report_zap(self, metadata):
         self.phase = "zap-passive-drain"

@@ -17,12 +17,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [clean-1, clean-2, synthetic-failure, missing-evidence]
+        case: [clean-1, clean-2, synthetic-failure, missing-evidence, missing-prerequisite]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify response assertions with offline fixtures
+        run: python3 -B -m unittest discover -s security/zap
       - name: Run passive ZAP suite
         run: bash security/zap/run.sh "$CASE_ID" zap-evidence
         env:

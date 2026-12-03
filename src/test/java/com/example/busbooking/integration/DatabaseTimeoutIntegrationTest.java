@@ -188,10 +188,14 @@ class DatabaseTimeoutIntegrationTest {
 
     @Test
     void connectionsCarryConfiguredTimeouts() {
-        assertThat(jdbc.queryForObject("SHOW lock_timeout", String.class)).isEqualTo("2s");
-        assertThat(jdbc.queryForObject("SHOW statement_timeout", String.class)).isEqualTo("3s");
+        String lockTimeout = jdbc.queryForObject("SHOW lock_timeout", String.class);
+        String statementTimeout = jdbc.queryForObject("SHOW statement_timeout", String.class);
+        assertThat(lockTimeout).isEqualTo("2s");
+        assertThat(statementTimeout).isEqualTo("3s");
         // The connection-init-sql time zone must still apply alongside the startup options.
         assertThat(jdbc.queryForObject("SHOW TimeZone", String.class)).isEqualTo("Asia/Ho_Chi_Minh");
+        System.out.printf("CLASSROOM_EVIDENCE database_budget lock_is_two_seconds=%b statement_is_three_seconds=%b%n",
+                "2s".equals(lockTimeout), "3s".equals(statementTimeout));
     }
 
     @Test

@@ -194,6 +194,12 @@ class TripBookingIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId)).isEqualTo(4);
         mvc.perform(delete("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + token))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("BUSINESS_ERROR"));
+        String finalStatus = jdbc.queryForObject("SELECT status FROM bookings WHERE id = ?", String.class, booking.id());
+        int finalSeats = jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId);
+        assertThat(finalStatus).isEqualTo("CANCELLED");
+        assertThat(finalSeats).isEqualTo(4);
+        System.out.printf("CLASSROOM_EVIDENCE cancellation is_cancelled=%b seats_after_repeat=%d%n",
+                "CANCELLED".equals(finalStatus), finalSeats);
     }
 
     @Test

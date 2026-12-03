@@ -64,6 +64,22 @@ class GatewayEdgeIntegrationTest {
         http = new GatewayHttp(port);
     }
 
+    @Test
+    void forwardsOnePeerAddressAndOneTransportScheme() {
+        HttpResponse<String> response = http.send(http.request("/api/trips")
+                .header("X-Forwarded-For", "192.0.2.17")
+                .header("X-Forwarded-Proto", "https")
+                .GET().build());
+        assertThat(response.statusCode()).isEqualTo(200);
+        var forwarded = stub.onlyRequest();
+        var peer = forwarded.headers("X-Forwarded-For");
+        var scheme = forwarded.headers("X-Forwarded-Proto");
+        assertThat(peer).containsExactly("127.0.0.1");
+        assertThat(scheme).containsExactly("http");
+        System.out.printf("CLASSROOM_EVIDENCE forwarding peer_values=%d scheme_values=%d peer_verified=%b%n",
+                peer.size(), scheme.size(), peer.equals(List.of("127.0.0.1")));
+    }
+
     // Review Focus 2
     @Test
     void clientForwardingHeadersAreReplaced() {

@@ -12,19 +12,24 @@ case "$module" in
             SmtpEmailVerificationSenderTest OpenApiContractIntegrationTest
             'JwtServiceTest#issuedTokenUsesRs256+rejectsExpiredTokensAtTheExactBoundaryWithoutSleep+rejectsDifferentKeysAndIssuer'
             'JwtAuthIntegrationTest#productionWiringIssuesRealJwtOnlyAfterEmailVerification+validTokenCannotAuthenticateAfterAccountIsDisabled+validTokenCannotAuthenticateAfterAccountDeletion+validTokenCannotAuthenticateAfterEmailVerificationIsRevoked'
-            'AuthHttpIntegrationTest#expiredOtpIsRejectedAndSmtpFailureLeavesARecoverableAccount+duplicateRegistrationReturns409'
-            'AuthServiceIntegrationTest#registrationSendsOtpAndLoginSucceedsOnlyAfterOneTimeVerification+wrongAttemptsPersistAndFiveFailuresBlockEvenCorrectCode+expiresExactlyAtTenMinutesWithoutSleeping+resendingHasCooldownAndInvalidatesPreviousChallenge+verifiedUnknownAndInactiveAccountsDoNotReceiveResendMail+smtpFailureKeepsRecoverablePendingAccountAndResendWorks'
+            'AuthHttpIntegrationTest#expiredOtpIsRejectedAndSmtpFailureLeavesARecoverableAccount+duplicateRegistrationReturns409+resendAcknowledgementDoesNotDistinguishVerifiedAndUnknownAccounts+infrastructureFailuresInFilterAndMvcAre500WithoutLeakingDetails'
+            'AuthServiceIntegrationTest#registrationSendsOtpAndLoginSucceedsOnlyAfterOneTimeVerification+wrongAttemptsPersistAndFiveFailuresBlockEvenCorrectCode+expiresExactlyAtTenMinutesWithoutSleeping+resendingHasCooldownAndInvalidatesPreviousChallenge+inactivePendingUserCannotVerifyOrReceiveResend+persistedChallengesStayBoundToTheirOwnAccount+smtpFailureKeepsRecoverablePendingAccountAndResendWorks+mailTransportHasFiniteConnectReadAndWriteTimeouts'
             'TripBookingIntegrationTest#bookingLifecyclePersistsValuesProtectsOwnershipAndRestoresSeats'
             'PaginationIntegrationTest#bookingHistoryIsPagedNewestFirstAndOnlyContainsOwnBookings+adminBookingListCountsOnlyFilteredRows+adminTripListPagesTripsInEveryState'
-            'BookingIdempotencyIntegrationTest#concurrentSameKeyCreatesExactlyOneBooking+replayAfterCancelReturnsCancelledBookingWithoutRebooking+sameKeyFromTwoUsersCreatesTwoBookings'
-            'AdminManagementIntegrationTest#twoDifferentUsersCannotBookTheFinalSeat+confirmedBookingPreventsCancellationWithoutChangingAnything+adminBookingListIncludesMultipleUsersAndCombinesFiltersWithoutSecrets+readAndCreateRequireAdminRoleAndValidJwt'
+            'BookingIdempotencyIntegrationTest#concurrentSameKeyCreatesExactlyOneBooking+replayAfterCancelReturnsCancelledBookingWithoutRebooking+sameKeyFromTwoUsersCreatesTwoBookings+sameKeyDifferentPayloadIs422'
+            'AdminManagementIntegrationTest#twoDifferentUsersCannotBookTheFinalSeat+confirmedBookingPreventsCancellationWithoutChangingAnything+adminBookingListIncludesMultipleUsersAndCombinesFiltersWithoutSecrets+readAndCreateRequireAdminRoleAndValidJwt+passengerBookingFunctionsKeepTheirUserOnlyRole+inventoryUsesTripCapacityAcrossTwoOrdinaryGroupReservations'
+            'DatabaseTimeoutIntegrationTest#connectionsCarryConfiguredTimeouts'
+            'ForwardedClientIpIntegrationTest$TrustedPeer#rateLimitIsKeyedByForwardedClient'
+            'ForwardedClientIpIntegrationTest$UntrustedPeer#forwardedHeaderFromUntrustedPeerIsIgnored'
             'ProfileAndRolesIntegrationTest#readsAndUpdatesOwnProfileWithExistingJwtAndMatchingAuthMe+onlyDocumentedProfileAndBookingPropertiesAreWritable+rejectsInvalidEditableFieldsWithoutChangingProfile+dedicatedProfileUpdateDoesNotOverwriteConcurrentRoleOrReviveAnIneligibleUser+onlySuperAdminCanPromoteAndDemoteAndOldJwtSeesTheNewRole+cannotCreateAnotherSuperAdminOrChangeTheSuperAdminsRole+promotionRequiresVerifiedActiveTargetButDemotionCanRevokeAnInactiveAdminsRole+dataLayerRechecksActorAndTargetBeforeUpdatingRoles+bootstrapSmtpFailureLeavesPendingRootRecoverableByResend')
         ;;
     gateway)
         module_dir=gateway
         tests=(EdgeRateLimitGatewayFilterFactoryTest
-            'GatewayEdgeIntegrationTest#responseCarriesRequestIdAndSingleSecurityHeaders+gatewayGeneratedErrorsAlsoCarryRequestIdAndSecurityHeaders+keepAliveClientSendingACompleteOverLimitBodyReads413AndKeepsItsConnection+bodyExactlyAtLimitPasses+adminBodyLimitIs16KB'
+            'GatewayEdgeIntegrationTest#responseCarriesRequestIdAndSingleSecurityHeaders+gatewayGeneratedErrorsAlsoCarryRequestIdAndSecurityHeaders+keepAliveClientSendingACompleteOverLimitBodyReads413AndKeepsItsConnection+bodyExactlyAtLimitPasses+adminBodyLimitIs16KB+forwardsOnePeerAddressAndOneTransportScheme'
             'GatewayRoutingIntegrationTest#gatewayInventoryMatchesApiOperationsAndJwtPolicy+edgePortDoesNotServeActuatorButManagementPortDoes'
+            'EdgeJwtVerifierTest#validTokenReturnsItsSubject+validOneSecondBeforeExpiry+invalidExactlyAtExpiry+wrongIssuerIsRejected+tokenFromAnotherRsaKeyIsRejected'
+            'GatewayUpstreamFailureIntegrationTest#slowBackendIs504WithinRouteTimeout+timeoutsAndPoolLimitsAreBound+gatewayErrorBodiesNeverLeakInternals'
             'EdgeCorsIntegrationTest#actualRequestFromAllowedOriginHasExactlyOneAllowOriginHeader+actualRequestFromUnknownOriginIs403JsonAndNotForwarded+requestsWithoutOriginAreUntouched')
         ;;
     *) echo 'Usage: bash security/zap/components.sh OUTPUT_DIR [backend|gateway]' >&2; exit 2 ;;
@@ -41,6 +46,7 @@ status=0
 ./mvnw -B -ntp -f "$module_dir/pom.xml" "-Dtest=$selectors" clean test || status=$?
 python3 - "$output" "$module" "$module_dir" "$status" "${tests[@]}" <<'PY'
 import json
+import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -49,23 +55,62 @@ output, module, module_dir, status, *selectors = sys.argv[1:]
 expected = {suite: methods.split('+') if methods else []
             for suite, _, methods in map(lambda spec: spec.partition('#'), selectors)}
 suites = {}
+signals = {}
+duplicates = []
+signal_fields = {
+    ('AdminManagementIntegrationTest', 'readAndCreateRequireAdminRoleAndValidJwt'):
+        ('admin_write', ('denied_status', 'rows_after_denial', 'rows_after_allowed')),
+    ('AdminManagementIntegrationTest', 'inventoryUsesTripCapacityAcrossTwoOrdinaryGroupReservations'):
+        ('allocation', ('trip_capacity', 'confirmed_account_seats')),
+    ('AuthServiceIntegrationTest', 'persistedChallengesStayBoundToTheirOwnAccount'):
+        ('challenge_binding', ('mismatched_accepted', 'other_attempts')),
+    ('AuthServiceIntegrationTest', 'smtpFailureKeepsRecoverablePendingAccountAndResendWorks'):
+        ('mail_recovery', ('pending_challenges', 'resumed_verified')),
+    ('BookingIdempotencyIntegrationTest', 'sameKeyDifferentPayloadIs422'):
+        ('replay_conflict', ('seats_after_conflict', 'bookings_after_conflict')),
+    ('DatabaseTimeoutIntegrationTest', 'connectionsCarryConfiguredTimeouts'):
+        ('database_budget', ('lock_is_two_seconds', 'statement_is_three_seconds')),
+    ('TripBookingIntegrationTest', 'bookingLifecyclePersistsValuesProtectsOwnershipAndRestoresSeats'):
+        ('cancellation', ('is_cancelled', 'seats_after_repeat')),
+    ('EdgeRateLimitGatewayFilterFactoryTest', 'unexpectedRedisReplyUsesDegradedDecisionWithoutLeakingDetails'):
+        ('redis_reply', ('degraded_forwarded', 'unknown_decision_status')),
+    ('GatewayEdgeIntegrationTest', 'forwardsOnePeerAddressAndOneTransportScheme'):
+        ('forwarding', ('peer_values', 'scheme_values', 'peer_verified')),
+}
 for path in sorted((Path(module_dir) / 'target/surefire-reports').glob('TEST-*.xml')):
     root = ET.parse(path).getroot()
-    name = root.get('name', '').rsplit('.', 1)[-1]
-    if name in expected:
-        cases = {}
-        for case in root.findall('testcase'):
-            states = ('failure', 'error', 'skipped')
-            cases[case.get('name')] = next((s for s in states if case.find(s) is not None), 'pass')
-        suites[name] = dict(sorted(cases.items()))
+    for case in root.findall('testcase'):
+        name = case.get('classname', '').rsplit('.', 1)[-1]
+        if name not in expected:
+            continue
+        states = ('failure', 'error', 'skipped')
+        display = case.get('name')
+        method = display.partition('(')[0]
+        suites.setdefault(name, {})[display] = next((s for s in states if case.find(s) is not None), 'pass')
+        if (name, method) not in signal_fields:
+            continue
+        signal_id, fields = signal_fields[name, method]
+        pattern = 'CLASSROOM_EVIDENCE ' + signal_id + ''.join(
+            ' ' + field + r'=(true|false|[0-9]{1,6})' for field in fields)
+        matches = [match.groups() for line in case.findtext('system-out', '').splitlines()
+                   if (match := re.fullmatch(pattern, line))]
+        if len(matches) == 1 and signal_id not in signals:
+            signals[signal_id] = {field: json.loads(value) for field, value in zip(fields, matches[0])}
+        elif matches:
+            duplicates.append(signal_id)
+suites = {name: dict(sorted(cases.items())) for name, cases in sorted(suites.items())}
+methods_found = {suite: {display.partition('(')[0]: result for display, result in cases.items()}
+                 for suite, cases in suites.items()}
 missing = [name for name in expected if not suites.get(name)]
 missing_tests = [f'{suite}#{method}' for suite, methods in expected.items() for method in methods
-                 if method not in suites.get(suite, {})]
+                 if method not in methods_found.get(suite, {})]
 invalid_tests = [f'{suite}#{method}' for suite, cases in suites.items() for method, result in cases.items()
                  if result in ('skipped', 'error')]
 failed_tests = [f'{suite}#{method}' for suite, cases in suites.items() for method, result in cases.items()
                 if result == 'failure']
-if missing or missing_tests or invalid_tests or (int(status) != 0 and not failed_tests):
+missing_signals = [signal_id for (suite, method), (signal_id, _) in signal_fields.items()
+                   if methods_found.get(suite, {}).get(method) == 'pass' and signal_id not in signals]
+if missing or missing_tests or invalid_tests or missing_signals or duplicates or (int(status) != 0 and not failed_tests):
     verdict, code = 'invalid', 2
 elif failed_tests:
     verdict, code = 'check failed', 1
@@ -73,7 +118,8 @@ else:
     verdict, code = 'pass', 0
 data = {'module': module, 'maven_exit': int(status), 'verdict': verdict,
         'suites': suites, 'missing_suites': missing, 'missing_tests': missing_tests,
-        'invalid_tests': invalid_tests, 'failed_tests': failed_tests}
+        'invalid_tests': invalid_tests, 'failed_tests': failed_tests, 'observations': signals,
+        'missing_observations': missing_signals, 'duplicate_observations': duplicates}
 (Path(output) / 'component-results.json').write_text(json.dumps(data, indent=2) + '\n')
 raise SystemExit(code)
 PY
