@@ -14,6 +14,7 @@ from urllib.parse import urlencode, urlsplit
 
 TARGET = "http://gateway:8080"
 SCOPE = r"http://gateway:8080(?:/.*)?"
+PASSENGER_EMAIL = "passenger@example.com"
 PROFILE_FIELDS = {"id", "fullName", "email", "phone", "role", "emailVerified"}
 EDGE_HEADERS = {
     "x-content-type-options": "nosniff",
@@ -136,14 +137,17 @@ class Suite:
         mode = self.zap("core/view/mode")["mode"]
         include = self.zap("context/view/includeRegexs", contextName="classroom")["includeRegexs"]
         exclude = self.zap("context/view/excludeRegexs", contextName="classroom")["excludeRegexs"]
+        in_scope = self.zap("context/view/context", contextName="classroom")["context"]["inScope"]
         scoped = self.zap("pscan/view/scanOnlyInScope")["scanOnlyInScope"]
         rules = self.zap("pscan/view/scanners")["scanners"]
         addons = self.zap("autoupdate/view/installedAddons")["installedAddons"]
-        if mode != "safe" or str(scoped).lower() != "true" or include != [SCOPE] or exclude or not rules:
+        if (mode != "safe" or str(scoped).lower() != "true" or str(in_scope).lower() != "true"
+                or include != [SCOPE] or exclude or not rules):
             raise MissingEvidence("Required ZAP mode, scope, or passive scanner rules were unavailable")
         passive_addons = [{"id": a["id"], "version": a["version"]} for a in addons
                           if a.get("id") in {"pscan", "pscanrules", "authhelper"}]
-        return {"version": version, "mode": mode, "scope": include, "excluded": exclude, "only_in_scope": True,
+        return {"version": version, "mode": mode, "scope": include, "excluded": exclude,
+                "context_in_scope": True, "only_in_scope": True,
                 "passive_addons": passive_addons, "passive_rule_count": len(rules)}
 
     def traffic(self):
@@ -155,13 +159,19 @@ class Suite:
         self.request("INV-01", "GET", "/v3/api-docs", 404)
         self.request("INV-02", "GET", "/actuator/health", 404)
 
-        email = "passenger@example.com"
+        email = PASSENGER_EMAIL
         password = "Classroom-" + secrets.token_hex(12)
         account, _ = self.request("AUTH-03", "POST", "/api/auth/register", 201, actor="new passenger",
                                   body={"fullName": "Classroom Passenger", "email": email,
                                         "password": password, "phone": "0912345678"})
         if not self.prerequisite(account.get("email") == email, "registration did not return the fixture account"):
             return
+        pending_identity = (set(account) == PROFILE_FIELDS and account.get("role") == "USER"
+                            and account.get("emailVerified") is False)
+        self.expect("PROP-05", pending_identity, initial_passenger_projection=pending_identity)
+        pending, _ = self.request("AUTH-07", "POST", "/api/auth/login", 401, actor="pending passenger",
+                                  body={"email": email, "password": password})
+        self.expect("AUTH-08", "token" not in pending, no_session_token="token" not in pending)
         self.phase = "fixture-mailbox"
         code = self.mailbox_code(email)
         self.request("AUTH-04", "POST", "/api/auth/verify-email", 204, actor="new passenger",
@@ -171,6 +181,12 @@ class Suite:
         token = login.get("token")
         if not self.prerequisite(isinstance(token, str) and bool(token), "no fixture access token"):
             return
+        login_user = login.get("user")
+        login_projection = (set(login) == {"token", "tokenType", "expiresIn", "user"}
+                            and isinstance(login_user, dict) and set(login_user) == PROFILE_FIELDS
+                            and login_user.get("id") == account.get("id")
+                            and login_user.get("emailVerified") is True)
+        self.expect("PROP-06", login_projection, login_projection_matches=login_projection)
         profile, _ = self.request("AUTH-06", "GET", "/api/users/me", 200, token=token, actor="verified passenger")
         identity = (profile.get("id") == account.get("id") and profile.get("email") == email
                     and profile.get("role") == "USER" and profile.get("emailVerified") is True)
@@ -202,6 +218,62 @@ class Suite:
                                   token=token, actor="booking owner")
         self.expect("OBJ-02", details.get("id") == booking_id and details.get("tripId") == self.args.trip,
                     fixture_booking_matches=details.get("id") == booking_id)
+
+        self.other_passenger_policy(booking_id)
+        self.admin_read_policy(token)
+
+    def other_passenger_policy(self, booking_id):
+        email = "second-passenger@example.com"
+        password = "Classroom-" + secrets.token_hex(12)
+        account, _ = self.request("OBJ-03", "POST", "/api/auth/register", 201, actor="second passenger",
+                                  body={"fullName": "Second Passenger", "email": email,
+                                        "password": password, "phone": "0912345678"})
+        if not self.prerequisite(account.get("email") == email, "registration did not return the second account"):
+            return
+        self.phase = "second-fixture-mailbox"
+        code = self.mailbox_code(email)
+        self.request("OBJ-04", "POST", "/api/auth/verify-email", 204, actor="second passenger",
+                     body={"email": email, "code": code})
+        login, _ = self.request("OBJ-05", "POST", "/api/auth/login", 200, actor="second passenger",
+                                body={"email": email, "password": password})
+        token = login.get("token")
+        if not self.prerequisite(isinstance(token, str) and bool(token), "no second fixture access token"):
+            return
+        account_view, _ = self.request("OBJ-06", "GET", "/api/users/me", 200, token=token, actor="second passenger")
+        denied, _ = self.request("OBJ-07", "GET", f"/api/bookings/{booking_id}", 403,
+                                 token=token, actor="second passenger")
+        identity = (account_view.get("id") == account.get("id") and account_view.get("email") == email
+                    and account_view.get("role") == "USER" and account_view.get("emailVerified") is True)
+        redacted = not ({"id", "bookingCode", "passengerName", "passengerPhone"} & denied.keys())
+        self.expect("OBJ-08", identity and redacted, distinct_verified_passenger=identity, no_booking_data=redacted)
+
+    def admin_read_policy(self, token):
+        route = "/api/admin/trips?page=0&size=1"
+        self.request("ROLE-01", "GET", route, 401)
+        denied, _ = self.request("ROLE-02", "GET", route, 403, token=token, actor="verified passenger")
+        self.expect("ROLE-03", "content" not in denied, no_trip_page="content" not in denied)
+
+        self.phase = "fixture-admin-role"
+        # Change only the synthetic account after the passenger flow. Reuse its unchanged token.
+        changed = self.exec("postgres", [
+            "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-v", f"fixture_email={PASSENGER_EMAIL}",
+            "-U", "busbooking_user", "-d", "busbooking_dev_fresh",
+        ], """
+            UPDATE users SET role_id = (SELECT id FROM roles WHERE name = 'ADMIN')
+            WHERE email = :'fixture_email' AND email_verified
+              AND role_id = (SELECT id FROM roles WHERE name = 'USER')
+            RETURNING 1;
+        """)
+        if not self.prerequisite(changed == 1, "fixture passenger role was not changed"):
+            return
+        identity, _ = self.request("ROLE-04", "GET", "/api/auth/me", 200, token=token, actor="fixture administrator")
+        admin, _ = self.request("ROLE-05", "GET", route, 200, token=token, actor="fixture administrator")
+        rows = admin.get("content")
+        admin_role = identity.get("role") == "ADMIN" and identity.get("email") == PASSENGER_EMAIL
+        fixture_trip = (isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+                        and rows[0].get("id") == self.args.trip)
+        self.expect("ROLE-06", admin_role and fixture_trip,
+                    same_account_with_admin_role=admin_role, returned_fixture_trip=fixture_trip)
 
     def check_catalog(self, catalog):
         rows = catalog.get("content")

@@ -1,5 +1,7 @@
 package com.example.busbooking.api;
 
+import com.example.busbooking.api.dto.booking.BookingRequest;
+import com.example.busbooking.api.dto.user.UpdateProfileRequest;
 import com.example.busbooking.business.command.*;
 import com.example.busbooking.business.port.notification.EmailVerificationSender;
 import com.example.busbooking.business.port.repository.*;
@@ -19,6 +21,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.*;
 import org.springframework.web.bind.annotation.*;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.introspect.BeanPropertyDefinition;
 import java.util.*;
 import java.util.concurrent.*;
 import static org.assertj.core.api.Assertions.*;
@@ -68,26 +71,44 @@ class ProfileAndRolesIntegrationTest {
         mvc.perform(get("/api/auth/me").header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.fullName").value("Hoang Updated"));
         var updated = users.findById(original.getId()).orElseThrow();
+        assertThat(updated).usingRecursiveComparison()
+                .comparingOnlyFields("id", "email", "role.name", "status", "emailVerified", "createdAt")
+                .isEqualTo(original);
         assertThat(updated.getPasswordHash()).isEqualTo(original.getPasswordHash());
-        assertThat(updated.getRole().getName()).isEqualTo(RoleName.USER);
-        assertThat(updated.getCreatedAt()).isEqualTo(original.getCreatedAt());
         assertThat(updated.getUpdatedAt()).isAfterOrEqualTo(original.getUpdatedAt());
     }
 
     @Test
-    void rejectsMissingInvalidAndPrivilegedFieldsWithoutChangingProfile() throws Exception {
+    void onlyDocumentedProfileAndBookingPropertiesAreWritable() {
+        assertWritableProperties(UpdateProfileRequest.class, "fullName", "phone");
+        assertWritableProperties(BookingRequest.class, "tripId", "passengerName", "passengerPhone", "quantity");
+        var reader = json.readerFor(UpdateProfileRequest.class);
+        assertThat((UpdateProfileRequest) reader.readValue("""
+                {"fullName":"Normal Name","phone":"0901234567"}
+                """)).isEqualTo(new UpdateProfileRequest("Normal Name", "0901234567"));
+        assertThatThrownBy(() -> reader.readValue("""
+                {"fullName":"Normal Name","phone":"0901234567","nickname":"Fixture"}
+                """)).hasRootCauseMessage("Unsupported request field");
+    }
+
+    private void assertWritableProperties(Class<?> dto, String... names) {
+        var type = json.constructType(dto);
+        var introspector = json.deserializationConfig().classIntrospectorInstance();
+        var binding = introspector.introspectForDeserialization(type, introspector.introspectClassAnnotations(type));
+        assertThat(binding.findProperties()).filteredOn(BeanPropertyDefinition::couldDeserialize)
+                .extracting(BeanPropertyDefinition::getName).containsExactlyInAnyOrder(names);
+    }
+
+    @Test
+    void rejectsInvalidEditableFieldsWithoutChangingProfile() throws Exception {
         String token = userToken(EMPLOYEE);
         User original = users.findByEmail(EMPLOYEE).orElseThrow();
-        for (String field : List.of("id", "role", "status", "email", "password", "emailVerified", "createdAt", "updatedAt")) {
-            var body = new HashMap<String, Object>(Map.of("fullName", "Changed", "phone", "0901234567"));
-            body.put(field, "SUPER_ADMIN");
-            putProfile(token, body).andExpect(status().isBadRequest());
-            assertProfileUnchanged(original, field);
-        }
         putProfile(token, Map.of("fullName", "Changed")).andExpect(status().isBadRequest());
+        assertProfileUnchanged(original, "missing phone");
         putProfile(token, Map.of("fullName", " ", "phone", "0901234567")).andExpect(status().isBadRequest());
+        assertProfileUnchanged(original, "blank name");
         putProfile(token, Map.of("fullName", "Changed", "phone", "+14155552671")).andExpect(status().isBadRequest());
-        assertProfileUnchanged(original, "invalid editable fields");
+        assertProfileUnchanged(original, "unsupported phone");
     }
 
     private void assertProfileUnchanged(User original, String rejectedField) {

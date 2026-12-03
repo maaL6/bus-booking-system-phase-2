@@ -172,6 +172,8 @@ class TripBookingIntegrationTest {
                 .isEqualTo(userId);
         assertThat(jdbc.queryForObject("SELECT unit_price FROM bookings WHERE id = ?", BigDecimal.class, booking.id()))
                 .isEqualByComparingTo(tripPrice);
+        assertThat(jdbc.queryForObject("SELECT total_amount FROM bookings WHERE id = ?", BigDecimal.class, booking.id()))
+                .isEqualByComparingTo(tripPrice.multiply(BigDecimal.valueOf(2)));
         assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId)).isEqualTo(2);
 
         mvc.perform(get("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + token))

@@ -71,7 +71,8 @@ trap 'exit 2' INT TERM
 
 # Preserve the executable application and build inputs. The submission may extend Java test code.
 git merge-base --is-ancestor "$assignment" "$submission"
-baseline_paths=(pom.xml mvnw .mvn .dockerignore Dockerfile compose.yaml src gateway ':(exclude)src/test/java')
+baseline_paths=(pom.xml mvnw .mvn .dockerignore Dockerfile compose.yaml docs/openapi.json src gateway
+    ':(exclude)src/test/java' ':(exclude)gateway/src/test/java')
 git diff --quiet "$assignment" -- "${baseline_paths[@]}"
 git diff --cached --quiet "$assignment" -- "${baseline_paths[@]}"
 last_completed=revision
@@ -104,6 +105,28 @@ last_completed=build
 phase=readiness
 compose up -d --no-build --wait --wait-timeout 150 > "$credentials/readiness.log" 2>&1
 last_completed=readiness
+phase=network-isolation
+isolated=true
+{
+    for network in edge app data; do
+        internal=$(docker network inspect --format '{{.Internal}}' "${project}_$network")
+        printf '%s internal=%s\n' "$network" "$internal"
+        [[ "$internal" == true ]] || isolated=false
+    done
+    for service in gateway backend postgres redis-edge mailpit zap; do
+        container=$(compose ps -q "$service")
+        if [[ -z "$container" ]]; then
+            printf '%s container unavailable\n' "$service"
+            isolated=false
+            continue
+        fi
+        bindings=$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$container")
+        printf '%s host_port_bindings=%s\n' "$service" "$bindings"
+        [[ "$bindings" == 0 ]] || isolated=false
+    done
+} > "$output/isolation.txt"
+$isolated
+last_completed=network-isolation
 {
     printf 'Architecture: %s\n' "$(uname -m)"
     printf 'GitHub Actions run: %s attempt %s\n' "${GITHUB_RUN_ID:-local}" "${GITHUB_RUN_ATTEMPT:-local}"

@@ -40,10 +40,13 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalManagementPort;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.cloud.gateway.route.Route;
+import org.springframework.cloud.gateway.route.RouteDefinitionLocator;
 import org.springframework.cloud.gateway.route.RouteLocator;
+import org.springframework.http.server.PathContainer;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.web.util.pattern.PathPatternParser;
 import tools.jackson.databind.JsonNode;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "management.server.port=0")
@@ -80,6 +83,7 @@ class GatewayRoutingIntegrationTest {
     @LocalServerPort int port;
     @LocalManagementPort int managementPort;
     @Autowired RouteLocator routeLocator;
+    @Autowired RouteDefinitionLocator routeDefinitions;
 
     GatewayHttp http;
 
@@ -87,6 +91,56 @@ class GatewayRoutingIntegrationTest {
     void setUp() {
         stub.reset();
         http = new GatewayHttp(port);
+    }
+
+    @Test
+    void gatewayInventoryMatchesApiOperationsAndJwtPolicy() {
+        var routes = routeDefinitions.getRouteDefinitions().collectList().block(Duration.ofSeconds(5));
+        assertThat(routes).extracting(route -> route.getId()).containsExactlyInAnyOrderElementsOf(ROUTE_IDS);
+        assertThat(routeIds(routeLocator)).isEqualTo(ROUTE_IDS);
+        var parser = new PathPatternParser();
+        var covered = new HashSet<String>();
+        var documented = new HashSet<String>();
+        var apiPaths = openApiPaths().properties().stream()
+                .filter(path -> path.getKey().startsWith("/api/")).toList();
+        apiPaths.forEach(path -> path.getValue().properties().forEach(operation ->
+                documented.add(operation.getKey().toUpperCase(Locale.ROOT) + " " + path.getKey())));
+        for (var route : routes) {
+            String routeId = route.getId();
+            var predicates = route.getPredicates().stream().collect(Collectors.toMap(
+                    predicate -> predicate.getName(), predicate -> predicate.getArgs().values()));
+            assertThat(predicates).as("predicates on %s", routeId).containsOnlyKeys("Method", "Path");
+            var methods = predicates.get("Method");
+            var pathArgs = predicates.get("Path");
+            assertThat(pathArgs).as("strict path matching on %s", routeId).contains("false");
+            boolean jwtRequired = route.getFilters().stream().anyMatch(filter -> filter.getName().equals("RequireJwt"));
+            for (String sourcePattern : pathArgs) {
+                if (sourcePattern.equals("false")) {
+                    continue;
+                }
+                if (routeId.equals("admin")) {
+                    assertThat(sourcePattern).isEqualTo("/api/admin/**");
+                } else {
+                    assertThat(sourcePattern).startsWith("/api/").doesNotContain("*");
+                }
+                var pattern = parser.parse(sourcePattern);
+                for (String method : methods) {
+                    var matching = apiPaths.stream()
+                            .filter(path -> path.getValue().has(method.toLowerCase(Locale.ROOT)))
+                            .filter(path -> pattern.matches(PathContainer.parsePath(
+                                    path.getKey().replaceAll("\\{[^}]+}", "1"))))
+                            .toList();
+                    assertThat(matching).as("documented operations for %s %s", method, sourcePattern).isNotEmpty();
+                    for (var path : matching) {
+                        String operation = method + " " + path.getKey();
+                        assertThat(covered.add(operation)).as("unique gateway route for %s", operation).isTrue();
+                        assertThat(jwtRequired).as("JWT policy for %s", operation)
+                                .isEqualTo(path.getValue().get(method.toLowerCase(Locale.ROOT)).has("security"));
+                    }
+                }
+            }
+        }
+        assertThat(covered).containsExactlyInAnyOrderElementsOf(documented);
     }
 
     @Test
