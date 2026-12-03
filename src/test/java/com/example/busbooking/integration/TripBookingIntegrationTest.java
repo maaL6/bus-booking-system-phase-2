@@ -198,8 +198,8 @@ class TripBookingIntegrationTest {
         int finalSeats = jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId);
         assertThat(finalStatus).isEqualTo("CANCELLED");
         assertThat(finalSeats).isEqualTo(4);
-        System.out.printf("CLASSROOM_EVIDENCE cancellation is_cancelled=%b seats_after_repeat=%d%n",
-                "CANCELLED".equals(finalStatus), finalSeats);
+        System.out.println("CLASSROOM_EVIDENCE cancellation is_cancelled=%b seats_after_repeat=%d".formatted(
+                "CANCELLED".equals(finalStatus), finalSeats));
     }
 
     @Test

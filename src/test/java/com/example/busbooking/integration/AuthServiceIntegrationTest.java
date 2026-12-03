@@ -121,8 +121,8 @@ class AuthServiceIntegrationTest {
         assertThat(users.findById(first).orElseThrow().isEmailVerified()).isTrue();
         assertThat(users.findById(second).orElseThrow().isEmailVerified()).isFalse();
         assertThat(verificationRepository.verify(otherEmail, secondDigest, clock, 5)).isTrue();
-        System.out.printf("CLASSROOM_EVIDENCE challenge_binding mismatched_accepted=%b other_attempts=%d%n",
-                mismatched, otherAttempts);
+        System.out.println("CLASSROOM_EVIDENCE challenge_binding mismatched_accepted=%b other_attempts=%d".formatted(
+                mismatched, otherAttempts));
     }
 
     private int failedChallengeAttempts(long userId) {
@@ -269,8 +269,9 @@ class AuthServiceIntegrationTest {
         verification.resend(EMAIL);
         verifyLatest();
         assertThat(auth.login(login()).user().emailVerified()).isTrue();
-        System.out.printf("CLASSROOM_EVIDENCE mail_recovery pending_challenges=%d resumed_verified=%b%n", challenges,
-                users.findByEmail(EMAIL).orElseThrow().isEmailVerified());
+        System.out.println("CLASSROOM_EVIDENCE mail_recovery pending_challenges=%d resumed_verified=%b".formatted(
+                challenges,
+                users.findByEmail(EMAIL).orElseThrow().isEmailVerified()));
     }
 
     @Test

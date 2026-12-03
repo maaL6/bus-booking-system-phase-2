@@ -76,8 +76,8 @@ class GatewayEdgeIntegrationTest {
         var scheme = forwarded.headers("X-Forwarded-Proto");
         assertThat(peer).containsExactly("127.0.0.1");
         assertThat(scheme).containsExactly("http");
-        System.out.printf("CLASSROOM_EVIDENCE forwarding peer_values=%d scheme_values=%d peer_verified=%b%n",
-                peer.size(), scheme.size(), peer.equals(List.of("127.0.0.1")));
+        System.out.println("CLASSROOM_EVIDENCE forwarding peer_values=%d scheme_values=%d peer_verified=%b".formatted(
+                peer.size(), scheme.size(), peer.equals(List.of("127.0.0.1"))));
     }
 
     // Review Focus 2

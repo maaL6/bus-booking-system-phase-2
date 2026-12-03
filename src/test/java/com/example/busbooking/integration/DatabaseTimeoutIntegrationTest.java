@@ -194,8 +194,8 @@ class DatabaseTimeoutIntegrationTest {
         assertThat(statementTimeout).isEqualTo("3s");
         // The connection-init-sql time zone must still apply alongside the startup options.
         assertThat(jdbc.queryForObject("SHOW TimeZone", String.class)).isEqualTo("Asia/Ho_Chi_Minh");
-        System.out.printf("CLASSROOM_EVIDENCE database_budget lock_is_two_seconds=%b statement_is_three_seconds=%b%n",
-                "2s".equals(lockTimeout), "3s".equals(statementTimeout));
+        System.out.println("CLASSROOM_EVIDENCE database_budget lock_is_two_seconds=%b statement_is_three_seconds=%b".formatted(
+                "2s".equals(lockTimeout), "3s".equals(statementTimeout)));
     }
 
     @Test

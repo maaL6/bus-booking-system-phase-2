@@ -247,8 +247,8 @@ class EdgeRateLimitGatewayFilterFactoryTest {
         assertThat(run(filter, unknownDecision)).isFalse();
         int unknownStatus = unknownDecision.getResponse().getStatusCode().value();
         assertThat(unknownStatus).isEqualTo(429);
-        System.out.printf("CLASSROOM_EVIDENCE redis_reply degraded_forwarded=%b unknown_decision_status=%d%n",
-                degradedForwarded, unknownStatus);
+        System.out.println("CLASSROOM_EVIDENCE redis_reply degraded_forwarded=%b unknown_decision_status=%d".formatted(
+                degradedForwarded, unknownStatus));
     }
 
     @Test

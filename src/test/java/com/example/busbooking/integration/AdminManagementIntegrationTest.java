@@ -141,8 +141,8 @@ class AdminManagementIntegrationTest {
                 .contentType(APPLICATION_JSON).content(body(vehicle))).andExpect(status().isCreated());
         int afterAllowed = tripsOnFixtureRoute();
         assertThat(afterAllowed).isEqualTo(1);
-        System.out.printf("CLASSROOM_EVIDENCE admin_write denied_status=%d rows_after_denial=%d rows_after_allowed=%d%n",
-                denied.getResponse().getStatus(), afterDenial, afterAllowed);
+        System.out.println("CLASSROOM_EVIDENCE admin_write denied_status=%d rows_after_denial=%d rows_after_allowed=%d".formatted(
+                denied.getResponse().getStatus(), afterDenial, afterAllowed));
     }
 
     @Test void passengerBookingFunctionsKeepTheirUserOnlyRole() throws Exception {
@@ -176,7 +176,8 @@ class AdminManagementIntegrationTest {
                 SELECT SUM(quantity) FROM bookings WHERE trip_id = ? AND user_id = ? AND status = 'CONFIRMED'
                 """, Integer.class, id, user);
         assertThat(accountSeats).isEqualTo(10);
-        System.out.printf("CLASSROOM_EVIDENCE allocation trip_capacity=10 confirmed_account_seats=%d%n", accountSeats);
+        System.out.println("CLASSROOM_EVIDENCE allocation trip_capacity=10 confirmed_account_seats=%d".formatted(
+                accountSeats));
     }
 
     private int tripsOnFixtureRoute() {
