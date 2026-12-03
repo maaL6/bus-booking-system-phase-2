@@ -151,6 +151,8 @@ class TripBookingIntegrationTest {
     @Order(3)
     void bookingLifecyclePersistsValuesProtectsOwnershipAndRestoresSeats() throws Exception {
         String token = jwt.issue(userId).value();
+        String otherPassengerToken = jwt.issue(otherUserId).value();
+        BigDecimal tripPrice = jdbc.queryForObject("SELECT price FROM trips WHERE id = ?", BigDecimal.class, tripId);
         String body = """
                 {"tripId":%d,"passengerName":"Nguyen Van A","passengerPhone":"0901234567","quantity":2}
                 """.formatted(tripId);
@@ -166,16 +168,25 @@ class TripBookingIntegrationTest {
                 .andExpect(jsonPath("$.bookingCode").value(org.hamcrest.Matchers.hasLength(23)))
                 .andReturn();
         BookingResponse booking = json.readValue(created.getResponse().getContentAsString(), BookingResponse.class);
+        assertThat(jdbc.queryForObject("SELECT user_id FROM bookings WHERE id = ?", Long.class, booking.id()))
+                .isEqualTo(userId);
+        assertThat(jdbc.queryForObject("SELECT unit_price FROM bookings WHERE id = ?", BigDecimal.class, booking.id()))
+                .isEqualByComparingTo(tripPrice);
         assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId)).isEqualTo(2);
 
         mvc.perform(get("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(booking.id()));
-        mvc.perform(get("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + jwt.issue(otherUserId).value()))
+        mvc.perform(get("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + otherPassengerToken))
                 .andExpect(status().isForbidden());
         mvc.perform(get("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + jwt.issue(adminId).value()))
                 .andExpect(status().isOk());
         mvc.perform(get("/api/users/me/bookings").header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.content[0].id").value(booking.id()));
+        mvc.perform(delete("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + otherPassengerToken))
+                .andExpect(status().isForbidden());
+        assertThat(jdbc.queryForObject("SELECT status FROM bookings WHERE id = ?", String.class, booking.id()))
+                .isEqualTo("CONFIRMED");
+        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId)).isEqualTo(2);
         mvc.perform(delete("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
         assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId)).isEqualTo(4);

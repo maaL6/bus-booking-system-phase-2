@@ -77,15 +77,29 @@ class ProfileAndRolesIntegrationTest {
     @Test
     void rejectsMissingInvalidAndPrivilegedFieldsWithoutChangingProfile() throws Exception {
         String token = userToken(EMPLOYEE);
+        User original = users.findByEmail(EMPLOYEE).orElseThrow();
         for (String field : List.of("id", "role", "status", "email", "password", "emailVerified", "createdAt", "updatedAt")) {
             var body = new HashMap<String, Object>(Map.of("fullName", "Changed", "phone", "0901234567"));
             body.put(field, "SUPER_ADMIN");
             putProfile(token, body).andExpect(status().isBadRequest());
+            assertProfileUnchanged(original, field);
         }
         putProfile(token, Map.of("fullName", "Changed")).andExpect(status().isBadRequest());
         putProfile(token, Map.of("fullName", " ", "phone", "0901234567")).andExpect(status().isBadRequest());
         putProfile(token, Map.of("fullName", "Changed", "phone", "+14155552671")).andExpect(status().isBadRequest());
-        assertThat(users.findByEmail(EMPLOYEE).orElseThrow().getFullName()).isEqualTo("Hoang");
+        assertProfileUnchanged(original, "invalid editable fields");
+    }
+
+    private void assertProfileUnchanged(User original, String rejectedField) {
+        User persisted = users.findById(original.getId()).orElseThrow();
+        assertThat(persisted)
+                .as("stored profile after rejection of %s", rejectedField)
+                .usingRecursiveComparison()
+                .comparingOnlyFields("id", "fullName", "phone", "email", "role.name", "status", "emailVerified", "createdAt", "updatedAt")
+                .isEqualTo(original);
+        assertThat(Objects.equals(persisted.getPasswordHash(), original.getPasswordHash()))
+                .as("password hash unchanged after rejection of %s", rejectedField)
+                .isTrue();
     }
 
     @Test
@@ -137,10 +151,12 @@ class ProfileAndRolesIntegrationTest {
         String employee = userToken(EMPLOYEE);
         long target = users.findByEmail(EMPLOYEE).orElseThrow().getId();
         changeRole(employee, target, "ADMIN").andExpect(status().isForbidden());
+        assertThat(users.findById(target).orElseThrow().getRole().getName()).isEqualTo(RoleName.USER);
         admin(employee).andExpect(status().isForbidden());
         changeRole(root, target, "ADMIN").andExpect(status().isOk()).andExpect(jsonPath("$.role").value("ADMIN"));
         admin(employee).andExpect(status().isOk());
         changeRole(employee, target, "USER").andExpect(status().isForbidden());
+        assertThat(users.findById(target).orElseThrow().getRole().getName()).isEqualTo(RoleName.ADMIN);
         changeRole(root, target, "USER").andExpect(status().isOk()).andExpect(jsonPath("$.role").value("USER"));
         admin(employee).andExpect(status().isForbidden());
     }

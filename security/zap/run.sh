@@ -69,10 +69,11 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 2' INT TERM
 
-# Preserve the application and existing build inputs at the assignment revision.
+# Preserve the executable application and build inputs. The submission may extend Java test code.
 git merge-base --is-ancestor "$assignment" "$submission"
-git diff --quiet "$assignment" -- pom.xml mvnw .mvn .dockerignore Dockerfile compose.yaml src gateway
-git diff --cached --quiet "$assignment" -- pom.xml mvnw .mvn .dockerignore Dockerfile compose.yaml src gateway
+baseline_paths=(pom.xml mvnw .mvn .dockerignore Dockerfile compose.yaml src gateway ':(exclude)src/test/java')
+git diff --quiet "$assignment" -- "${baseline_paths[@]}"
+git diff --cached --quiet "$assignment" -- "${baseline_paths[@]}"
 last_completed=revision
 phase=credentials
 umask 077
