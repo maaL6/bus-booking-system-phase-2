@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+case "${1:-}" in
+    clean-1|clean-2|synthetic-failure|missing-evidence) case_id=$1 ;;
+    *) echo 'Usage: bash security/zap/run.sh {clean-1|clean-2|synthetic-failure|missing-evidence} OUTPUT_DIR' >&2; exit 2 ;;
+esac
+output=${2:?Set a fresh evidence directory}
+mkdir -p "$output"
+if [[ -n "$(ls -A "$output")" ]]; then
+    echo 'Use an empty evidence directory for each run.' >&2
+    exit 2
+fi
+
+assignment=f75202b930712d6ddacaf841846a44b4c4d201c0
+submission=$(git rev-parse HEAD)
+project=classroom-zap-$(openssl rand -hex 6)
+credentials=$(mktemp -d)
+phase=revision
+started=false
+
+compose() {
+    docker compose -p "$project" --env-file "$credentials/env" -f compose.yaml -f security/zap/compose.yaml "$@"
+}
+
+cleanup() {
+    local status=$?
+    set +e
+    if $started; then
+        compose ps -a --format '{{.Service}} {{.State}} {{.Health}}' > "$output/services.txt" 2>/dev/null
+        if ! compose down --volumes --remove-orphans --rmi local --timeout 10 > /dev/null 2>&1; then
+            printf 'Project cleanup failed for %s\n' "$project" >> "$output/services.txt"
+            status=2
+            phase=teardown
+            rm -f "$output/verdict.json"
+        fi
+    fi
+    rm -rf "$credentials"
+    if [[ ! -f "$output/verdict.json" ]]; then
+        printf '{"assignment_sha":"%s","submission_sha":"%s","case":"%s","verdict":"invalid","reason":"phase:%s"}\n' \
+            "$assignment" "$submission" "$case_id" "$phase" > "$output/verdict.json"
+        status=2
+    fi
+    cat "$output/verdict.json"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 2' INT TERM
+
+# Preserve the application and existing build inputs at the assignment revision.
+git merge-base --is-ancestor "$assignment" "$submission"
+git diff --quiet "$assignment" -- pom.xml mvnw .mvn .dockerignore Dockerfile compose.yaml src gateway
+git diff --cached --quiet "$assignment" -- pom.xml mvnw .mvn .dockerignore Dockerfile compose.yaml src gateway
+phase=credentials
+umask 077
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null \
+    | openssl pkcs8 -topk8 -nocrypt -outform DER -out "$credentials/jwt.der"
+CLASSROOM_ZAP_KEY=$(openssl rand -hex 24)
+cat > "$credentials/env" <<EOF
+DB_PASSWORD=$(openssl rand -hex 24)
+EMAIL_OTP_SECRET=$(openssl rand -base64 32)
+JWT_PRIVATE_KEY=$(base64 < "$credentials/jwt.der" | tr -d '\n')
+JWT_PUBLIC_KEY=$(openssl pkey -inform DER -in "$credentials/jwt.der" -pubout -outform DER | base64 | tr -d '\n')
+JWT_ISSUER=busbooking
+CORS_ALLOWED_ORIGINS=
+REDIS_EDGE_PASSWORD=$(openssl rand -hex 24)
+CLASSROOM_ZAP_KEY=$CLASSROOM_ZAP_KEY
+EOF
+set -a
+# shellcheck disable=SC1091
+source "$credentials/env"
+set +a
+
+# Drive the stock Compose stack and restrict the classroom runtime to internal networks.
+phase=build-and-readiness
+started=true
+compose up -d --build --wait --wait-timeout 150
+{
+    printf 'Architecture: %s\n' "$(uname -m)"
+    printf 'GitHub Actions run: %s attempt %s\n' "${GITHUB_RUN_ID:-local}" "${GITHUB_RUN_ATTEMPT:-local}"
+    docker compose version
+    docker version --format 'Docker server: {{.Server.Version}}'
+    compose images --format json
+} > "$output/runtime.txt"
+phase=fixture
+trip=$(compose exec -T postgres psql -XqAt -v ON_ERROR_STOP=1 -U busbooking_user -d busbooking_dev_fresh < security/zap/fixture.sql)
+[[ "$trip" =~ ^[0-9]+$ ]]
+
+phase=evidence
+python3 security/zap/suite.py "$project" "$credentials/env" "$assignment" "$submission" "$case_id" "$trip" "$output"
