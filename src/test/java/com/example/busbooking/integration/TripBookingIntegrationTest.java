@@ -4,6 +4,7 @@ import com.example.busbooking.api.dto.booking.BookingResponse;
 import com.example.busbooking.api.dto.trip.TripResponse;
 import com.example.busbooking.business.port.repository.TripRepository;
 import com.example.busbooking.business.service.BookingService;
+import com.example.busbooking.domain.exception.BusinessException;
 import com.example.busbooking.security.JwtService;
 import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.*;
@@ -336,8 +337,10 @@ class TripBookingIntegrationTest {
                                 """.formatted(trip)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("BUSINESS_ERROR"))
-                .andExpect(jsonPath("$.message").value("Trip is no longer open for booking"))
+                .andExpect(jsonPath("$.message").value("Request cannot be processed"))
                 .andReturn();
+        assertThat(denied.getResolvedException()).isInstanceOf(BusinessException.class)
+                .hasMessage("Trip is no longer open for booking");
         var observation = reservationState(trip, denied.getResponse().getStatus());
         assertThat(observation).isEqualTo(new ReservationObservation(400, 4, 0));
         return observation;
