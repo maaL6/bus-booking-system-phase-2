@@ -17,6 +17,7 @@ public class AppCacheProperties {
     private Duration circuitOpenDuration = Duration.ofSeconds(10);
     private int failureThreshold = 2;
     private Duration failureLogInterval = Duration.ofSeconds(10);
+    private int invalidationQueueCapacity = 256;
 
     public boolean isEnabled() {
         return enabled;
@@ -83,6 +84,21 @@ public class AppCacheProperties {
             throw new IllegalArgumentException("app.cache.failure-threshold must be at least 1");
         }
         this.failureThreshold = failureThreshold;
+    }
+
+    public int getInvalidationQueueCapacity() {
+        return invalidationQueueCapacity;
+    }
+
+    /**
+     * Pending invalidations the background executor holds while the circuit breaker is not CLOSED;
+     * beyond that they are dropped (logged at WARN, rate-limited).
+     */
+    public void setInvalidationQueueCapacity(int invalidationQueueCapacity) {
+        if (invalidationQueueCapacity < 1) {
+            throw new IllegalArgumentException("app.cache.invalidation-queue-capacity must be at least 1");
+        }
+        this.invalidationQueueCapacity = invalidationQueueCapacity;
     }
 
     public Duration getFailureLogInterval() {

@@ -132,7 +132,8 @@ services:
     restart: unless-stopped
     deploy:
       replicas: ${BACKEND_REPLICAS:-2}
-    stop_grace_period: 25s
+    # 4 s pre-stop delay (SHUTDOWN_PRESTOP_DELAY_MS) + 20 s graceful shutdown + margin.
+    stop_grace_period: 30s
 
     environment:
       SPRING_PROFILES_ACTIVE: dev
@@ -183,6 +184,10 @@ services:
       FORWARD_HEADERS_STRATEGY: native
       TRUSTED_PROXY_REGEX: '172\.28\.10\.10'
 
+      # On shutdown the replica reports not-ready but keeps serving for this long, so the gateway
+      # stops routing to it before the graceful shutdown begins (must fit within stop_grace_period).
+      SHUTDOWN_PRESTOP_DELAY_MS: ${SHUTDOWN_PRESTOP_DELAY_MS:-4000}
+
       JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh"
 
     networks:
@@ -201,9 +206,16 @@ services:
     image: rabbitmq:3.13
     restart: unless-stopped
 
+    # RabbitMQ keeps its data in a directory named after the node name (rabbit@<hostname>); a fixed
+    # hostname plus a named volume keeps queues and messages across container recreation.
+    hostname: busbooking-rabbitmq
+
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-busbooking}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD_required}
+
+    volumes:
+      - busbooking_rabbitmq_data:/var/lib/rabbitmq
 
     networks:
       - data
@@ -289,3 +301,4 @@ networks:
 
 volumes:
   busbooking_data:
+  busbooking_rabbitmq_data:

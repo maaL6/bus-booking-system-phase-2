@@ -52,7 +52,8 @@ public class EmailVerificationConfig {
             VerificationCodeProvider codes,
             EmailVerificationSender sender,
             EmailVerificationOutbox outbox,
-            @Value("${auth.verification.async-outbox:true}") boolean asyncOutbox,
+            // Off unless an outbox relay and a worker run (Compose); otherwise the email would never leave the outbox.
+            @Value("${auth.verification.async-outbox:false}") boolean asyncOutbox,
             Clock clock) {
         return new EmailVerificationService(repository, codes, sender, outbox, asyncOutbox, clock);
     }

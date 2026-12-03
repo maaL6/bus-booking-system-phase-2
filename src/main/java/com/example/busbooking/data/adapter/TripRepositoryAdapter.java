@@ -136,7 +136,7 @@ public class TripRepositoryAdapter implements TripRepository {
                 .getResultList();
         Optional<BigDecimal> price = prices.stream().findFirst().map(BigDecimal.class::cast);
         if (price.isPresent()) {
-            cache.afterCommitInvalidateTrip(tripId);
+            cache.afterCommitInvalidateTripSeats(tripId);
         }
         return price;
     }
@@ -156,7 +156,7 @@ public class TripRepositoryAdapter implements TripRepository {
                 .setParameter("tripId", tripId)
                 .executeUpdate() == 1;
         if (released) {
-            cache.afterCommitInvalidateTrip(tripId);
+            cache.afterCommitInvalidateTripSeats(tripId);
         }
         return released;
     }

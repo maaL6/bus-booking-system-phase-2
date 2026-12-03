@@ -78,8 +78,17 @@ final class AppCacheCircuitBreaker {
     }
 
     void recordSuccess() {
+        recordSuccess(true);
+    }
+
+    private void recordSuccess(boolean permitted) {
         String recoveryLine = null;
         synchronized (this) {
+            // The state check and the reset share one lock acquisition: an unpermitted success observed
+            // just before another thread trips the breaker must not re-close it afterwards.
+            if (!permitted && state != State.CLOSED) {
+                return;
+            }
             if (state == State.CLOSED && consecutiveFailures == 0) {
                 return;
             }
@@ -100,12 +109,17 @@ final class AppCacheCircuitBreaker {
     }
 
     void recordFailure(String operation, Throwable cause) {
+        recordFailure(operation, cause, true);
+    }
+
+    private void recordFailure(String operation, Throwable cause, boolean permitted) {
         String warnLine = null;
         synchronized (this) {
             failedCallsDuringOutage++;
             long now = nanoTime.getAsLong();
             boolean tripped = false;
-            if (state == State.HALF_OPEN) {
+            if (state == State.HALF_OPEN && permitted) {
+                // Only the permitted probe may re-open; an unpermitted failure just gets logged below.
                 state = State.OPEN;
                 openUntilNanos = now + openDurationNanos;
                 halfOpenProbeInFlight = false;
@@ -135,6 +149,26 @@ final class AppCacheCircuitBreaker {
         if (warnLine != null) {
             warnSink.accept(warnLine);
         }
+    }
+
+    /**
+     * Outcome of a call that never asked {@link #allowCall()} for permission (an invalidation, which
+     * must always be attempted). It carries no probe permit, so it must not drive the OPEN/HALF_OPEN
+     * state machine: only the permitted HALF_OPEN probe may close or re-open the circuit and release
+     * {@code halfOpenProbeInFlight}. While CLOSED it is ordinary evidence about Redis and is counted
+     * like any other call.
+     */
+    void recordBypassSuccess() {
+        recordSuccess(false);
+    }
+
+    /**
+     * Failure of a call that never asked for permission; see {@link #recordBypassSuccess()}. While
+     * CLOSED it counts toward the failure threshold; while OPEN or HALF_OPEN it leaves the state, the
+     * open window and the probe flag untouched and only feeds the rate-limited WARN log.
+     */
+    void recordBypassFailure(String operation, Throwable cause) {
+        recordFailure(operation, cause, false);
     }
 
     synchronized State state() {
