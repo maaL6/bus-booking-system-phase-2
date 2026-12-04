@@ -1,0 +1,32 @@
+{
+  "cb8c9afdf21eedca9a66a8eeaaa2308ddb542943": [
+    {
+      "classification": "Lỗ hổng",
+      "title": "Truy vấn địa điểm thiếu giới hạn kết quả",
+      "observation": "`GET /api/locations` cho phép truy cập công khai. Truy vấn thiếu giới hạn số dòng và trả về toàn bộ danh mục khi bộ lọc rỗng.",
+      "evidence": [
+        {
+          "text": "Cấu hình truy cập",
+          "url": "https://github.com/maaL6/bus-booking-system-phase-2/blob/cb8c9afdf21eedca9a66a8eeaaa2308ddb542943/src/main/java/com/example/busbooking/security/SecurityConfig.java#L71"
+        },
+        {
+          "text": "Mã nguồn truy vấn",
+          "url": "https://github.com/maaL6/bus-booking-system-phase-2/blob/cb8c9afdf21eedca9a66a8eeaaa2308ddb542943/src/main/java/com/example/busbooking/data/repository/SpringDataLocationRepository.java#L10"
+        }
+      ]
+    }
+  ],
+  "f45f6993c0128e71a7e367e2be9c5eb32a2081c9": [
+    {
+      "classification": "Nghi ngờ",
+      "title": "Path Traversal",
+      "observation": "Bằng chứng hiện có là cảnh báo ZAP tại `POST /api/admin/locations`.",
+      "evidence": [
+        {
+          "text": "Báo cáo ZAP",
+          "url": "https://github.com/maaL6/bus-booking-system-phase-2/actions/runs/47370813180#artifacts"
+        }
+      ]
+    }
+  ]
+}
