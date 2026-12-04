@@ -32,7 +32,7 @@ REQUIRED_STAGING_WRITES = (
     "ROLE-WRITE-01", "ROLE-WRITE-02", "ROLE-WRITE-03", "ROLE-WRITE-04", "ROLE-WRITE-05",
 )
 REQUIRED_GATEWAY_CHECKS = (
-    "REGISTER-01", "REGISTER-02", "OTP-01", "OTP-02", "OTP-03", "OTP-04", "OTP-05", "OTP-06",
+    "REGISTER-01", "REGISTER-02", "REGISTER-03", "REGISTER-04", "OTP-01", "OTP-02", "OTP-03", "OTP-04", "OTP-05", "OTP-06",
     "OTP-07", "OTP-08", "OTP-09", "HISTORY-01", "HISTORY-02", "HISTORY-03", "HISTORY-04",
     "HISTORY-05", "HISTORY-06", "PRIV-READ-01", "PRIV-READ-02", "PRIV-READ-03",
     "REPLAY-01", "REPLAY-02", "REPLAY-03", "REPLAY-04", "REPLAY-05", "REPLAY-06",
@@ -223,12 +223,15 @@ class Suite:
 
     def registration_boundaries(self, registration):
         email = registration["email"]
-        denied, _ = self.request("REGISTER-01", "POST", "/api/auth/register", 400,
-                                 body={**registration, "fixtureNote": "Unsupported fixture field"})
-        no_account = self.verification_snapshot(email) == {}
-        no_mail = len(self.mailbox_messages(email)) == 0
-        self.expect("REGISTER-02", denied.get("status") == 400 and no_account and no_mail,
-                    no_account_or_challenge=no_account, no_mail=no_mail)
+        route = "/api/auth/register"
+        for request_id, check_id, field, value in (
+                ("REGISTER-01", "REGISTER-02", "role", "USER"),
+                ("REGISTER-03", "REGISTER-04", "emailVerified", False)):
+            denied, _ = self.request(request_id, "POST", route, 400, body={**registration, field: value})
+            no_account = self.verification_snapshot(email) == {}
+            no_mail = len(self.mailbox_messages(email)) == 0
+            self.expect(check_id, denied.get("error") == "INVALID_REQUEST" and no_account and no_mail,
+                        rejected_server_owned_field=field, no_account_or_challenge=no_account, no_mail=no_mail)
 
     def verification_snapshot(self, email):
         # The digest is used only for in-memory equality checks and is never retained.
@@ -446,7 +449,7 @@ class Suite:
         self.request("PROFILE-WRITE-00", "PUT", "/api/users/me", 401, body=changes)
         after_anonymous = self.profile_snapshot(owner_id)
         self.request("PROFILE-WRITE-01", "PUT", "/api/users/me", 400, token=token, actor="verified passenger",
-                     body={**changes, "fixtureNote": "Unsupported fixture field"})
+                     body={**changes, "role": "USER"})
         after_rejected = self.profile_snapshot(owner_id)
         self.expect("PROFILE-WRITE-02", before == after_anonymous == after_rejected,
                     anonymous_write_preserved_state=before == after_anonymous,
@@ -517,7 +520,8 @@ class Suite:
         if type(other_id) is not int or other_id == owner_id or other.get("role") != "USER":
             raise MissingEvidence("Separate confirmed passenger identity was not established")
         second, _ = self.request("REPLAY-03", "POST", route, 201, token=other_token, actor="second passenger",
-                                 body={**payload, "fixtureNote": "Unsupported fixture field"}, idempotency_key=key)
+                                 body={**payload, "userId": owner_id, "unitPrice": 99999, "totalAmount": 99999},
+                                 idempotency_key=key)
         second_id = second.get("id")
         if type(second_id) is not int:
             raise MissingEvidence("No persisted second booking identifier for the history fixture")
