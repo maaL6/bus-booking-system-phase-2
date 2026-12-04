@@ -1,0 +1,17 @@
+rules:
+  - id: busbooking-spring-public-fallback
+    languages: [java]
+    severity: ERROR
+    message: Keep the Spring Security fallback deny-by-default and list public routes explicitly.
+    pattern: $ACCESS.anyRequest().permitAll()
+    metadata:
+      owasp-api: "API5:2023"
+      cwe: "CWE-862"
+  - id: busbooking-spring-public-admin-tree
+    languages: [java]
+    severity: ERROR
+    message: Require an administrative role for the Spring Security administrative route tree.
+    pattern: $ACCESS.requestMatchers("/api/admin/**").permitAll()
+    metadata:
+      owasp-api: "API5:2023"
+      cwe: "CWE-862"
