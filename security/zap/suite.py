@@ -31,6 +31,15 @@ REQUIRED_STAGING_WRITES = (
     "BOOK-WRITE-01", "BOOK-WRITE-02", "BOOK-WRITE-03", "BOOK-WRITE-04",
     "ROLE-WRITE-01", "ROLE-WRITE-02", "ROLE-WRITE-03", "ROLE-WRITE-04", "ROLE-WRITE-05",
 )
+REQUIRED_GATEWAY_CHECKS = (
+    "REGISTER-01", "REGISTER-02", "OTP-01", "OTP-02", "OTP-03", "OTP-04", "OTP-05", "OTP-06",
+    "OTP-07", "OTP-08", "OTP-09", "HISTORY-01", "HISTORY-02", "HISTORY-03", "HISTORY-04",
+    "HISTORY-05", "HISTORY-06", "PRIV-READ-01", "PRIV-READ-02", "PRIV-READ-03",
+    "REPLAY-01", "REPLAY-02", "REPLAY-03", "REPLAY-04", "REPLAY-05", "REPLAY-06",
+    "REPLAY-07", "REPLAY-08", "LIMIT-01", "LIMIT-02", "LIMIT-03", "LIMIT-04", "LIMIT-05",
+    "LIMIT-06", "LIMIT-07", "LIMIT-08", "LIMIT-09", "QUOTA-01", "QUOTA-02", "QUOTA-03",
+    "QUOTA-04", "QUOTA-05",
+)
 EDGE_HEADERS = {
     "x-content-type-options": "nosniff",
     "x-frame-options": "DENY",
@@ -133,7 +142,7 @@ class Suite:
         self.results.append({"id": check_id, "passed": bool(passed), **signals})
 
     def request(self, check_id, method, route, expected_status, *, body=None, token=None,
-                idempotency_key=None, actor="anonymous", origin=None):
+                idempotency_key=None, actor="anonymous", origin=None, media_type="application/json"):
         self.phase = check_id
         headers = {"Accept": "application/json"}
         if token:
@@ -141,7 +150,7 @@ class Suite:
         if idempotency_key:
             headers["Idempotency-Key"] = idempotency_key
         if body is not None:
-            headers["Content-Type"] = "application/json"
+            headers["Content-Type"] = media_type
         if origin:
             headers["Origin"] = origin
         status, pairs, raw = self.http(method, f"{TARGET}{route}", headers,
@@ -162,13 +171,16 @@ class Suite:
             self.required_condition = reason
         return available
 
-    def mailbox_code(self, email):
+    def mailbox_messages(self, email):
         lookup = urlencode({"query": f"to:{email}"})
+        result = self.exec("mailpit", ["wget", "-qO-", f"http://localhost:8025/api/v1/search?{lookup}"])
+        return result.get("messages") or []
+
+    def mailbox_code(self, email, count=1):
         base = "http://localhost:8025/api/v1"
         for _ in range(15):
-            result = self.exec("mailpit", ["wget", "-qO-", f"{base}/search?{lookup}"])
-            messages = result.get("messages") or []
-            if messages:
+            messages = self.mailbox_messages(email)
+            if len(messages) >= count:
                 message_id = messages[0].get("ID", "")
                 if not re.fullmatch(r"[A-Za-z0-9_-]+", message_id):
                     raise MissingEvidence("Mailpit fixture response lacked a message identifier")
@@ -208,6 +220,103 @@ class Suite:
         return {"version": version, "mode": mode, "scope": include, "excluded": exclude,
                 "context_in_scope": True, "only_in_scope": True,
                 "passive_addons": passive_addons, "passive_rule_count": len(rules)}
+
+    def registration_boundaries(self, registration):
+        email = registration["email"]
+        denied, _ = self.request("REGISTER-01", "POST", "/api/auth/register", 400,
+                                 body={**registration, "fixtureNote": "Unsupported fixture field"})
+        no_account = self.verification_snapshot(email) == {}
+        no_mail = len(self.mailbox_messages(email)) == 0
+        self.expect("REGISTER-02", denied.get("status") == 400 and no_account and no_mail,
+                    no_account_or_challenge=no_account, no_mail=no_mail)
+
+    def verification_snapshot(self, email):
+        # The digest is used only for in-memory equality checks and is never retained.
+        return self.postgres("""
+            SELECT coalesce((SELECT row_to_json(state) FROM (
+                SELECT r.name AS role, u.email_verified AS verified, e.failed_attempts AS attempts,
+                       e.code_hash AS digest, e.sent_at, e.expires_at
+                FROM users u JOIN roles r ON r.id = u.role_id
+                LEFT JOIN email_verifications e ON e.user_id = u.id WHERE u.email = :'email'
+            ) AS state), '{}'::json);
+        """, email=email)
+
+    def verification_policy(self, email):
+        route = "/api/auth/verify-email"
+        resend_route = "/api/auth/resend-verification"
+        self.phase = "fixture-mailbox"
+        code = self.mailbox_code(email)
+        pending = self.verification_snapshot(email)
+        if not (pending.get("digest") and pending.get("attempts") == 0
+                and pending.get("verified") is False and pending.get("role") == "USER"):
+            raise MissingEvidence("Registration did not persist a pending passenger challenge")
+        wrong_code = f"{(int(code) + 1) % 1000000:06d}"
+        denied, _ = self.request("OTP-01", "POST", route, 400, actor="pending passenger",
+                                 body={"email": email, "code": wrong_code})
+        after_denial = self.verification_snapshot(email)
+        self.expect("OTP-02", denied.get("error") == "INVALID_VERIFICATION_CODE"
+                    and after_denial == {**pending, "attempts": 1},
+                    pending_user_preserved=(after_denial.get("role"), after_denial.get("verified")) == ("USER", False),
+                    one_failed_attempt=after_denial.get("attempts") == 1,
+                    same_challenge=after_denial.get("digest") == pending["digest"])
+        cooldown, _ = self.request("OTP-03", "POST", resend_route, 429, actor="pending passenger", body={"email": email})
+        cooldown_unchanged = self.verification_snapshot(email) == after_denial
+        cooldown_mail_count = len(self.mailbox_messages(email))
+        self.expect("OTP-04", cooldown_unchanged and cooldown_mail_count == 1
+                    and cooldown.get("message") == "Please wait before requesting another code",
+                    unchanged_challenge=cooldown_unchanged, sent_messages=cooldown_mail_count)
+        self.phase = "fixture-resend-window"
+        aged = self.postgres("""
+            UPDATE email_verifications SET sent_at = now() - interval '61 seconds'
+            WHERE user_id = (SELECT id FROM users WHERE email = :'email') RETURNING 1;
+        """, email=email)
+        if aged != 1:
+            raise MissingEvidence("Pending resend time fixture could not be established")
+        self.request("OTP-05", "POST", resend_route, 202, actor="pending passenger", body={"email": email})
+        new_code = self.mailbox_code(email, count=2)
+        replacement = self.verification_snapshot(email)
+        mail_count = len(self.mailbox_messages(email))
+        self.expect("OTP-06", replacement.get("digest") and replacement.get("attempts") == 0
+                    and replacement.get("sent_at") != pending["sent_at"] and mail_count == 2
+                    and replacement.get("verified") is False,
+                    attempt_budget_reset=replacement.get("attempts") == 0,
+                    renewed_timestamp=replacement.get("sent_at") != pending["sent_at"], sent_messages=mail_count)
+        self.request("AUTH-04", "POST", route, 204, actor="pending passenger", body={"email": email, "code": new_code})
+        verified = self.verification_snapshot(email)
+        self.request("OTP-07", "POST", route, 400, actor="verified passenger", body={"email": email, "code": new_code})
+        self.request("OTP-08", "POST", resend_route, 202, actor="verified passenger", body={"email": email})
+        unchanged = self.verification_snapshot(email) == verified
+        mail_count = len(self.mailbox_messages(email))
+        self.expect("OTP-09", verified.get("verified") is True and verified.get("digest") is None
+                    and unchanged and mail_count == 2,
+                    account_verified=verified.get("verified") is True, challenge_consumed=verified.get("digest") is None,
+                    replay_and_ineligible_resend_preserved_state=unchanged, sent_messages=mail_count)
+
+    @staticmethod
+    def body_limit(response, route):
+        return matches_error(response, 413, "PAYLOAD_TOO_LARGE", "Request body is too large", route)
+
+    @staticmethod
+    def media_limit(response, route):
+        return matches_error(response, 415, "UNSUPPORTED_MEDIA_TYPE", "Request cannot be processed", route)
+
+    def catalog_limits(self):
+        response, _ = self.request("LIMIT-01", "GET", "/api/trips", 413, body={"fixture": True})
+        self.expect("LIMIT-02", self.body_limit(response, "/api/trips"),
+                    gateway_zero_body_limit=self.body_limit(response, "/api/trips"))
+        self.request("LIMIT-03", "GET", "/api/trips?size=101", 400)
+
+    def profile_gateway_limits(self, changes, token, user_id, before):
+        route = "/api/users/me"
+        large, _ = self.request("LIMIT-04", "PUT", route, 413, token=token, actor="verified passenger",
+                                body={**changes, "fixtureNote": "x" * 4096})
+        after_large = self.profile_snapshot(user_id)
+        wrong_media, _ = self.request("LIMIT-05", "PUT", route, 415, token=token, actor="verified passenger",
+                                      body=changes, media_type="text/plain")
+        after_media = self.profile_snapshot(user_id)
+        rejected = self.body_limit(large, route) and self.media_limit(wrong_media, route)
+        self.expect("LIMIT-06", rejected and before == after_large == after_media,
+                    gateway_rejection=rejected, profile_unchanged=before == after_large == after_media)
 
     def verified_fixture(self, prefix, email, actor):
         password = "Classroom-" + secrets.token_hex(12)
@@ -289,11 +398,14 @@ class Suite:
         self.request("INV-01", "GET", "/v3/api-docs", 404)
         self.request("INV-02", "GET", "/actuator/health", 404)
 
+        self.catalog_limits()
         email = PASSENGER_EMAIL
         password = "Classroom-" + secrets.token_hex(12)
+        registration = {"fullName": "Classroom Passenger", "email": email,
+                        "password": password, "phone": "0912345678"}
+        self.registration_boundaries(registration)
         account, _ = self.request("AUTH-03", "POST", "/api/auth/register", 201, actor="new passenger",
-                                  body={"fullName": "Classroom Passenger", "email": email,
-                                        "password": password, "phone": "0912345678"})
+                                  body=registration)
         if not self.prerequisite(account.get("email") == email, "registration did not return the fixture account"):
             return
         pending_identity = (set(account) == PROFILE_FIELDS and account.get("role") == "USER"
@@ -302,10 +414,7 @@ class Suite:
         pending, _ = self.request("AUTH-07", "POST", "/api/auth/login", 401, actor="pending passenger",
                                   body={"email": email, "password": password})
         self.expect("AUTH-08", "token" not in pending, no_session_token="token" not in pending)
-        self.phase = "fixture-mailbox"
-        code = self.mailbox_code(email)
-        self.request("AUTH-04", "POST", "/api/auth/verify-email", 204, actor="new passenger",
-                     body={"email": email, "code": code})
+        self.verification_policy(email)
         bad_login, bad_headers = self.request("AUTH-09", "POST", "/api/auth/login", 401, actor="verified passenger",
                                               body={"email": email, "password": password + "-typo"})
         rejected = matches_error(bad_login, 401, "UNAUTHORIZED", "Authentication is required", "/api/auth/login")
@@ -333,6 +442,7 @@ class Suite:
         owner_id = profile["id"]
         changes = {"fullName": "Classroom Updated", "phone": "0912345679"}
         before = self.profile_snapshot(owner_id)
+        self.profile_gateway_limits(changes, token, owner_id, before)
         self.request("PROFILE-WRITE-00", "PUT", "/api/users/me", 401, body=changes)
         after_anonymous = self.profile_snapshot(owner_id)
         self.request("PROFILE-WRITE-01", "PUT", "/api/users/me", 400, token=token, actor="verified passenger",
@@ -375,13 +485,108 @@ class Suite:
 
         other_token = self.other_passenger_policy(booking_id)
         if other_token:
+            self.replay_and_history(owner_id, booking_id, token, other_token, payload)
             self.cancel_booking("CANCEL-OWNER", booking_id, owner_id, token, "booking owner", denied_token=other_token)
-            self.check_admin_and_redis_outage(token, other_token, (account["id"], payload))
+            self.check_admin_and_redis_outage(token, other_token, (owner_id, payload))
+
+    def booking_inventory(self):
+        return self.postgres("""
+            SELECT json_build_object('seats', t.available_seats, 'bookings',
+                (SELECT count(*) FROM bookings b WHERE b.trip_id = t.id), 'keys',
+                (SELECT count(*) FROM booking_idempotency i JOIN bookings b ON b.id = i.booking_id
+                 WHERE b.trip_id = t.id))
+            FROM trips t WHERE t.id = :'id';
+        """, id=self.args.trip)
+
+    def replay_and_history(self, owner_id, booking_id, owner_token, other_token, payload):
+        route = "/api/bookings"
+        key = "classroom-POST"
+        before = self.booking_inventory()
+        conflict, _ = self.request("REPLAY-01", "POST", route, 422, token=owner_token, actor="booking owner",
+                                   body={**payload, "quantity": 2}, idempotency_key=key)
+        after_conflict = self.booking_inventory()
+        owner_key = self.postgres("""
+            SELECT to_json(booking_id) FROM booking_idempotency WHERE user_id = :'owner' AND idem_key = :'key';
+        """, owner=owner_id, key=key)
+        self.expect("REPLAY-02", before == after_conflict and owner_key == booking_id
+                    and conflict.get("error") == "IDEMPOTENCY_KEY_REUSED",
+                    protected_inventory_unchanged=before == after_conflict, original_key_preserved=owner_key == booking_id)
+
+        other, _ = self.request("HISTORY-01", "GET", "/api/auth/me", 200, token=other_token, actor="second passenger")
+        other_id = other.get("id")
+        if type(other_id) is not int or other_id == owner_id or other.get("role") != "USER":
+            raise MissingEvidence("Separate confirmed passenger identity was not established")
+        second, _ = self.request("REPLAY-03", "POST", route, 201, token=other_token, actor="second passenger",
+                                 body={**payload, "fixtureNote": "Unsupported fixture field"}, idempotency_key=key)
+        second_id = second.get("id")
+        if type(second_id) is not int:
+            raise MissingEvidence("No persisted second booking identifier for the history fixture")
+        stored = self.postgres("""
+            SELECT json_build_object('owner', b.user_id, 'unit_price', b.unit_price, 'total', b.total_amount,
+                                     'trip_price', t.price, 'key_matches', i.booking_id = b.id)
+            FROM bookings b JOIN trips t ON b.trip_id = t.id
+            JOIN booking_idempotency i ON i.user_id = b.user_id AND i.idem_key = :'key' WHERE b.id = :'id';
+        """, id=second_id, key=key)
+        after_booking = self.booking_inventory()
+        owner_and_price = (stored["owner"] == other_id and stored["unit_price"] == stored["total"] == stored["trip_price"])
+        exact_delta = after_booking == {k: before[k] + (-1 if k == "seats" else 1) for k in before}
+        self.expect("REPLAY-04", second_id != booking_id and owner_and_price and stored["key_matches"] and exact_delta,
+                    distinct_booking=second_id != booking_id, server_owned_identity_and_price=owner_and_price,
+                    exact_inventory_delta=exact_delta, separate_retry_key=stored["key_matches"])
+
+        history_route = "/api/users/me/bookings"
+        owner_history, _ = self.request("HISTORY-02", "GET", history_route, 200, token=owner_token, actor="booking owner")
+        other_history, _ = self.request("HISTORY-03", "GET", history_route, 200, token=other_token, actor="second passenger")
+        owner_scoped = [row.get("id") for row in owner_history.get("content", [])] == [booking_id]
+        other_scoped = [row.get("id") for row in other_history.get("content", [])] == [second_id]
+        self.expect("HISTORY-06", owner_scoped and other_scoped, owner_only_history=owner_scoped,
+                    second_passenger_only_history=other_scoped)
+
+        self.request("REPLAY-05", "DELETE", f"/api/bookings/{second_id}", 200, token=other_token, actor="second passenger")
+        after_cancel = self.booking_inventory()
+        self.expect("REPLAY-06", after_cancel == {**after_booking, "seats": before["seats"]},
+                    second_cancellation_restored_one_seat=after_cancel["seats"] == before["seats"],
+                    booking_and_key_rows_retained=all(after_cancel[k] == after_booking[k] for k in ("bookings", "keys")))
+        replay, _ = self.request("REPLAY-07", "POST", route, 201, token=other_token, actor="second passenger",
+                                 body=payload, idempotency_key=key)
+        replayed_cancelled = replay.get("id") == second_id and replay.get("status") == "CANCELLED"
+        inventory_preserved = self.booking_inventory() == after_cancel
+        self.expect("REPLAY-08", replayed_cancelled and inventory_preserved,
+                    cancelled_booking_replayed=replayed_cancelled, retry_preserved_inventory=inventory_preserved)
+
+    def healthy_redis_policy(self, admin_id, admin_token):
+        # Prepare near-empty synthetic buckets to check the live edge decisions with one request each.
+        source = self.exec("zap", ["python3", "-c",
+                                   "import json,socket; print(json.dumps(socket.gethostbyname(socket.gethostname())))"])
+        if re.fullmatch(r"10\.247\.252\.\d{1,3}", source) is None:
+            raise MissingEvidence("ZAP fixture source is outside the staging edge network")
+        for case, route_id, key, route, token, delay in (
+                ("IP", "catalog-read", source, "/api/trips", None, "1"),
+                ("USER", "admin", str(admin_id), ADMIN_TRIPS, admin_token, "1")):
+            self.phase = f"quota-fixture-{case}"
+            prefix = f"request_rate_limiter.{{{route_id}.{key}}}."
+            seeded = self.exec("redis-edge", ["sh", "-ec", """
+                timestamp=$(redis-cli --raw TIME | head -1)
+                redis-cli --json MSET "$1" 0 "$2" "$((timestamp + 30))"
+            """, "quota-fixture", prefix + "tokens", prefix + "timestamp"])
+            if seeded != "OK":
+                raise MissingEvidence("The healthy Redis quota fixture was not established")
+            attempt = "QUOTA-01" if case == "IP" else "QUOTA-03"
+            evidence = "QUOTA-02" if case == "IP" else "QUOTA-04"
+            body, headers = self.request(attempt, "GET", route, 429, token=token,
+                                         actor="fixture administrator" if token else "anonymous")
+            decision_matches = (body.get("error") == "RATE_LIMITED"
+                                and body.get("message") == "Too many requests; please try again later"
+                                and headers.get("retry-after") == delay)
+            self.expect(evidence, decision_matches, healthy_redis=True, expected_gateway_limit=decision_matches)
+            self.exec("redis-edge", ["redis-cli", "--json", "DEL", prefix + "tokens", prefix + "timestamp"])
+        self.request("QUOTA-05", "GET", "/api/trips", 200)
 
     def check_admin_and_redis_outage(self, admin_token, passenger_token, booking_fixture=None):
         if self.admin_read_policy(admin_token):
             if booking_fixture is not None:
                 self.privileged_writes(admin_token, passenger_token, *booking_fixture)
+                self.healthy_redis_policy(booking_fixture[0], admin_token)
             self.redis_outage_policy(admin_token, passenger_token)
         elif self.required_condition is None:
             self.required_condition = "ROLE-06 did not establish the administrator baseline for the Redis outage"
@@ -450,6 +655,10 @@ class Suite:
                 or passenger.get("role") != "USER" or passenger.get("emailVerified") is not True):
             raise MissingEvidence("Second passenger identity did not match the denied context")
 
+        self.request("HISTORY-04", "GET", "/api/users/me/bookings", 403, token=admin_token,
+                     actor="fixture administrator")
+        self.request("HISTORY-05", "GET", "/api/users/me/bookings", 403, token=root_token,
+                     actor="fixture super admin")
         self.role_write_policy(passenger_id, passenger_token, admin_token, root_token)
         self.admin_trip_write(passenger_token, admin_token)
         self.booking_role_denials(payload, admin_token, root_token)
@@ -460,7 +669,14 @@ class Suite:
                                       token=passenger_token, body=payload, actor="second passenger")
             if type(booking.get("id")) is not int:
                 raise MissingEvidence("No booking identifier for privileged cancellation")
+            read_id = "PRIV-READ-01" if prefix == "CANCEL-ADMIN" else "PRIV-READ-02"
+            view, _ = self.request(read_id, "GET", f"/api/bookings/{booking['id']}", 200,
+                                   token=allowed, actor=actor)
+            owned_by_passenger = self.booking_snapshot(booking["id"])["user_id"] == passenger_id
+            self.expect(f"{read_id}-FIXTURE", view.get("id") == booking["id"] and owned_by_passenger,
+                        passenger_fixture_matches=view.get("id") == booking["id"] and owned_by_passenger)
             self.cancel_booking(prefix, booking["id"], passenger_id, allowed, actor)
+        self.expect("PRIV-READ-03", all(row["passed"] for row in self.results if row["id"].startswith("PRIV-READ-")))
 
     def booking_role_denials(self, payload, admin_token, root_token):
         def stored_inventory():
@@ -523,6 +739,15 @@ class Suite:
 
         if stored_trips():
             raise MissingEvidence("The trip-write fixture slot was already occupied")
+        oversized, _ = self.request("LIMIT-07", "POST", "/api/admin/trips", 413, token=admin_token,
+                                    body={**payload, "fixtureNote": "x" * 16384}, actor="fixture administrator")
+        after_oversize = stored_trips()
+        wrong_media, _ = self.request("LIMIT-08", "POST", "/api/admin/trips", 415, token=admin_token,
+                                      body=payload, media_type="text/plain", actor="fixture administrator")
+        after_media = stored_trips()
+        rejected = (self.body_limit(oversized, "/api/admin/trips") and self.media_limit(wrong_media, "/api/admin/trips"))
+        self.expect("LIMIT-09", rejected and after_oversize == after_media == [],
+                    gateway_rejection=rejected, unchanged_trip_rows=after_oversize == after_media == [])
         self.request("TRIP-WRITE-01", "POST", "/api/admin/trips", 403, token=passenger_token,
                      body=payload, actor="second passenger")
         after_denial = stored_trips()
@@ -661,7 +886,7 @@ class Suite:
     def run(self):
         reason = None
         missing_checks = list(REQUIRED_REDIS_CHECKS)
-        missing_writes = list(REQUIRED_STAGING_WRITES)
+        missing_staging_checks = list(REQUIRED_STAGING_WRITES + REQUIRED_GATEWAY_CHECKS)
         try:
             metadata = self.configure()
             try:
@@ -670,7 +895,7 @@ class Suite:
                 self.required_condition = f"{self.phase}: {safe_diagnostic(error)}"
             observed_checks = {item["id"] for item in self.results}
             missing_checks = [check for check in REQUIRED_REDIS_CHECKS if check not in observed_checks]
-            missing_writes = [check for check in REQUIRED_STAGING_WRITES if check not in observed_checks]
+            missing_staging_checks = [check for check in REQUIRED_STAGING_WRITES + REQUIRED_GATEWAY_CHECKS if check not in observed_checks]
             if self.observations:
                 self.report_zap(metadata)
             if missing_checks:
@@ -679,9 +904,9 @@ class Suite:
                 if self.required_condition:
                     reason += ". " + self.required_condition
                 raise MissingEvidence(reason)
-            if missing_writes:
-                self.phase = "required-staging-write-evidence"
-                reason = "Required staging write checks absent: " + ", ".join(missing_writes)
+            if missing_staging_checks:
+                self.phase = "required-staging-evidence"
+                reason = "Required staging checks absent: " + ", ".join(missing_staging_checks)
                 if self.required_condition:
                     reason += ". " + self.required_condition
                 raise MissingEvidence(reason)
@@ -696,7 +921,7 @@ class Suite:
             reason = f"{self.phase}: {safe_diagnostic(error)}"
         self.write("checks.json", {"results": self.results, "transactions": self.observations,
                                    "missing_required_checks": missing_checks,
-                                   "missing_staging_write_checks": missing_writes,
+                                   "missing_staging_checks": missing_staging_checks,
                                    "staging_writes": self.staging_writes})
         self.write("verdict.json", {"assignment_sha": self.args.assignment, "submission_sha": self.args.submission,
                                    "case": self.args.case, "verdict": verdict, "reason": reason})

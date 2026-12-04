@@ -83,8 +83,8 @@ class StagingWriteEvidenceTest(unittest.TestCase):
 
             checks = json.loads((output / "checks.json").read_text())
             self.assertFalse(checks["missing_required_checks"])
-            self.assertIn("CANCEL-OWNER-05", checks["missing_staging_write_checks"])
+            self.assertIn("CANCEL-OWNER-05", checks["missing_staging_checks"])
             self.assertTrue(all(check["passed"] for check in checks["results"]))
             verdict = json.loads((output / "verdict.json").read_text())
             self.assertEqual(verdict["verdict"], "invalid")
-            self.assertIn("Required staging write checks absent", verdict["reason"])
+            self.assertIn("Required staging checks absent", verdict["reason"])

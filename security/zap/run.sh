@@ -22,6 +22,7 @@ last_completed=initialization
 component=checkout
 prerequisite=locked-assignment
 synthetic_prerequisite=false
+build_retried=
 started=false
 
 compose() {
@@ -34,6 +35,7 @@ cleanup() {
     {
         printf 'exit_before_cleanup=%s\nphase=%s\ncomponent=%s\nprerequisite=%s\nlast_completed=%s\nsynthetic_prerequisite=%s\n' \
             "$status" "$phase" "$component" "$prerequisite" "$last_completed" "$synthetic_prerequisite"
+        printf 'retried_image_build=%s\n' "$build_retried"
         if $started; then
             for service in postgres redis-edge mailpit backend gateway zap; do
                 container=$(compose ps -a -q "$service" 2>/dev/null)
@@ -116,7 +118,11 @@ for component in backend gateway; do
         synthetic_prerequisite=true
         exit 2
     fi
-    compose build "$component"
+    if ! compose build "$component"; then
+        build_retried="${build_retried:+$build_retried,}$component"
+        printf 'Retrying the %s image build after a failed attempt.\n' "$component"
+        compose build "$component"
+    fi
     last_completed="build-$component"
 done
 phase=readiness
