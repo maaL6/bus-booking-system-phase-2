@@ -34,12 +34,12 @@ Gateway trong môi trường thử nghiệm sử dụng HTTP trên mạng cô l�
 
 Hai lần chạy sạch ghi nhận cùng bốn cảnh báo trên `POST /api/auth/login`. Tất cả có mức rủi ro **Informational** và liên quan đến tín hiệu của luồng xác thực; các cảnh báo này không tự chứng minh có lỗ hổng.
 
-| Quy tắc ZAP | Mức rủi ro | Độ tin cậy | Đường dẫn | Message ID | Kiểm thử | CWE |
+| ZAP Rule ID | Risk | Confidence | Route | Message ID | Test | CWE |
 |---|---|---|---|---|---|---|
-| `10111` | Thông tin | Cao | `/api/auth/login` | `17` | `AUTH-07` | Không có |
-| `10112` | Thông tin | Trung bình | `/api/auth/login` | `25` | `AUTH-05` | Không có |
-| `10111` | Thông tin | Cao | `/api/auth/login` | `41` | `OBJ-05` | Không có |
-| `10111` | Thông tin | Cao | `/api/auth/login` | `62` | `ROOT-03` | Không có |
+| `10111` | Informational | High | `/api/auth/login` | `17` | `AUTH-07` | null |
+| `10112` | Informational | Medium | `/api/auth/login` | `25` | `AUTH-05` | null |
+| `10111` | Informational | High | `/api/auth/login` | `41` | `OBJ-05` | null |
+| `10111` | Informational | High | `/api/auth/login` | `62` | `ROOT-03` | null |
 
 - **Phiên bản ZAP:** 2.17.0.
 - **Chế độ:** Safe; Passive scan.
