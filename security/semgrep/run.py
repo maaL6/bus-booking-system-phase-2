@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -63,13 +64,15 @@ GATEWAY_TESTS = (
     "+actualRequestFromUnknownOriginIs403JsonAndNotForwarded",
     "TlsProfileIntegrationTest#httpsRequestIsRoutedAndBackendSeesHttpsProto+httpsResponseCarriesHsts"
     "+managementPortStaysPlainHttp",
-    "EdgeRateLimitIntegrationTest#bookingCreateIsLimitedTo5Per10sPerUser+usersHaveSeparateBuckets",
+    "EdgeRateLimitIntegrationTest#bookingCreateIsLimitedTo5Per10sPerUser+usersHaveSeparateBuckets"
+    "+catalogAllowsABurstOf40ThenLimits+authRoutesAllowTheirPerMinuteQuotaThenAnswer429",
+    "EdgeRateLimitRedisHangsIntegrationTest#concurrentRequestsFailOpenWithinTheRedisTimeoutWhenRedisHangs",
     "EdgeRateLimitGatewayFilterFactoryTest#rejectionIs429WithRetryAfterAndNoBackendCall"
     "+successfulRedisCallAfterFailuresLogsRecovery",
 )
 LOCKED_PATHS = (
     "src", "gateway/src", "pom.xml", "gateway/pom.xml", "mvnw", ".mvn",
-    "compose.yaml", "Dockerfile", ".dockerignore", "gateway/Dockerfile", "gateway/.dockerignore",
+    "compose.yaml", "compose.tls.yaml", "Dockerfile", ".dockerignore", "gateway/Dockerfile", "gateway/.dockerignore",
     "docs/openapi.json", "scripts/gateway-authorization-smoke.py",
 )
 
@@ -180,7 +183,7 @@ def component_results(module, selectors, evidence):
         if len(reports) != 1:
             raise InvalidEvidence(f"{module}: missing unique fresh JUnit report for {test}")
         cases = ET.parse(reports[0]).getroot().findall("testcase")
-        names = {case.attrib["name"].partition("(")[0] for case in cases}
+        names = {re.split(r"[(\[]", case.attrib["name"], maxsplit=1)[0] for case in cases}
         if not cases or (methods and names != methods):
             raise InvalidEvidence(f"{module}: unexpected executed test selection for {test}")
         outcomes = module_evidence["suites"][test] = {}

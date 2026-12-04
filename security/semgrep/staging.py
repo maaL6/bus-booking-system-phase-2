@@ -9,12 +9,14 @@ import runpy
 import secrets
 import subprocess
 import tempfile
-from time import sleep
+from time import sleep, time
 from urllib.parse import urlencode
 
 SUITE = Path("security/semgrep")
-STAGING_PROPERTIES = {"P01", "P02", "P03", "P04", "P05", "P08", "P11"}
+STAGING_PROPERTIES = {"P01", "P02", "P03", "P04", "P05", "P08", "P09", "P11"}
 BOOKING_STATUS_SQL = "SELECT status FROM bookings WHERE id = :'booking';"
+PUBLIC_USER_FIELDS = {"id", "fullName", "email", "phone", "role", "emailVerified"}
+ERROR_FIELDS = {"timestamp", "status", "error", "message", "path", "details"}
 
 
 def openssl(*args, data=None):
@@ -35,6 +37,28 @@ def prepare_credentials(path):
         "JWT_ISSUER=busbooking\nCORS_ALLOWED_ORIGINS=\nGATEWAY_RATE_LIMIT_ENABLED=true\n"
     )
     path.chmod(0o600)
+    return key
+
+
+def fixture_token(key, subject, *, issuer, issued, expires):
+    """Sign a negative test credential using only the disposable deployment key."""
+    def segment(value):
+        return base64.urlsafe_b64encode(value).rstrip(b"=")
+
+    header = segment(b'{"alg":"RS256","typ":"JWT"}')
+    claims = segment(json.dumps({
+        "iss": issuer, "sub": str(subject), "iat": issued, "exp": expires,
+    }, separators=(",", ":")).encode())
+    signing_input = b".".join((header, claims))
+    with tempfile.TemporaryFile() as key_file:
+        key_file.write(key)
+        key_file.seek(0)
+        result = subprocess.run(
+            ["openssl", "dgst", "-sha256", "-sign", f"/dev/fd/{key_file.fileno()}"],
+            input=signing_input, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            pass_fds=(key_file.fileno(),), check=True, timeout=20,
+        )
+    return b".".join((signing_input, segment(result.stdout))).decode()
 
 
 def query(compose, sql, **variables):
@@ -103,7 +127,7 @@ def verify_registered_email(compose, request, email):
     }
 
 
-def verify_redis_recovery(compose, request, passenger_token, admin_token):
+def verify_redis_recovery(compose, request, passenger_token, admin_token, login_body):
     route = "/api/admin/trips"
     compose_output(compose, "stop", "--timeout", "5", "redis-edge")
     running = set(compose_output(compose, "ps", "--services", "--status", "running").splitlines())
@@ -115,6 +139,12 @@ def verify_redis_recovery(compose, request, passenger_token, admin_token):
     logs = compose_output(compose, "logs", "--no-color", "gateway")
     if "Rate limiter unavailable, request allowed without limit (fail-open): route=admin" not in logs:
         return {"gateway_reported_redis_degradation": False}
+    # Four fixture logins started the backend's fresh, default ten-request login window.
+    for attempt in range(6):
+        request(f"normal login within degraded-mode budget {attempt + 1}", "POST", "/api/auth/login", 200,
+                body=login_body)
+    request("backend quota blocks excess login while Redis is down", "POST", "/api/auth/login", 429,
+            body=login_body, error="RATE_LIMITED")
     compose_output(compose, "up", "-d", "--no-deps", "--wait", "--wait-timeout", "25", "redis-edge", timeout=35)
     for _ in range(8):
         request("admin read after Redis restart", "GET", route, 200, token=admin_token)
@@ -125,11 +155,12 @@ def verify_redis_recovery(compose, request, passenger_token, admin_token):
     return {
         "gateway_reported_redis_degradation": True,
         "passenger_denied_and_admin_read_available_during_outage": True,
+        "backend_login_budget_enforced_during_outage": True,
         "gateway_observed_redis_recovery": "Rate limiter Redis recovered: failOpenDecisions=" in logs,
     }
 
 
-def verify_candidate(compose, evidence):
+def verify_candidate(compose, evidence, signing_key):
     helper = runpy.run_path("scripts/gateway-authorization-smoke.py")
     suffix = secrets.token_hex(5)
     email = f"owner-{suffix}@example.com"
@@ -145,9 +176,11 @@ def verify_candidate(compose, evidence):
                 return None
             raise
 
-    request("register synthetic passenger", "POST", "/api/auth/register", 201, body={
-        "fullName": "Gateway fixture", "email": email, "password": password, "phone": "0912345678",
-    })
+    registration_body = {"fullName": "Gateway fixture", "email": email, "password": password, "phone": "0912345678"}
+    rejected = request("registration rejects server-owned role input", "POST", "/api/auth/register", 400,
+                       body={**registration_body, "role": "USER"}, error="INVALID_REQUEST")
+    unset_before_registration = query(compose, "SELECT count(*) FROM users WHERE email = :'email';", email=email) == "0"
+    registered = request("register synthetic passenger", "POST", "/api/auth/register", 201, body=registration_body)
     evidence["staging_step"] = "verify synthetic mailbox and account state"
     check(evidence, "P03", verify_registered_email(compose, request, email))
     evidence["staging_step"] = "seed isolated PostgreSQL"
@@ -175,11 +208,21 @@ def verify_candidate(compose, evidence):
     initial = (booking_count(), seats())
     write("POST", "/api/bookings", 401, label="anonymous booking", body=booking, error="UNAUTHORIZED")
     after_anonymous = (booking_count(), seats())
+    now = int(time())
+    for label, issuer, issued, expires in (
+        ("expired fixture", "busbooking", now - 180, now - 60),
+        ("wrong-issuer fixture", "fixture-untrusted-issuer", now - 60, now + 180),
+    ):
+        token = fixture_token(signing_key, profiles["owner"]["id"], issuer=issuer, issued=issued, expires=expires)
+        request(f"gateway rejects {label} on write", "POST", "/api/bookings", 401,
+                token=token, body=booking, error="UNAUTHORIZED")
+    after_invalid_credentials = (booking_count(), seats())
     authentication_observations = {
         "synthetic_token_identity_at_gateway": all(
             profiles[actor]["email"] == f"{actor}-{suffix}@example.com" for actor in profiles
         ),
         "anonymous_rejection_left_booking_and_seats_unchanged": initial == after_anonymous == (0, 10),
+        "expired_and_wrong_issuer_credentials_preserved_booking_state": after_invalid_credentials == initial,
     }
 
     created = write("POST", "/api/bookings", 201, label="owner creates booking",
@@ -189,10 +232,29 @@ def verify_candidate(compose, evidence):
     replay = write("POST", "/api/bookings", 201, label="owner repeats booking",
                    actor="owner", body=booking, key=suffix)
     after_replay = (booking_count(), seats())
+
+    def idempotency_record(actor):
+        return query(compose, """
+            SELECT row_to_json(entry) FROM (
+                SELECT request_hash, booking_id FROM booking_idempotency
+                WHERE user_id = :'user_id' AND idem_key = :'key'
+            ) AS entry;
+        """, user_id=profiles[actor]["id"], key=suffix)
+
+    before_conflict = idempotency_record("owner")
+    write("POST", "/api/bookings", 422, label="same key rejects different reservation intent",
+          actor="owner", body={**booking, "quantity": 2}, key=suffix, error="IDEMPOTENCY_KEY_REUSED")
+    after_conflict = (booking_count(), seats())
     inventory_observations = {
         "one_row_and_one_reservation_created": after_creation == (1, 9),
         "same_intent_reused_booking": replay["id"] == booking_id,
         "retry_left_inventory_unchanged": after_creation == after_replay,
+        "conflicting_intent_preserved_inventory_and_idempotency_record": (
+            after_replay == after_conflict and bool(before_conflict)
+            and before_conflict == idempotency_record("owner")
+            and json.loads(before_conflict)["booking_id"] == booking_id
+            and query(compose, BOOKING_STATUS_SQL, booking=booking_id) == "CONFIRMED"
+        ),
     }
 
     def booking_state():
@@ -233,8 +295,19 @@ def verify_candidate(compose, evidence):
     inventory_observations["concurrent_replay_reserved_only_one_seat"] = (
         racing_ids[0] == racing_ids[1] and racing_ids[0] != booking_id and (booking_count(), seats()) == (2, 9)
     )
-    write("DELETE", f"/api/bookings/{racing_ids[0]}", 200, label="owner cancels concurrent fixture", actor="owner")
-    inventory_observations["concurrent_fixture_cancel_restored_capacity"] = seats() == 10
+    write("DELETE", f"/api/bookings/{racing_ids[0]}", 200, label="admin cancels concurrent fixture", actor="admin")
+    inventory_observations["admin_cancellation_restored_capacity"] = (
+        seats() == 10 and query(compose, BOOKING_STATUS_SQL, booking=racing_ids[0]) == "CANCELLED"
+    )
+    separate = write("POST", "/api/bookings", 201, label="second passenger uses own key scope",
+                     actor="other", body=booking, key=suffix)
+    separate_id = separate["id"]
+    separate_record = json.loads(idempotency_record("other"))
+    inventory_observations["same_key_in_another_account_created_independent_booking"] = (
+        separate_id != booking_id and separate_record["booking_id"] == separate_id
+        and idempotency_record("owner") == before_conflict and (booking_count(), seats()) == (3, 9)
+    )
+    write("DELETE", f"/api/bookings/{separate_id}", 200, label="second passenger cancels own fixture", actor="other")
     check(evidence, "P08", inventory_observations)
 
     owner = profiles["owner"]["id"]
@@ -256,12 +329,15 @@ def verify_candidate(compose, evidence):
     after_validation = profile_state()
     updated = write("PUT", "/api/users/me", 200, label="owner edits profile", actor="owner", body=changes)
     after_edit = profile_state()
-    check(evidence, "P04", {
+    field_observations = {
         "denied_profile_unchanged": before == after_denial == after_validation,
         "approved_columns_updated": (after_edit["name"], after_edit["phone"]) == ("Updated fixture", "0912345679"),
         "protected_columns_unchanged": all(before[key] == after_edit[key] for key in ("email", "role", "verified", "status")),
-        "response_has_only_documented_fields": set(updated) == {"id", "fullName", "email", "phone", "role", "emailVerified"},
-    })
+        "response_has_only_documented_fields": set(updated) == PUBLIC_USER_FIELDS,
+        "registration_role_rejected_without_account": unset_before_registration,
+        "registration_response_and_error_use_public_shape": set(registered) == PUBLIC_USER_FIELDS
+        and set(rejected) <= ERROR_FIELDS,
+    }
 
     target = profiles["other"]["id"]
     endpoint = f"/api/admin/users/{target}/role"
@@ -273,11 +349,36 @@ def verify_candidate(compose, evidence):
     admin_list = f"/api/admin/bookings?tripId={trip}"
     write("GET", admin_list, 403, label="original passenger token denied administrative list",
           actor="other", error="FORBIDDEN")
+    target_sql = """
+        SELECT row_to_json(target) FROM (
+            SELECT email, phone, full_name, status, email_verified, role_id
+            FROM users WHERE id = :'target'
+        ) AS target;
+    """
+
+    def target_state():
+        return json.loads(query(compose, target_sql, target=target))
+
     before = role()
+    target_before = target_state()
+    role_error = write("PUT", endpoint, 400, label="role request rejects unrelated field", actor="root",
+                       body={"role": "ADMIN", "status": "ACTIVE"}, error="INVALID_REQUEST")
+    target_after_bad_field = target_state()
     write("PUT", endpoint, 403, label="admin denied role change", actor="admin", body={"role": "ADMIN"}, error="FORBIDDEN")
     after_denial = role()
-    write("PUT", endpoint, 200, label="super admin approves role change", actor="root", body={"role": "ADMIN"})
+    target_after_denial = target_state()
+    role_response = write("PUT", endpoint, 200, label="super admin approves role change", actor="root", body={"role": "ADMIN"})
     after_approval = role()
+    target_after_approval = target_state()
+    field_observations.update({
+        "invalid_role_request_preserved_target_and_error_shape": target_before == target_after_bad_field
+        and set(role_error) <= ERROR_FIELDS,
+        "role_response_uses_public_shape": set(role_response) == PUBLIC_USER_FIELDS,
+        "role_change_did_not_modify_unrelated_target_columns": all(
+            target_before[key] == target_after_approval[key] for key in target_before if key != "role_id"
+        ) and target_after_denial == target_before,
+    })
+    check(evidence, "P04", field_observations)
     write("GET", admin_list, 200, label="same token authorizes newly promoted holder", actor="other")
     write("PUT", endpoint, 200, label="super admin restores passenger role", actor="root", body={"role": "USER"})
     after_restoration = role()
@@ -299,7 +400,9 @@ def verify_candidate(compose, evidence):
     })
 
     evidence["staging_step"] = "controlled Redis degradation and recovery"
-    check(evidence, "P11", verify_redis_recovery(compose, request, tokens["owner"], tokens["admin"]))
+    check(evidence, "P11", verify_redis_recovery(
+        compose, request, tokens["owner"], tokens["admin"], {"email": email, "password": password},
+    ))
     fixture_status = query(compose, "UPDATE users SET status = 'INACTIVE' WHERE id = :'id' RETURNING status;",
                            id=target)
     write("GET", "/api/users/me", 401, label="original token cannot authenticate disabled holder",
@@ -308,14 +411,49 @@ def verify_candidate(compose, evidence):
     check(evidence, "P02", authentication_observations)
 
 
+def check_profiles(compose_base, evidence):
+    def services(*files):
+        flags = [value for file in files for value in ("-f", file)]
+        return json.loads(compose_output(compose_base, *flags, "config", "--format", "json"))["services"]
+
+    normal = services("compose.yaml")
+    secure = services("compose.yaml", "compose.tls.yaml")
+    normal_gateway = normal["gateway"]
+    tls_gateway = secure["gateway"]
+
+    def listeners(service):
+        return {(int(port["published"]), int(port["target"])) for port in service.get("ports", ())}
+
+    check(evidence, "P09", {
+        "normal_profile_publishes_only_http": listeners(normal_gateway) == {(8080, 8080)},
+        "tls_overlay_publishes_only_tls": listeners(tls_gateway) == {(8443, 8443)},
+        "tls_profile_uses_read_only_bundle": tls_gateway["environment"]["SPRING_PROFILES_ACTIVE"] == "tls"
+        and any(volume["target"] == "/etc/gateway/tls/gateway.p12" and volume["read_only"]
+                for volume in tls_gateway["volumes"]),
+        "backend_and_dependencies_have_no_published_listeners": all(
+            not service.get("ports") for name, service in secure.items() if name != "gateway"
+        ),
+        "tls_overlay_preserves_credential_separation_and_bootstrap_default": (
+            "JWT_PUBLIC_KEY" in tls_gateway["environment"] and "JWT_PRIVATE_KEY" not in tls_gateway["environment"]
+            and "JWT_PRIVATE_KEY" in secure["backend"]["environment"]
+            and "GATEWAY_TLS_KEYSTORE_PASSWORD" not in secure["backend"]["environment"]
+            and secure["backend"]["environment"]["BOOTSTRAP_SUPER_ADMIN_ENABLED"] == "false"
+        ),
+    })
+
+
 def staging_results(evidence):
     evidence["staging_checks"] = {}
     evidence["staging_step"] = "prepare credentials"
     with tempfile.TemporaryDirectory(prefix="semgrep-staging-") as directory:
         credentials = Path(directory) / "compose.env"
-        prepare_credentials(credentials)
-        compose = ["docker", "compose", "-p", f"semgrep-{secrets.token_hex(6)}", "--env-file", str(credentials),
-                   "-f", "compose.yaml", "-f", str(SUITE / "compose.staging.yaml")]
+        signing_key = prepare_credentials(credentials)
+        with credentials.open("a") as env_file:
+            env_file.write(f"GATEWAY_TLS_KEYSTORE_PASSWORD={secrets.token_hex(16)}\n")
+        compose_base = ["docker", "compose", "-p", f"semgrep-{secrets.token_hex(6)}", "--env-file", str(credentials)]
+        evidence["staging_step"] = "resolve HTTP and TLS deployment profiles"
+        check_profiles(compose_base, evidence)
+        compose = [*compose_base, "-f", "compose.yaml", "-f", str(SUITE / "compose.staging.yaml")]
         try:
             evidence["staging_step"] = "start isolated gateway, backend, PostgreSQL, mail and Redis"
             started = subprocess.run([*compose, "up", "-d", "--build", "--wait", "--wait-timeout", "200"],
@@ -333,7 +471,7 @@ def staging_results(evidence):
                                                    if any(term in log for term in terms)]
                 raise RuntimeError("Isolated stack could not become ready")
             try:
-                verify_candidate(compose, evidence)
+                verify_candidate(compose, evidence, signing_key)
             except AssertionError as error:
                 # The helper names the expected and observed HTTP status without retaining response bodies.
                 evidence["staging_assertion_failure"] = str(error)
