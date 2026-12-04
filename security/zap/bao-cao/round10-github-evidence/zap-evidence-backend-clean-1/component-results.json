@@ -1,0 +1,221 @@
+{
+  "module": "backend",
+  "maven_exit": 0,
+  "verdict": "pass",
+  "suites": {
+    "AdminManagementIntegrationTest": {
+      "adminBookingListIncludesMultipleUsersAndCombinesFiltersWithoutSecrets": "pass",
+      "bookingWaitsForCancellationAndCannotBookCancelledTrip": "pass",
+      "bothAdminRolesUseExistingBookingDetailAndCancellationWhileUserOwnershipRemainsEnforced": "pass",
+      "confirmedBookingPreventsCancellationWithoutChangingAnything": "pass",
+      "inventoryUsesTripCapacityAcrossTwoOrdinaryGroupReservations": "pass",
+      "passengerBookingFunctionsKeepTheirUserOnlyRole": "pass",
+      "readAndCreateRequireAdminRoleAndValidJwt": "pass",
+      "twoDifferentUsersCannotBookTheFinalSeat": "pass"
+    },
+    "AuthHttpIntegrationTest": {
+      "duplicateRegistrationReturns409": "pass",
+      "expiredOtpIsRejectedAndSmtpFailureLeavesARecoverableAccount": "pass",
+      "infrastructureFailuresInFilterAndMvcAre500WithoutLeakingDetails": "pass",
+      "rejectsInvalidFieldsUnicodeByteOverflowAndUnsupportedPrivilegeFields": "pass",
+      "resendAcknowledgementDoesNotDistinguishVerifiedAndUnknownAccounts": "pass"
+    },
+    "AuthRequestRateLimiterTest": {
+      "aKeyAtItsQuotaStaysBlockedWhileItsWindowIsNotEvicted": "pass",
+      "concurrentRequestsNeverExceedTheQuota": "pass",
+      "enforcesQuotaPerIpAndEndpointAndResetsAtWindowBoundary": "pass",
+      "evictionKeepsTheTableAtMaxKeys": "pass",
+      "expiredWindowIsRecreatedAsTheNewestNotTheNextEvicted": "pass",
+      "fullTableEvictsTheOldestWindowInsteadOfRejectingNewKeys": "pass",
+      "rejectsInvalidConfigurationInsteadOfDisablingProtection": "pass"
+    },
+    "AuthServiceIntegrationTest": {
+      "expiresExactlyAtTenMinutesWithoutSleeping": "pass",
+      "inactivePendingUserCannotVerifyOrReceiveResend": "pass",
+      "mailTransportHasFiniteConnectReadAndWriteTimeouts": "pass",
+      "persistedChallengesStayBoundToTheirOwnAccount": "pass",
+      "registrationSendsOtpAndLoginSucceedsOnlyAfterOneTimeVerification": "pass",
+      "resendingHasCooldownAndInvalidatesPreviousChallenge": "pass",
+      "smtpFailureKeepsRecoverablePendingAccountAndResendWorks": "pass",
+      "wrongAttemptsPersistAndFiveFailuresBlockEvenCorrectCode": "pass"
+    },
+    "BookingIdempotencyIntegrationTest": {
+      "concurrentSameKeyCreatesExactlyOneBooking": "pass",
+      "replayAfterCancelReturnsCancelledBookingWithoutRebooking": "pass",
+      "sameKeyDifferentPayloadIs422": "pass",
+      "sameKeyFromTwoUsersCreatesTwoBookings": "pass"
+    },
+    "BookingServiceTest": {
+      "cancel_overCapacityIsBusinessError": "pass",
+      "cancel_releasesSeatsAndMarksCancelled": "pass",
+      "cancel_whenAlreadyCancelled_shouldReject": "pass",
+      "cancel_whenNotOwner_shouldThrowForbiddenAndNotRestoreSeats": "pass",
+      "create_cancelledTripIsBusinessError": "pass",
+      "create_conflictingKeyWithoutBooking_isIllegalState": "pass",
+      "create_departedTripIsBusinessError": "pass",
+      "create_fullTripIsInsufficientSeats": "pass",
+      "create_missingTripIsNotFound": "pass",
+      "create_neverLocksTripRow": "pass",
+      "create_replayWithDifferentRequest_isKeyConflict": "pass",
+      "create_replayWithSameRequest_returnsStoredBookingWithoutTouchingSeats": "pass",
+      "create_reservesWithCutoffAndStoresReturnedPrice": "pass",
+      "create_whenCutoffConfigured_shouldReserveOnlyTripsDepartingAfterCutoff": "pass",
+      "create_whenQuantityIsZero_shouldRejectWithoutAccessingDatabase": "pass",
+      "create_whenTripDepartsInsideCutoff_shouldReject": "pass",
+      "create_whenTripDepartsRightNow_shouldReject": "pass",
+      "create_withKeyAndZeroQuantity_rejectsBeforeRegisteringKey": "pass",
+      "create_withMalformedKey_rejectsBeforeAnyDatabaseAccess": "pass",
+      "create_withNewKey_registersHashThenReservesSavesAndAttachesBooking": "pass",
+      "create_withNewKey_whenSeatsRunOut_doesNotAttachBooking": "pass",
+      "create_withoutKey_neverTouchesIdempotencyStore": "pass",
+      "get_whenAdminRequestsBooking_shouldReturnBooking": "pass",
+      "get_whenAnotherUserRequestsBooking_shouldThrowForbidden": "pass",
+      "get_whenOwnerRequestsBooking_shouldReturnBooking": "pass",
+      "history_shouldReturnUserBookings": "pass"
+    },
+    "BookingWindowTest": {
+      "cutoffClosesBookingBeforeDeparture": "pass",
+      "missingDepartureIsNeverOpen": "pass",
+      "nowUsesBusinessTimeZoneRegardlessOfClockZone": "pass",
+      "rejectsInvalidConfiguration": "pass",
+      "withoutCutoffOnlyTripsDepartingAfterNowAreOpen": "pass"
+    },
+    "DatabaseTimeoutIntegrationTest": {
+      "connectionsCarryConfiguredTimeouts": "pass"
+    },
+    "ForwardedClientIpIntegrationTest$TrustedPeer": {
+      "rateLimitIsKeyedByForwardedClient": "pass"
+    },
+    "ForwardedClientIpIntegrationTest$UntrustedPeer": {
+      "forwardedHeaderFromUntrustedPeerIsIgnored": "pass"
+    },
+    "JwtAuthIntegrationTest": {
+      "productionWiringIssuesRealJwtOnlyAfterEmailVerification": "pass",
+      "validTokenCannotAuthenticateAfterAccountDeletion": "pass",
+      "validTokenCannotAuthenticateAfterAccountIsDisabled": "pass",
+      "validTokenCannotAuthenticateAfterEmailVerificationIsRevoked": "pass"
+    },
+    "JwtServiceTest": {
+      "issuedTokenUsesRs256": "pass",
+      "rejectsDifferentKeysAndIssuer": "pass",
+      "rejectsExpiredTokensAtTheExactBoundaryWithoutSleep": "pass"
+    },
+    "OpenApiContractIntegrationTest": {
+      "bookingCreationDocuments201NotGeneric200": "pass",
+      "bookingCreationStillDocuments422And503": "pass",
+      "committedApiOperationsMatchRegisteredControllers": "pass"
+    },
+    "PaginationIntegrationTest": {
+      "adminBookingListCountsOnlyFilteredRows": "pass",
+      "adminTripListPagesTripsInEveryState": "pass",
+      "bookingHistoryIsPagedNewestFirstAndOnlyContainsOwnBookings": "pass"
+    },
+    "PagingTest": {
+      "acceptsBoundaryValues": "pass",
+      "mapKeepsPagingMetadata": "pass",
+      "missingParametersUseFirstPageAndDefaultSize": "pass",
+      "offsetIsPageTimesSizeWithoutIntOverflow": "pass",
+      "rejectsNegativePage": "pass",
+      "rejectsSizeOutsideRange": "pass",
+      "resultComputesTotalPagesAndHasNext": "pass"
+    },
+    "ProfileAndRolesIntegrationTest": {
+      "bootstrapSmtpFailureLeavesPendingRootRecoverableByResend": "pass",
+      "cannotCreateAnotherSuperAdminOrChangeTheSuperAdminsRole": "pass",
+      "dataLayerRechecksActorAndTargetBeforeUpdatingRoles": "pass",
+      "dedicatedProfileUpdateDoesNotOverwriteConcurrentRoleOrReviveAnIneligibleUser": "pass",
+      "onlyDocumentedProfileAndBookingPropertiesAreWritable": "pass",
+      "onlySuperAdminCanPromoteAndDemoteAndOldJwtSeesTheNewRole": "pass",
+      "promotionRequiresVerifiedActiveTargetButDemotionCanRevokeAnInactiveAdminsRole": "pass",
+      "readsAndUpdatesOwnProfileWithExistingJwtAndMatchingAuthMe": "pass",
+      "rejectsInvalidEditableFieldsWithoutChangingProfile": "pass"
+    },
+    "RoleManagementServiceTest": {
+      "cannotAssignSuperAdminOrChangeTheSuperAdminsOwnRole": "pass",
+      "missingTargetAndInvalidIdAreDifferentFromInsufficientPermission": "pass",
+      "ordinaryAdminOrUserCannotManageRoles": "pass",
+      "promotionRequiresActiveAndVerifiedTarget": "pass",
+      "superAdminPromotesVerifiedActiveUserAndCanDemoteAdmin": "pass"
+    },
+    "SmtpEmailVerificationSenderTest": {
+      "composesEmailWithOtpAndExpiry": "pass",
+      "doesNotExposeSmtpDetailsOnFailure": "pass"
+    },
+    "TripBookingIntegrationTest": {
+      "bookingLifecyclePersistsValuesProtectsOwnershipAndRestoresSeats": "pass",
+      "departedTripStaysReadableButCannotBeBooked": "pass"
+    }
+  },
+  "missing_suites": [],
+  "missing_tests": [],
+  "invalid_tests": [],
+  "failed_tests": [],
+  "observations": {
+    "cancelled_trip": {
+      "reservation_denied": true,
+      "cancelled": true,
+      "remaining_seats": 10,
+      "booking_rows": 0
+    },
+    "admin_write": {
+      "denied_status": 403,
+      "rows_after_denial": 0,
+      "rows_after_allowed": 1
+    },
+    "allocation": {
+      "trip_capacity": 10,
+      "confirmed_account_seats": 10
+    },
+    "privileged_cancellation": {
+      "admin_cancel_status": 200,
+      "admin_booking_cancelled": true,
+      "admin_seats_before": 9,
+      "admin_seats_after": 10,
+      "admin_repeat_status": 400,
+      "admin_seats_after_repeat": 10,
+      "super_admin_cancel_status": 200,
+      "super_admin_booking_cancelled": true,
+      "super_admin_seats_before": 9,
+      "super_admin_seats_after": 10,
+      "super_admin_repeat_status": 400,
+      "super_admin_seats_after_repeat": 10
+    },
+    "mail_recovery": {
+      "pending_challenges": 1,
+      "resumed_verified": true
+    },
+    "challenge_binding": {
+      "mismatched_accepted": false,
+      "other_attempts": 1
+    },
+    "replay_conflict": {
+      "seats_after_conflict": 3,
+      "bookings_after_conflict": 1
+    },
+    "database_budget": {
+      "lock_is_two_seconds": true,
+      "statement_is_three_seconds": true
+    },
+    "cancellation": {
+      "is_cancelled": true,
+      "seats_after_repeat": 4,
+      "denial_status": 403,
+      "booking_status_unchanged": true,
+      "seats_before_denial": 2,
+      "seats_after_denial": 2
+    },
+    "departure_cutoff": {
+      "before_status": 400,
+      "before_seats": 4,
+      "before_bookings": 0,
+      "at_status": 400,
+      "at_seats": 4,
+      "at_bookings": 0,
+      "after_status": 201,
+      "after_seats": 3,
+      "after_bookings": 1
+    }
+  },
+  "missing_observations": [],
+  "duplicate_observations": []
+}

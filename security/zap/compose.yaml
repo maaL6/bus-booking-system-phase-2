@@ -1,0 +1,39 @@
+services:
+  gateway:
+    ports: !reset []
+    networks:
+      app:
+        ipv4_address: 10.247.254.10
+  backend:
+    container_name: !reset null
+    environment:
+      TRUSTED_PROXY_REGEX: '10\.247\.254\.10'
+  postgres:
+    container_name: !reset null
+  mailpit:
+    container_name: !reset null
+  zap:
+    image: ghcr.io/zaproxy/zaproxy:2.17.0@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af
+    environment:
+      CLASSROOM_ZAP_KEY: ${CLASSROOM_ZAP_KEY:?CLASSROOM_ZAP_KEY_required}
+      ZAP_PORT: '8090'
+    entrypoint: ["sh", "-ec"]
+    command:
+      - exec zap.sh -daemon -host 127.0.0.1 -port 8090 -config "api.key=$$CLASSROOM_ZAP_KEY" -config autoupdate.checkOnStart=false
+    networks:
+      - edge
+
+networks:
+  edge:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.247.252.0/24
+  data:
+    ipam:
+      config:
+        - subnet: 10.247.253.0/24
+  app:
+    ipam: !override
+      config:
+        - subnet: 10.247.254.0/24

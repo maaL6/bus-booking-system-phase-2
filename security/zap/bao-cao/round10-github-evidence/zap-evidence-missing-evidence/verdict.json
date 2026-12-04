@@ -1,0 +1,7 @@
+{
+  "assignment_sha": "f75202b930712d6ddacaf841846a44b4c4d201c0",
+  "submission_sha": "aad79a277f9af711b674ab4c43d6742b5c28b27e",
+  "case": "missing-evidence",
+  "verdict": "invalid",
+  "reason": "zap-correlation: Required ZAP transaction absent: CATALOG-01"
+}

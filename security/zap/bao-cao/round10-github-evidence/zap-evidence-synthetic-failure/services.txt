@@ -1,0 +1,13 @@
+exit_before_cleanup=1
+phase=evidence
+component=zap
+prerequisite=correlated-passive-transactions
+last_completed=fixture
+synthetic_prerequisite=false
+retried_image_build=
+postgres: running exit=0 oom=false health=healthy failing_streak=0
+redis-edge: exited exit=0 oom=false health=unhealthy failing_streak=0
+mailpit: running exit=0 oom=false health=healthy failing_streak=0
+backend: running exit=0 oom=false health=healthy failing_streak=0
+gateway: running exit=0 oom=false health=healthy failing_streak=0
+zap: running exit=0 oom=false health=healthy failing_streak=0

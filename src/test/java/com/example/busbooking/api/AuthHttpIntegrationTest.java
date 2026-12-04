@@ -145,6 +145,19 @@ class AuthHttpIntegrationTest {
     }
 
     @Test
+    void resendAcknowledgementDoesNotDistinguishVerifiedAndUnknownAccounts() throws Exception {
+        register().andExpect(status().isCreated());
+        postJson("/api/auth/verify-email", Map.of("email", EMAIL, "code", otp.get()))
+                .andExpect(status().isNoContent());
+        var verified = postJson("/api/auth/resend-verification", Map.of("email", EMAIL))
+                .andExpect(status().isAccepted()).andReturn().getResponse();
+        var unknown = postJson("/api/auth/resend-verification", Map.of("email", "http.phase3.missing@example.com"))
+                .andExpect(status().isAccepted()).andReturn().getResponse();
+        assertThat(json.readTree(verified.getContentAsString())).isEqualTo(json.readTree(unknown.getContentAsString()));
+        verify(sender, times(1)).send(anyString(), anyString(), any());
+    }
+
+    @Test
     void concurrentHttpRegistrationCreatesOneUserAndOneEmail() throws Exception {
         var barrier = new CyclicBarrier(2);
         var executor = Executors.newFixedThreadPool(2);

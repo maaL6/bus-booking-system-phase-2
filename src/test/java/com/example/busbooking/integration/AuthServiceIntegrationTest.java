@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.time.*;
@@ -35,6 +36,7 @@ class AuthServiceIntegrationTest {
     @Autowired private VerificationCodeProvider codes;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private DataSource dataSource;
+    @Autowired private JavaMailSenderImpl mail;
     private final MutableClock clock = new MutableClock();
     private final List<Delivery> deliveries = new CopyOnWriteArrayList<>();
     private final AtomicInteger issued = new AtomicInteger();
@@ -97,6 +99,38 @@ class AuthServiceIntegrationTest {
     }
 
     @Test
+    void persistedChallengesStayBoundToTheirOwnAccount() {
+        String otherEmail = "auth.phase1.second@example.com";
+        auth.register(command(EMAIL));
+        auth.register(command(otherEmail));
+        long first = users.findByEmail(EMAIL).orElseThrow().getId();
+        long second = users.findByEmail(otherEmail).orElseThrow().getId();
+        String firstDigest = jdbc.queryForObject("SELECT code_hash FROM email_verifications WHERE user_id = ?",
+                String.class, first);
+        String secondDigest = jdbc.queryForObject("SELECT code_hash FROM email_verifications WHERE user_id = ?",
+                String.class, second);
+        assertThat(firstDigest.equals(secondDigest)).as("fixture digests are account-specific").isFalse();
+        boolean mismatched = verificationRepository.verify(otherEmail, firstDigest, clock, 5);
+        assertThat(mismatched).isFalse();
+        assertThat(users.findById(first).orElseThrow().isEmailVerified()).isFalse();
+        assertThat(users.findById(second).orElseThrow().isEmailVerified()).isFalse();
+        assertThat(failedChallengeAttempts(first)).isZero();
+        int otherAttempts = failedChallengeAttempts(second);
+        assertThat(otherAttempts).isEqualTo(1);
+        assertThat(verificationRepository.verify(EMAIL, firstDigest, clock, 5)).isTrue();
+        assertThat(users.findById(first).orElseThrow().isEmailVerified()).isTrue();
+        assertThat(users.findById(second).orElseThrow().isEmailVerified()).isFalse();
+        assertThat(verificationRepository.verify(otherEmail, secondDigest, clock, 5)).isTrue();
+        System.out.println("CLASSROOM_EVIDENCE challenge_binding mismatched_accepted=%b other_attempts=%d".formatted(
+                mismatched, otherAttempts));
+    }
+
+    private int failedChallengeAttempts(long userId) {
+        return jdbc.queryForObject("SELECT failed_attempts FROM email_verifications WHERE user_id = ?",
+                Integer.class, userId);
+    }
+
+    @Test
     void rejectsOtpThatExpiresWhileVerificationWaitsForTheAccountLock() throws Exception {
         auth.register(command(EMAIL));
         long userId = users.findByEmail(EMAIL).orElseThrow().getId();
@@ -134,8 +168,13 @@ class AuthServiceIntegrationTest {
     void resendingHasCooldownAndInvalidatesPreviousChallenge() {
         auth.register(command(EMAIL));
         String oldCode = deliveries.getFirst().code();
+        long userId = users.findByEmail(EMAIL).orElseThrow().getId();
+        String challengeSql = "SELECT code_hash, sent_at, expires_at, failed_attempts FROM email_verifications WHERE user_id = ?";
+        var before = jdbc.queryForMap(challengeSql, userId);
         assertThatThrownBy(() -> verification.resend(EMAIL)).isInstanceOf(VerificationRateLimitException.class);
         assertThat(deliveries).hasSize(1);
+        assertThat(jdbc.queryForMap(challengeSql, userId).equals(before))
+                .as("challenge unchanged during cooldown").isTrue();
         clock.advance(Duration.ofSeconds(60));
         // Deterministic replacement guarantees this test never flakes on a random OTP collision.
         String replacement = oldCode.equals("000000") ? "111111" : "000000";
@@ -220,12 +259,27 @@ class AuthServiceIntegrationTest {
         var failedDelivery = verification((email, code, expiry) -> { throw new EmailDeliveryException(); });
         assertThatThrownBy(() -> auth(users, failedDelivery).register(command(EMAIL)))
                 .isInstanceOf(EmailDeliveryException.class);
-        assertThat(users.findByEmail(EMAIL)).isPresent();
+        User pending = users.findByEmail(EMAIL).orElseThrow();
+        assertThat(pending.isEmailVerified()).isFalse();
+        long challenges = jdbc.queryForObject("SELECT count(*) FROM email_verifications WHERE user_id = ?",
+                Long.class, pending.getId());
+        assertThat(challenges).isEqualTo(1);
         assertThatThrownBy(() -> auth.login(login())).isInstanceOf(InvalidCredentialsException.class);
         clock.advance(Duration.ofSeconds(60));
         verification.resend(EMAIL);
         verifyLatest();
         assertThat(auth.login(login()).user().emailVerified()).isTrue();
+        System.out.println("CLASSROOM_EVIDENCE mail_recovery pending_challenges=%d resumed_verified=%b".formatted(
+                challenges,
+                users.findByEmail(EMAIL).orElseThrow().isEmailVerified()));
+    }
+
+    @Test
+    void mailTransportHasFiniteConnectReadAndWriteTimeouts() {
+        var settings = mail.getJavaMailProperties();
+        assertThat(settings.getProperty("mail.smtp.connectiontimeout")).isEqualTo("5000");
+        assertThat(settings.getProperty("mail.smtp.timeout")).isEqualTo("5000");
+        assertThat(settings.getProperty("mail.smtp.writetimeout")).isEqualTo("5000");
     }
 
     @Test

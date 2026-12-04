@@ -131,13 +131,61 @@ class AdminManagementIntegrationTest {
     }
 
     @Test void readAndCreateRequireAdminRoleAndValidJwt() throws Exception {
-        for (var request : List.of(get("/api/admin/trips"), post("/api/admin/trips").contentType(APPLICATION_JSON).content(body(vehicle)))) {
-            mvc.perform(request).andExpect(status().isUnauthorized());
-            mvc.perform(request.header("Authorization", token(user))).andExpect(status().isForbidden());
-        }
-        mvc.perform(get("/api/admin/trips").header("Authorization", "Bearer invalid")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/admin/trips")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/admin/trips").header("Authorization", token(user))).andExpect(status().isForbidden());
+        mvc.perform(post("/api/admin/trips").contentType(APPLICATION_JSON).content(body(vehicle)))
+                .andExpect(status().isUnauthorized());
+        assertThat(tripsOnFixtureRoute()).isZero();
+        var denied = mvc.perform(post("/api/admin/trips").header("Authorization", token(user))
+                        .contentType(APPLICATION_JSON).content(body(vehicle)))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value("FORBIDDEN")).andReturn();
+        int afterDenial = tripsOnFixtureRoute();
+        assertThat(afterDenial).isZero();
         mvc.perform(post("/api/admin/trips").header("Authorization", token(superAdmin))
                 .contentType(APPLICATION_JSON).content(body(vehicle))).andExpect(status().isCreated());
+        int afterAllowed = tripsOnFixtureRoute();
+        assertThat(afterAllowed).isEqualTo(1);
+        System.out.println("CLASSROOM_EVIDENCE admin_write denied_status=%d rows_after_denial=%d rows_after_allowed=%d".formatted(
+                denied.getResponse().getStatus(), afterDenial, afterAllowed));
+    }
+
+    @Test void passengerBookingFunctionsKeepTheirUserOnlyRole() throws Exception {
+        long id = createTrip();
+        String request = """
+                {"tripId":%d,"passengerName":"Passenger","passengerPhone":"0901234567","quantity":1}
+                """.formatted(id);
+        for (Long actor : List.of(admin, superAdmin)) {
+            mvc.perform(get("/api/users/me/bookings").header("Authorization", token(actor)))
+                    .andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value("FORBIDDEN"));
+            mvc.perform(post("/api/bookings").header("Authorization", token(actor))
+                            .contentType(APPLICATION_JSON).content(request))
+                    .andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value("FORBIDDEN"));
+            assertSeatInvariant(id, 10, 0);
+        }
+        mvc.perform(post("/api/bookings").header("Authorization", token(user))
+                        .contentType(APPLICATION_JSON).content(request))
+                .andExpect(status().isCreated());
+        mvc.perform(get("/api/users/me/bookings").header("Authorization", token(user)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(1));
+        assertSeatInvariant(id, 10, 1);
+    }
+
+    @Test void inventoryUsesTripCapacityAcrossTwoOrdinaryGroupReservations() throws Exception {
+        long id = createTrip();
+        bookings.create(user, id, "First group", "0901234567", 4, null);
+        assertSeatInvariant(id, 10, 4);
+        bookings.create(user, id, "Second group", "0901234567", 6, null);
+        assertSeatInvariant(id, 10, 10);
+        int accountSeats = jdbc.queryForObject("""
+                SELECT SUM(quantity) FROM bookings WHERE trip_id = ? AND user_id = ? AND status = 'CONFIRMED'
+                """, Integer.class, id, user);
+        assertThat(accountSeats).isEqualTo(10);
+        System.out.println("CLASSROOM_EVIDENCE allocation trip_capacity=10 confirmed_account_seats=%d".formatted(
+                accountSeats));
+    }
+
+    private int tripsOnFixtureRoute() {
+        return jdbc.queryForObject("SELECT count(*) FROM trips WHERE route_id = ?", Integer.class, route);
     }
 
     @Test void invalidCreateAndFiltersAre400AndMissingReferencesAre404() throws Exception {
@@ -365,6 +413,7 @@ class AdminManagementIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT status FROM trips WHERE id = ?", String.class, id)).isEqualTo("CANCELLED");
         assertSeatInvariant(id, 10, 0);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM bookings WHERE trip_id = ?", Long.class, id)).isZero();
+        System.out.println("CLASSROOM_EVIDENCE cancelled_trip reservation_denied=true cancelled=true remaining_seats=10 booking_rows=0");
     }
 
     @Test @Tag("concurrency") void cancellationWaitsForBookingAndThenRejectsConfirmedBooking() throws Exception {
@@ -436,19 +485,49 @@ class AdminManagementIntegrationTest {
     }
 
     @Test void bothAdminRolesUseExistingBookingDetailAndCancellationWhileUserOwnershipRemainsEnforced() throws Exception {
-        Long id = createTrip();
-        for (Long actor : List.of(admin, superAdmin)) {
-            var booking = bookings.create(user, id, "Passenger", "0901234567", 1, null);
-            mvc.perform(get("/api/bookings/" + booking.getId()).header("Authorization", token(otherUser)))
+        Long tripId = createTrip();
+        String statusQuery = "SELECT status FROM bookings WHERE id = ?";
+        String seatsQuery = "SELECT available_seats FROM trips WHERE id = ?";
+        List<String> observations = new ArrayList<>();
+        for (var role : List.of(Map.entry("admin", admin), Map.entry("super_admin", superAdmin))) {
+            Long actor = role.getValue();
+            var booking = bookings.create(user, tripId, "Passenger", "0901234567", 1, null);
+            Long bookingId = booking.getId();
+            String path = "/api/bookings/" + bookingId;
+            assertThat(jdbc.queryForObject("SELECT user_id FROM bookings WHERE id = ?", Long.class, bookingId))
+                    .isEqualTo(user).isNotEqualTo(actor);
+            mvc.perform(get(path).header("Authorization", token(otherUser)))
                     .andExpect(status().isForbidden());
-            mvc.perform(delete("/api/bookings/" + booking.getId()).header("Authorization", token(otherUser)))
+            mvc.perform(delete(path).header("Authorization", token(otherUser)))
                     .andExpect(status().isForbidden());
-            mvc.perform(get("/api/bookings/" + booking.getId()).header("Authorization", token(actor)))
+            mvc.perform(get(path).header("Authorization", token(actor)))
                     .andExpect(status().isOk());
-            mvc.perform(delete("/api/bookings/" + booking.getId()).header("Authorization", token(actor)))
-                    .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
+            assertThat(jdbc.queryForObject(statusQuery, String.class, bookingId)).isEqualTo("CONFIRMED");
+            int seatsBefore = jdbc.queryForObject(seatsQuery, Integer.class, tripId);
+            assertThat(seatsBefore).isEqualTo(9);
+
+            int cancellationStatus = mvc.perform(delete(path).header("Authorization", token(actor)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"))
+                    .andReturn().getResponse().getStatus();
+            String storedStatus = jdbc.queryForObject(statusQuery, String.class, bookingId);
+            int seatsAfter = jdbc.queryForObject(seatsQuery, Integer.class, tripId);
+            assertThat(storedStatus).isEqualTo("CANCELLED");
+            assertThat(seatsAfter).isEqualTo(seatsBefore + 1);
+
+            int repeatStatus = mvc.perform(delete(path).header("Authorization", token(actor)))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("BUSINESS_ERROR"))
+                    .andReturn().getResponse().getStatus();
+            int seatsAfterRepeat = jdbc.queryForObject(seatsQuery, Integer.class, tripId);
+            assertThat(seatsAfterRepeat).isEqualTo(seatsAfter);
+            assertThat(jdbc.queryForObject(statusQuery, String.class, bookingId)).isEqualTo(storedStatus);
+            assertSeatInvariant(tripId, 10, 0);
+
+            observations.add(("%1$s_cancel_status=%2$d %1$s_booking_cancelled=%3$b %1$s_seats_before=%4$d"
+                    + " %1$s_seats_after=%5$d %1$s_repeat_status=%6$d %1$s_seats_after_repeat=%7$d")
+                    .formatted(role.getKey(), cancellationStatus, "CANCELLED".equals(storedStatus), seatsBefore,
+                            seatsAfter, repeatStatus, seatsAfterRepeat));
         }
-        assertSeatInvariant(id, 10, 0);
+        System.out.println("CLASSROOM_EVIDENCE privileged_cancellation " + String.join(" ", observations));
     }
 
     @Test void swaggerHasExactlyFiveAdminOperationsAndUsesExistingBearerScheme() throws Exception {

@@ -1,0 +1,70 @@
+{
+  "module": "gateway",
+  "maven_exit": 0,
+  "verdict": "pass",
+  "suites": {
+    "EdgeCorsIntegrationTest": {
+      "actualRequestFromAllowedOriginHasExactlyOneAllowOriginHeader": "pass",
+      "actualRequestFromUnknownOriginIs403JsonAndNotForwarded": "pass",
+      "requestsWithoutOriginAreUntouched": "pass"
+    },
+    "EdgeJwtVerifierTest": {
+      "invalidExactlyAtExpiry": "pass",
+      "tokenFromAnotherRsaKeyIsRejected": "pass",
+      "validOneSecondBeforeExpiry": "pass",
+      "validTokenReturnsItsSubject": "pass",
+      "wrongIssuerIsRejected": "pass"
+    },
+    "EdgeRateLimitGatewayFilterFactoryTest": {
+      "disabledFilterNeverTouchesRedis": "pass",
+      "failOpenWarningIsLoggedAtMostOncePerIntervalWithASuppressedCount": "pass",
+      "invalidConfigurationIsRefused": "pass",
+      "ipRouteWithoutConnectionAddressFailsClosed": "pass",
+      "ipv6ClientsAreKeyedByTheirSlash64": "pass",
+      "nonPositiveRedisTimeoutIsRefusedAtStartup": "pass",
+      "recoveryAfterAFailurePeriodIsLoggedOnceWithTheNumberOfFailOpenDecisions": "pass",
+      "redisErrorFailsOpen(CapturedOutput)": "pass",
+      "redisTimeoutFailsOpen": "pass",
+      "rejectionIs429WithRetryAfterAndNoBackendCall": "pass",
+      "retryAfterIsRequestedTokensOverReplenishRateRoundedUp": "pass",
+      "successfulRedisCallAfterFailuresLogsRecovery(CapturedOutput)": "pass",
+      "unexpectedRedisReplyUsesDegradedDecisionWithoutLeakingDetails(CapturedOutput)": "pass",
+      "userRouteWithoutSubjectFailsClosedWith401": "pass",
+      "usesTheGatewayScriptWithPerRouteAndPerKeyRedisKeys": "pass"
+    },
+    "GatewayEdgeIntegrationTest": {
+      "adminBodyLimitIs16KB": "pass",
+      "bodyExactlyAtLimitPasses": "pass",
+      "forwardsOnePeerAddressAndOneTransportScheme": "pass",
+      "gatewayGeneratedErrorsAlsoCarryRequestIdAndSecurityHeaders": "pass",
+      "keepAliveClientSendingACompleteOverLimitBodyReads413AndKeepsItsConnection": "pass",
+      "responseCarriesRequestIdAndSingleSecurityHeaders": "pass"
+    },
+    "GatewayRoutingIntegrationTest": {
+      "edgePortDoesNotServeActuatorButManagementPortDoes": "pass",
+      "gatewayInventoryMatchesApiOperationsAndJwtPolicy": "pass"
+    },
+    "GatewayUpstreamFailureIntegrationTest": {
+      "gatewayErrorBodiesNeverLeakInternals": "pass",
+      "slowBackendIs504WithinRouteTimeout": "pass",
+      "timeoutsAndPoolLimitsAreBound": "pass"
+    }
+  },
+  "missing_suites": [],
+  "missing_tests": [],
+  "invalid_tests": [],
+  "failed_tests": [],
+  "observations": {
+    "forwarding": {
+      "peer_values": 1,
+      "scheme_values": 1,
+      "peer_verified": true
+    },
+    "redis_reply": {
+      "degraded_forwarded": true,
+      "unknown_decision_status": 429
+    }
+  },
+  "missing_observations": [],
+  "duplicate_observations": []
+}

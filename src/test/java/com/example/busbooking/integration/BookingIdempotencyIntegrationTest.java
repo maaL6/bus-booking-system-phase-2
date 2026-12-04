@@ -126,6 +126,8 @@ class BookingIdempotencyIntegrationTest {
                 .andExpect(jsonPath("$.message").value("Idempotency-Key was already used with a different request"));
         assertThat(availableSeats()).isEqualTo(3);
         assertThat(bookingsOfTrip()).isEqualTo(1L);
+        System.out.println("CLASSROOM_EVIDENCE replay_conflict seats_after_conflict=%d bookings_after_conflict=%d".formatted(
+                availableSeats(), bookingsOfTrip()));
     }
 
     @Test
