@@ -34,14 +34,38 @@ TESTS = (
     "SmtpEmailVerificationSenderTest",
     "OpenApiContractIntegrationTest",
     "JwtServiceTest#issuedTokenUsesRs256+rejectsExpiredTokensAtTheExactBoundaryWithoutSleep+rejectsDifferentKeysAndIssuer",
-    "AuthServiceIntegrationTest#registrationSendsOtpAndLoginSucceedsOnlyAfterOneTimeVerification+smtpFailureKeepsRecoverablePendingAccountAndResendWorks+mailTransportHasFiniteConnectReadAndWriteTimeouts",
+    "AuthServiceIntegrationTest#registrationSendsOtpAndLoginSucceedsOnlyAfterOneTimeVerification"
+    "+wrongAttemptsPersistAndFiveFailuresBlockEvenCorrectCode+expiresExactlyAtTenMinutesWithoutSleeping"
+    "+resendingHasCooldownAndInvalidatesPreviousChallenge+concurrentResendSendsOnlyOneEmailAndCooldownIsAtomic"
+    "+persistedChallengesStayBoundToTheirOwnAccount+smtpFailureKeepsRecoverablePendingAccountAndResendWorks"
+    "+mailTransportHasFiniteConnectReadAndWriteTimeouts",
+    "AuthRequestRateLimiterTest#enforcesQuotaPerIpAndEndpointAndResetsAtWindowBoundary"
+    "+concurrentRequestsNeverExceedTheQuota",
+    "JwtAuthIntegrationTest#validTokenCannotAuthenticateAfterAccountIsDisabled"
+    "+validTokenCannotAuthenticateAfterAccountDeletion+validTokenCannotAuthenticateAfterEmailVerificationIsRevoked",
+    "ProfileAndRolesIntegrationTest#onlyDocumentedProfileAndBookingPropertiesAreWritable"
+    "+numericRoleValuesAre400AndNeverChangeTheTargetRole+dedicatedProfileUpdateDoesNotOverwriteConcurrentRoleOrReviveAnIneligibleUser",
+    "TripBookingIntegrationTest#concurrentRequestsCannotOversellSeats+departedTripStaysReadableButCannotBeBooked",
+    "BookingIdempotencyIntegrationTest#sameKeyFromTwoUsersCreatesTwoBookings+failedBookingDoesNotConsumeKey",
     "DatabaseTimeoutIntegrationTest#connectionsCarryConfiguredTimeouts",
 )
 GATEWAY_TESTS = (
-    "GatewayRoutingIntegrationTest#gatewayInventoryMatchesApiOperationsAndJwtPolicy+edgePortDoesNotServeActuatorButManagementPortDoes",
+    "GatewayRoutingIntegrationTest#gatewayInventoryMatchesApiOperationsAndJwtPolicy"
+    "+edgePortDoesNotServeActuatorButManagementPortDoes+unknownPathsAre404JsonAndNeverReachBackend"
+    "+docsRouteIsClosedByDefault",
+    "GatewayRoutingIntegrationTest$DocsEnabled#docsRouteOpensWhenEnabled",
     "EdgeJwtVerifierTest#validTokenReturnsItsSubject+invalidExactlyAtExpiry+wrongIssuerIsRejected",
     "GatewayUpstreamFailureIntegrationTest#slowBackendIs504WithinRouteTimeout+timeoutsAndPoolLimitsAreBound",
-    "GatewayEdgeIntegrationTest#responseCarriesRequestIdAndSingleSecurityHeaders",
+    "GatewayEdgeIntegrationTest#responseCarriesRequestIdAndSingleSecurityHeaders"
+    "+forwardsOnePeerAddressAndOneTransportScheme+declaredBodyOverLimitIs413+bodyExactlyAtLimitPasses"
+    "+adminBodyLimitIs16KB+nonJsonWriteIs415",
+    "EdgeCorsIntegrationTest#actualRequestFromAllowedOriginHasExactlyOneAllowOriginHeader"
+    "+actualRequestFromUnknownOriginIs403JsonAndNotForwarded",
+    "TlsProfileIntegrationTest#httpsRequestIsRoutedAndBackendSeesHttpsProto+httpsResponseCarriesHsts"
+    "+managementPortStaysPlainHttp",
+    "EdgeRateLimitIntegrationTest#bookingCreateIsLimitedTo5Per10sPerUser+usersHaveSeparateBuckets",
+    "EdgeRateLimitGatewayFilterFactoryTest#rejectionIs429WithRetryAfterAndNoBackendCall"
+    "+successfulRedisCallAfterFailuresLogsRecovery",
 )
 LOCKED_PATHS = (
     "src", "gateway/src", "pom.xml", "gateway/pom.xml", "mvnw", ".mvn",
