@@ -15,11 +15,22 @@ from urllib.parse import urlencode, urlsplit
 TARGET = "http://gateway:8080"
 SCOPE = r"http://gateway:8080(?:/.*)?"
 PASSENGER_EMAIL = "passenger@example.com"
+ROOT_EMAIL = "classroom-root@example.com"
 PROFILE_FIELDS = {"id", "fullName", "email", "phone", "role", "emailVerified"}
 TRIP_FIELDS = {"id", "routeId", "vehicleId", "route", "vehicle", "origin", "destination", "vehicleType",
                "operatorName", "departureTime", "arrivalTime", "price", "availableSeats", "status"}
 ADMIN_TRIPS = "/api/admin/trips?page=0&size=1"
 REQUIRED_REDIS_CHECKS = ("DEP-01", "DEP-02", "DEP-03", "DEP-04")
+REQUIRED_STAGING_WRITES = (
+    "PROFILE-WRITE-00", "PROFILE-WRITE-01", "PROFILE-WRITE-02", "PROFILE-WRITE-03",
+    "CANCEL-OWNER-01", "CANCEL-OWNER-02", "CANCEL-OWNER-03", "CANCEL-OWNER-04", "CANCEL-OWNER-05",
+    "CANCEL-ADMIN-00", "CANCEL-ADMIN-02", "CANCEL-ADMIN-03", "CANCEL-ADMIN-04",
+    "CANCEL-ROOT-00", "CANCEL-ROOT-02", "CANCEL-ROOT-03", "CANCEL-ROOT-04",
+    "TRIP-WRITE-01", "TRIP-WRITE-02", "TRIP-WRITE-03", "TRIP-WRITE-04", "TRIP-WRITE-05",
+    "TRIP-WRITE-06", "TRIP-WRITE-07", "TRIP-WRITE-08", "TRIP-WRITE-09",
+    "BOOK-WRITE-01", "BOOK-WRITE-02", "BOOK-WRITE-03", "BOOK-WRITE-04",
+    "ROLE-WRITE-01", "ROLE-WRITE-02", "ROLE-WRITE-03", "ROLE-WRITE-04", "ROLE-WRITE-05",
+)
 EDGE_HEADERS = {
     "x-content-type-options": "nosniff",
     "x-frame-options": "DENY",
@@ -78,6 +89,7 @@ class Suite:
         self.results = []
         self.observations = []
         self.phase = "zap-readiness"
+        self.staging_writes = {}
         self.required_condition = None
 
     def exec(self, service, command, payload=None):
@@ -86,6 +98,21 @@ class Suite:
         if completed.returncode:
             raise MissingEvidence(f"{service} command did not complete")
         return json.loads(completed.stdout)
+
+    def postgres(self, query, **variables):
+        options = [part for key, value in variables.items() for part in ("-v", f"{key}={value}")]
+        return self.exec("postgres", [
+            "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", *options,
+            "-U", "busbooking_user", "-d", "busbooking_dev_fresh",
+        ], query)
+
+    def fixture_role(self, email, role):
+        return self.postgres("""
+            UPDATE users SET role_id = (SELECT id FROM roles WHERE name = :'role')
+            WHERE email = :'email' AND email_verified
+              AND role_id = (SELECT id FROM roles WHERE name = 'USER')
+            RETURNING 1;
+        """, email=email, role=role) == 1
 
     def http(self, method, url, headers=None, body=None):
         request = {"method": method, "url": url, "headers": headers or {}, "body": body}
@@ -182,6 +209,74 @@ class Suite:
                 "context_in_scope": True, "only_in_scope": True,
                 "passive_addons": passive_addons, "passive_rule_count": len(rules)}
 
+    def verified_fixture(self, prefix, email, actor):
+        password = "Classroom-" + secrets.token_hex(12)
+        account, _ = self.request(f"{prefix}-01", "POST", "/api/auth/register", 201, actor=actor,
+                                  body={"fullName": "Classroom Fixture", "email": email,
+                                        "password": password, "phone": "0912345678"})
+        self.phase = f"{prefix}-fixture-account"
+        if account.get("email") != email or type(account.get("id")) is not int:
+            raise MissingEvidence("Registration did not return the intended synthetic account")
+        code = self.mailbox_code(email)
+        self.request(f"{prefix}-02", "POST", "/api/auth/verify-email", 204, actor=actor,
+                     body={"email": email, "code": code})
+        login, _ = self.request(f"{prefix}-03", "POST", "/api/auth/login", 200, actor=actor,
+                                body={"email": email, "password": password})
+        token = login.get("token")
+        if not isinstance(token, str) or not token:
+            raise MissingEvidence("No verified fixture access token")
+        return account["id"], token
+
+    def booking_snapshot(self, booking_id):
+        return self.postgres("""
+            SELECT row_to_json(state) FROM (
+                SELECT b.user_id, b.trip_id, b.quantity, b.status, t.available_seats
+                FROM bookings b JOIN trips t ON t.id = b.trip_id WHERE b.id = :'id'
+            ) AS state;
+        """, id=booking_id)
+
+    def cancel_booking(self, prefix, booking_id, owner_id, allowed_token, allowed_actor, denied_token=None):
+        self.phase = f"{prefix}-fixture-state"
+        before = self.booking_snapshot(booking_id)
+        if (before["user_id"], before["trip_id"], before["quantity"], before["status"],
+                before["available_seats"]) != (owner_id, self.args.trip, 1, "CONFIRMED", 9):
+            raise MissingEvidence("Booking ownership or starting seat inventory could not be established")
+        route = f"/api/bookings/{booking_id}"
+        snapshots = {"before": before}
+        if denied_token is not None:
+            denied, _ = self.request(f"{prefix}-01", "DELETE", route, 403,
+                                     token=denied_token, actor="non-owner passenger")
+            after_denial = self.booking_snapshot(booking_id)
+            correct_denial = matches_error(denied, 403, "FORBIDDEN",
+                                           "You do not have permission to perform this operation", route)
+            self.expect(f"{prefix}-05", before == after_denial and correct_denial,
+                        denial_preserved_state=before == after_denial, correct_denial=correct_denial)
+            snapshots["after_denial"] = after_denial
+        allowed, _ = self.request(f"{prefix}-02", "DELETE", route, 200, token=allowed_token, actor=allowed_actor)
+        after_cancel = self.booking_snapshot(booking_id)
+        self.request(f"{prefix}-03", "DELETE", route, 400, token=allowed_token, actor=allowed_actor)
+        after_repeat = self.booking_snapshot(booking_id)
+
+        cancelled_once = after_cancel == {**before, "status": "CANCELLED", "available_seats": 10}
+        repeat_preserved_state = after_repeat == after_cancel
+        correct_cancel = allowed.get("id") == booking_id and allowed.get("status") == "CANCELLED"
+        self.expect(f"{prefix}-04", cancelled_once and repeat_preserved_state and correct_cancel,
+                    cancelled_once=cancelled_once, repeat_preserved_state=repeat_preserved_state,
+                    correct_cancel=correct_cancel)
+        snapshots.update(after_cancel=after_cancel, after_repeat=after_repeat)
+        self.staging_writes[prefix] = {
+            label: {key: state[key] for key in ("status", "available_seats")}
+            for label, state in snapshots.items()
+        }
+
+    def profile_snapshot(self, user_id):
+        return self.postgres("""
+            SELECT row_to_json(state) FROM (
+                SELECT full_name, phone, email, role_id, email_verified, status, updated_at
+                FROM users WHERE id = :'id'
+            ) AS state;
+        """, id=user_id)
+
     def traffic(self):
         catalog, _ = self.request("CATALOG-01", "GET", "/api/trips?page=0&size=1", 200)
         self.check_catalog(catalog)
@@ -232,13 +327,31 @@ class Suite:
                     and profile.get("role") == "USER" and profile.get("emailVerified") is True)
         self.expect("PROP-01", identity and set(profile) == PROFILE_FIELDS, fixture_identity_matches=identity,
                     exact_profile_field_set=set(profile) == PROFILE_FIELDS)
+        if not self.prerequisite(identity and type(profile.get("id")) is int,
+                                 "Profile fixture identity was not established"):
+            return
+        owner_id = profile["id"]
         changes = {"fullName": "Classroom Updated", "phone": "0912345679"}
+        before = self.profile_snapshot(owner_id)
+        self.request("PROFILE-WRITE-00", "PUT", "/api/users/me", 401, body=changes)
+        after_anonymous = self.profile_snapshot(owner_id)
+        self.request("PROFILE-WRITE-01", "PUT", "/api/users/me", 400, token=token, actor="verified passenger",
+                     body={**changes, "fixtureNote": "Unsupported fixture field"})
+        after_rejected = self.profile_snapshot(owner_id)
+        self.expect("PROFILE-WRITE-02", before == after_anonymous == after_rejected,
+                    anonymous_write_preserved_state=before == after_anonymous,
+                    rejected_fields_preserved_state=before == after_rejected)
         self.request("PROP-02", "PUT", "/api/users/me", 200, body=changes, token=token, actor="verified passenger")
         persisted, _ = self.request("PROP-03", "GET", "/api/users/me", 200, token=token, actor="verified passenger")
         unchanged = all(persisted.get(field) == profile.get(field) for field in ("id", "email", "role", "emailVerified"))
         applied = all(persisted.get(field) == value for field, value in changes.items())
         self.expect("PROP-04", identity and unchanged and applied,
                     allowed_edits_persisted=applied, protected_fields_unchanged=unchanged)
+        after_allowed = self.profile_snapshot(owner_id)
+        stored_edits = (after_allowed["full_name"], after_allowed["phone"]) == (changes["fullName"], changes["phone"])
+        stored_boundary = all(before[key] == after_allowed[key] for key in ("email", "role_id", "email_verified", "status"))
+        self.expect("PROFILE-WRITE-03", stored_edits and stored_boundary,
+                    stored_edits=stored_edits, stored_protected_fields_unchanged=stored_boundary)
 
         payload = {"tripId": self.args.trip, "passengerName": "Classroom Passenger",
                    "passengerPhone": "0912345678", "quantity": 1}
@@ -262,10 +375,13 @@ class Suite:
 
         other_token = self.other_passenger_policy(booking_id)
         if other_token:
-            self.check_admin_and_redis_outage(token, other_token)
+            self.cancel_booking("CANCEL-OWNER", booking_id, owner_id, token, "booking owner", denied_token=other_token)
+            self.check_admin_and_redis_outage(token, other_token, (account["id"], payload))
 
-    def check_admin_and_redis_outage(self, admin_token, passenger_token):
+    def check_admin_and_redis_outage(self, admin_token, passenger_token, booking_fixture=None):
         if self.admin_read_policy(admin_token):
+            if booking_fixture is not None:
+                self.privileged_writes(admin_token, passenger_token, *booking_fixture)
             self.redis_outage_policy(admin_token, passenger_token)
         elif self.required_condition is None:
             self.required_condition = "ROLE-06 did not establish the administrator baseline for the Redis outage"
@@ -307,16 +423,7 @@ class Suite:
 
         self.phase = "fixture-admin-role"
         # Change only the synthetic account after the passenger flow. Reuse its unchanged token.
-        changed = self.exec("postgres", [
-            "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-v", f"fixture_email={PASSENGER_EMAIL}",
-            "-U", "busbooking_user", "-d", "busbooking_dev_fresh",
-        ], """
-            UPDATE users SET role_id = (SELECT id FROM roles WHERE name = 'ADMIN')
-            WHERE email = :'fixture_email' AND email_verified
-              AND role_id = (SELECT id FROM roles WHERE name = 'USER')
-            RETURNING 1;
-        """)
-        if not self.prerequisite(changed == 1, "fixture passenger role was not changed"):
+        if not self.prerequisite(self.fixture_role(PASSENGER_EMAIL, "ADMIN"), "fixture passenger role was not changed"):
             return
         identity, _ = self.request("ROLE-04", "GET", "/api/auth/me", 200, token=token, actor="fixture administrator")
         admin, _ = self.request("ROLE-05", "GET", route, 200, token=token, actor="fixture administrator")
@@ -327,6 +434,138 @@ class Suite:
         self.expect("ROLE-06", admin_role and fixture_trip,
                     same_account_with_admin_role=admin_role, returned_fixture_trip=fixture_trip)
         return admin_role and fixture_trip
+
+    def privileged_writes(self, admin_token, passenger_token, admin_id, payload):
+        root_id, root_token = self.verified_fixture("ROOT", ROOT_EMAIL, "synthetic root fixture")
+        self.phase = "fixture-root-role"
+        if not self.fixture_role(ROOT_EMAIL, "SUPER_ADMIN"):
+            raise MissingEvidence("Verified root fixture role was not established")
+        root, _ = self.request("ROOT-04", "GET", "/api/auth/me", 200, token=root_token, actor="fixture super admin")
+        passenger, _ = self.request("ROLE-07", "GET", "/api/auth/me", 200,
+                                    token=passenger_token, actor="second passenger")
+        passenger_id = passenger.get("id")
+        if (root.get("id"), root.get("role"), root.get("emailVerified")) != (root_id, "SUPER_ADMIN", True):
+            raise MissingEvidence("Root fixture identity did not match the privileged context")
+        if (type(passenger_id) is not int or passenger_id in (admin_id, root_id)
+                or passenger.get("role") != "USER" or passenger.get("emailVerified") is not True):
+            raise MissingEvidence("Second passenger identity did not match the denied context")
+
+        self.role_write_policy(passenger_id, passenger_token, admin_token, root_token)
+        self.admin_trip_write(passenger_token, admin_token)
+        self.booking_role_denials(payload, admin_token, root_token)
+        for prefix, allowed, actor in (
+                ("CANCEL-ADMIN", admin_token, "fixture administrator"),
+                ("CANCEL-ROOT", root_token, "fixture super admin")):
+            booking, _ = self.request(f"{prefix}-00", "POST", "/api/bookings", 201,
+                                      token=passenger_token, body=payload, actor="second passenger")
+            if type(booking.get("id")) is not int:
+                raise MissingEvidence("No booking identifier for privileged cancellation")
+            self.cancel_booking(prefix, booking["id"], passenger_id, allowed, actor)
+
+    def booking_role_denials(self, payload, admin_token, root_token):
+        def stored_inventory():
+            return self.postgres("""
+                SELECT json_build_object('available_seats', t.available_seats,
+                    'booking_rows', (SELECT count(*) FROM bookings b WHERE b.trip_id = t.id))
+                FROM trips t WHERE t.id = :'id';
+            """, id=self.args.trip)
+
+        before = stored_inventory()
+        self.request("BOOK-WRITE-01", "POST", "/api/bookings", 403, token=admin_token,
+                     body=payload, actor="fixture administrator")
+        after_admin = stored_inventory()
+        self.request("BOOK-WRITE-02", "POST", "/api/bookings", 403, token=root_token,
+                     body=payload, actor="fixture super admin")
+        after_root = stored_inventory()
+        self.expect("BOOK-WRITE-03", before == after_admin, admin_denial_preserved_inventory=before == after_admin)
+        self.expect("BOOK-WRITE-04", before == after_root, root_denial_preserved_inventory=before == after_root)
+
+    def role_write_policy(self, target, passenger_token, admin_token, root_token):
+        def stored_role():
+            return self.postgres("""
+                SELECT to_json(r.name) FROM users u JOIN roles r ON r.id = u.role_id
+                WHERE u.id = :'id' AND u.email_verified;
+            """, id=target)
+
+        self.phase = "role-write-fixture"
+        before = stored_role()
+        if before != "USER":
+            raise MissingEvidence("The role-change target is not an eligible passenger fixture")
+        route = f"/api/admin/users/{target}/role"
+        promote = {"role": "ADMIN"}
+        self.request("ROLE-WRITE-01", "PUT", route, 403, body=promote, token=passenger_token, actor="second passenger")
+        after_passenger = stored_role()
+        self.request("ROLE-WRITE-02", "PUT", route, 403, body=promote, token=admin_token, actor="fixture administrator")
+        after_admin = stored_role()
+        self.request("ROLE-WRITE-03", "PUT", route, 200, body=promote, token=root_token, actor="fixture super admin")
+        after_root = stored_role()
+        self.request("ROLE-WRITE-04", "PUT", route, 200, body={"role": "USER"},
+                     token=root_token, actor="fixture super admin")
+        after_restore = stored_role()
+        observed = [before, after_passenger, after_admin, after_root, after_restore]
+        expected = ["USER", "USER", "USER", "ADMIN", "USER"]
+        self.expect("ROLE-WRITE-05", observed == expected, stored_roles=observed)
+
+    def admin_trip_write(self, passenger_token, admin_token):
+        self.phase = "admin-trip-write-fixture"
+        payload = self.postgres("""
+            SELECT json_build_object('routeId', route_id, 'vehicleId', vehicle_id,
+                'departureTime', departure_time + interval '7 days',
+                'arrivalTime', arrival_time + interval '7 days', 'price', 100000)
+            FROM trips WHERE id = :'id';
+        """, id=self.args.trip)
+
+        def stored_trips():
+            return self.postgres("""
+                SELECT coalesce(json_agg(id ORDER BY id), '[]') FROM trips
+                WHERE route_id = :'route' AND vehicle_id = :'vehicle' AND departure_time = :'departure';
+            """, route=payload["routeId"], vehicle=payload["vehicleId"], departure=payload["departureTime"])
+
+        if stored_trips():
+            raise MissingEvidence("The trip-write fixture slot was already occupied")
+        self.request("TRIP-WRITE-01", "POST", "/api/admin/trips", 403, token=passenger_token,
+                     body=payload, actor="second passenger")
+        after_denial = stored_trips()
+        created, _ = self.request("TRIP-WRITE-02", "POST", "/api/admin/trips", 201, token=admin_token,
+                                  body=payload, actor="fixture administrator")
+        after_allowed = stored_trips()
+        trip_id = created.get("id")
+        self.expect("TRIP-WRITE-03", after_denial == [] and type(trip_id) is int and after_allowed == [trip_id],
+                    rows_after_denial=len(after_denial), rows_after_allowed=len(after_allowed),
+                    response_matches_persisted_trip=after_allowed == [trip_id])
+        if type(trip_id) is not int or trip_id not in after_allowed:
+            raise MissingEvidence("No persisted trip identifier for the update and cancellation fixtures")
+
+        def stored_trip():
+            return self.postgres("""
+                SELECT row_to_json(state) FROM (
+                    SELECT available_seats, status, price, route_id, vehicle_id, departure_time, arrival_time
+                    FROM trips WHERE id = :'id'
+                ) AS state;
+            """, id=trip_id)
+
+        route = f"/api/admin/trips/{trip_id}"
+        before = stored_trip()
+        self.request("TRIP-WRITE-04", "PUT", route, 403, token=passenger_token,
+                     body={**payload, "price": 125000}, actor="second passenger")
+        after_denied_update = stored_trip()
+        updated, _ = self.request("TRIP-WRITE-05", "PUT", route, 200, token=admin_token,
+                                  body={**payload, "price": 125000}, actor="fixture administrator")
+        after_update = stored_trip()
+        self.expect("TRIP-WRITE-06", before == after_denied_update
+                    and after_update == {**before, "price": 125000} and updated.get("price") == 125000,
+                    denied_update_preserved_state=before == after_denied_update,
+                    persisted_price=after_update["price"])
+        self.request("TRIP-WRITE-07", "DELETE", route, 403, token=passenger_token, actor="second passenger")
+        after_denied_cancel = stored_trip()
+        cancelled, _ = self.request("TRIP-WRITE-08", "DELETE", route, 200, token=admin_token,
+                                     actor="fixture administrator")
+        after_cancel = stored_trip()
+        self.expect("TRIP-WRITE-09", after_update == after_denied_cancel
+                    and after_cancel == {**after_update, "status": "CANCELLED"}
+                    and cancelled.get("status") == "CANCELLED",
+                    denied_cancel_preserved_state=after_update == after_denied_cancel,
+                    stored_status=after_cancel["status"])
 
     def redis_outage_policy(self, admin_token, passenger_token):
         self.phase = "fixture-redis-outage"
@@ -409,6 +648,7 @@ class Suite:
         test_by_message = {str(obs["zap_message_id"]): obs["test"] for obs in self.observations if "zap_message_id" in obs}
         report = [{"rule_id": a.get("pluginId"), "risk": a.get("risk"), "confidence": a.get("confidence"),
                    "route": urlsplit(a["url"]).path, "message_id": a.get("messageId"),
+                   "cwe_id": alert_cwe(a),
                    "test": test_by_message.get(str(a.get("messageId")))}
                   for a in alerts if a.get("url", "").startswith(f"{TARGET}/")]
         self.write("zap-report.json", {"assignment_sha": self.args.assignment, "submission_sha": self.args.submission,
@@ -421,6 +661,7 @@ class Suite:
     def run(self):
         reason = None
         missing_checks = list(REQUIRED_REDIS_CHECKS)
+        missing_writes = list(REQUIRED_STAGING_WRITES)
         try:
             metadata = self.configure()
             try:
@@ -429,11 +670,18 @@ class Suite:
                 self.required_condition = f"{self.phase}: {safe_diagnostic(error)}"
             observed_checks = {item["id"] for item in self.results}
             missing_checks = [check for check in REQUIRED_REDIS_CHECKS if check not in observed_checks]
+            missing_writes = [check for check in REQUIRED_STAGING_WRITES if check not in observed_checks]
             if self.observations:
                 self.report_zap(metadata)
             if missing_checks:
                 self.phase = "required-check-evidence"
                 reason = "Required Redis outage checks absent: " + ", ".join(missing_checks)
+                if self.required_condition:
+                    reason += ". " + self.required_condition
+                raise MissingEvidence(reason)
+            if missing_writes:
+                self.phase = "required-staging-write-evidence"
+                reason = "Required staging write checks absent: " + ", ".join(missing_writes)
                 if self.required_condition:
                     reason += ". " + self.required_condition
                 raise MissingEvidence(reason)
@@ -447,10 +695,17 @@ class Suite:
             verdict, code = "invalid", 2
             reason = f"{self.phase}: {safe_diagnostic(error)}"
         self.write("checks.json", {"results": self.results, "transactions": self.observations,
-                                   "missing_required_checks": missing_checks})
+                                   "missing_required_checks": missing_checks,
+                                   "missing_staging_write_checks": missing_writes,
+                                   "staging_writes": self.staging_writes})
         self.write("verdict.json", {"assignment_sha": self.args.assignment, "submission_sha": self.args.submission,
                                    "case": self.args.case, "verdict": verdict, "reason": reason})
         return code
+
+
+def alert_cwe(alert):
+    value = str(alert.get("cweid", alert.get("cweId", "")))
+    return int(value) if re.fullmatch(r"[1-9][0-9]{0,5}", value) else None
 
 
 def safe_diagnostic(error):

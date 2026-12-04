@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from suite import Suite, matches_error
+from suite import REQUIRED_REDIS_CHECKS, Suite, matches_error
 
 
 class BookingDenialContractTest(unittest.TestCase):
@@ -64,3 +64,27 @@ class RedisOutageEvidenceTest(unittest.TestCase):
             self.assertEqual(verdict["verdict"], "invalid")
             self.assertIn("Required Redis outage checks absent", verdict["reason"])
             self.assertIn("ROLE-06", verdict["reason"])
+
+
+class StagingWriteEvidenceTest(unittest.TestCase):
+    def test_missing_write_evidence_blocks_candidate_even_if_outage_checks_passed(self):
+        with TemporaryDirectory() as root:
+            output = Path(root)
+            suite = Suite(SimpleNamespace(project="offline", env_file="unused", output=output,
+                                          assignment="fixture", submission="fixture", case="offline"))
+
+            def only_outage_checks():
+                for check_id in REQUIRED_REDIS_CHECKS:
+                    suite.expect(check_id, True)
+
+            with (patch.object(suite, "configure", return_value={}),
+                  patch.object(suite, "traffic", side_effect=only_outage_checks)):
+                self.assertEqual(suite.run(), 2)
+
+            checks = json.loads((output / "checks.json").read_text())
+            self.assertFalse(checks["missing_required_checks"])
+            self.assertIn("CANCEL-OWNER-05", checks["missing_staging_write_checks"])
+            self.assertTrue(all(check["passed"] for check in checks["results"]))
+            verdict = json.loads((output / "verdict.json").read_text())
+            self.assertEqual(verdict["verdict"], "invalid")
+            self.assertIn("Required staging write checks absent", verdict["reason"])

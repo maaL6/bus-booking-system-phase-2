@@ -17,8 +17,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [clean-1, clean-2, synthetic-failure, missing-evidence, missing-prerequisite]
-    steps:
+        case: [clean-1, clean-2]
+    steps: &passive_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
@@ -37,6 +37,32 @@ jobs:
           path: zap-evidence/
           if-no-files-found: error
           retention-days: 7
+
+  zap-controls:
+    name: ZAP grading control (${{ matrix.case }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [synthetic-failure, missing-evidence, missing-prerequisite]
+    steps: *passive_steps
+
+  staging:
+    name: Staging security gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    if: ${{ always() }}
+    needs: [zap, component, gateway]
+    steps:
+      - name: Require all candidate security checks
+        env:
+          PASSIVE: ${{ needs.zap.result }}
+          BACKEND: ${{ needs.component.result }}
+          GATEWAY: ${{ needs.gateway.result }}
+        run: |
+          printf 'Passive staging: %s\nBackend: %s\nGateway: %s\n' "$PASSIVE" "$BACKEND" "$GATEWAY"
+          [[ "$PASSIVE" == success && "$BACKEND" == success && "$GATEWAY" == success ]]
 
   component:
     name: Defensive backend checks (${{ matrix.case }})
