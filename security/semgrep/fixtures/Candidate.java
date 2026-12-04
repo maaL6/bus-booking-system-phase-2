@@ -1,6 +1,7 @@
-class Candidate {
-    void configure(Access access) {
-        access.anyRequest().denyAll();
-        access.requestMatchers("/api/admin/**").hasRole("ADMIN");
-    }
+interface SpringDataLocationRepository {
+    @Query(value = """
+        SELECT * FROM locations ORDER BY id
+        LIMIT 100
+        """, nativeQuery = true)
+    List<LocationEntity> search(@Param("query") String query);
 }

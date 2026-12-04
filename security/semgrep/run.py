@@ -8,11 +8,14 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from time import time_ns
 
+from staging import staging_results
+
 ASSIGNMENT = "82c2d32a42cdb037eb8f2451c284e52fd4c8cf56"
 SEMGREP_VERSION = "1.176.0"
 SUITE = Path("security/semgrep")
 RULES = SUITE / "rules"
 RULE_IDS = {
+    "busbooking-location-search-without-native-result-cap",
     "busbooking-spring-public-fallback",
     "busbooking-spring-public-admin-tree",
     "busbooking-gateway-management-wildcard",
@@ -29,6 +32,21 @@ TESTS = (
     "UserServiceTest",
     "AuthServiceTest",
     "SmtpEmailVerificationSenderTest",
+    "OpenApiContractIntegrationTest",
+    "JwtServiceTest#issuedTokenUsesRs256+rejectsExpiredTokensAtTheExactBoundaryWithoutSleep+rejectsDifferentKeysAndIssuer",
+    "AuthServiceIntegrationTest#registrationSendsOtpAndLoginSucceedsOnlyAfterOneTimeVerification+smtpFailureKeepsRecoverablePendingAccountAndResendWorks+mailTransportHasFiniteConnectReadAndWriteTimeouts",
+    "DatabaseTimeoutIntegrationTest#connectionsCarryConfiguredTimeouts",
+)
+GATEWAY_TESTS = (
+    "GatewayRoutingIntegrationTest#gatewayInventoryMatchesApiOperationsAndJwtPolicy+edgePortDoesNotServeActuatorButManagementPortDoes",
+    "EdgeJwtVerifierTest#validTokenReturnsItsSubject+invalidExactlyAtExpiry+wrongIssuerIsRejected",
+    "GatewayUpstreamFailureIntegrationTest#slowBackendIs504WithinRouteTimeout+timeoutsAndPoolLimitsAreBound",
+    "GatewayEdgeIntegrationTest#responseCarriesRequestIdAndSingleSecurityHeaders",
+)
+LOCKED_PATHS = (
+    "src", "gateway/src", "pom.xml", "gateway/pom.xml", "mvnw", ".mvn",
+    "compose.yaml", "Dockerfile", ".dockerignore", "gateway/Dockerfile", "gateway/.dockerignore",
+    "docs/openapi.json", "scripts/gateway-authorization-smoke.py",
 )
 
 
@@ -107,6 +125,7 @@ def scan_results(result, targets):
                 "severity": match["extra"]["severity"],
                 "cwe": match["extra"].get("metadata", {}).get("cwe"),
                 "owasp_api": match["extra"].get("metadata", {}).get("owasp-api"),
+                "property": match["extra"].get("metadata", {}).get("property"),
             }
             for match in report["results"]
         ),
@@ -117,38 +136,45 @@ def scan_results(result, targets):
     return details
 
 
-def component_results(result, started, evidence):
-    evidence["maven_exit_code"] = result.returncode
-    for test in TESTS:
-        reports = [path for path in Path("target/surefire-reports").glob(f"TEST-*.{test}.xml")
+def component_results(module, selectors, evidence):
+    reports_dir = Path(module) / "target/surefire-reports"
+    pom = str(Path(module) / "pom.xml")
+    started = time_ns()
+    result = command("./mvnw", "-B", "-ntp", "-f", pom, f"-Dtest={','.join(selectors)}", "test", timeout=390)
+    module_evidence = {"exit_code": result.returncode, "suites": {}}
+    evidence["component_tests"][module] = module_evidence
+    failures = []
+    for selector in selectors:
+        test, _, methods = selector.partition("#")
+        reports = [path for path in reports_dir.glob(f"TEST-*.{test}.xml")
                    if path.stat().st_mtime_ns >= started]
         if len(reports) != 1:
-            raise InvalidEvidence(f"Missing unique fresh JUnit report for {test}")
+            raise InvalidEvidence(f"{module}: missing unique fresh JUnit report for {test}")
         cases = ET.parse(reports[0]).getroot().findall("testcase")
-        if not cases or any(case.find("skipped") is not None for case in cases):
-            raise InvalidEvidence(f"Missing required executed test cases for {test}")
-        evidence["component_tests"][test] = {
-            case.attrib["name"]: "failed" if (
-                case.find("failure") is not None or case.find("error") is not None
-            ) else "passed"
-            for case in cases
-        }
-    failures = [
-        f"{test}.{case}" for test, cases in evidence["component_tests"].items()
-        for case, outcome in cases.items() if outcome == "failed"
-    ]
-    if result.returncode and not failures:
-        raise InvalidEvidence("Maven failed without a recorded assertion failure")
+        names = {case.attrib["name"].partition("(")[0] for case in cases}
+        if not cases or (methods and names != set(methods.split("+"))):
+            raise InvalidEvidence(f"{module}: unexpected executed test selection for {test}")
+        outcomes = module_evidence["suites"][test] = {}
+        for case in cases:
+            name = case.attrib["name"]
+            if case.find("skipped") is not None or case.find("error") is not None:
+                outcomes[name] = "invalid"
+                raise InvalidEvidence(f"{module}: skipped or errored test {test}.{name}")
+            failed = case.find("failure") is not None
+            outcomes[name] = "failed" if failed else "passed"
+            if failed:
+                failures.append(f"{module}/{test}.{name}")
+    if bool(result.returncode) != bool(failures):
+        raise InvalidEvidence(f"{module}: Maven and the recorded assertions disagree")
     return failures
 
 
 def run(scenario, evidence):
     evidence["phase"] = "locked input verification"
     evidence["submission_sha"] = git("rev-parse", "HEAD")
-    if git("status", "--porcelain", "--", "src", "gateway/src", "pom.xml", "gateway/pom.xml", str(SUITE)):
+    if git("status", "--porcelain", "--", *LOCKED_PATHS, str(SUITE)):
         raise InvalidEvidence("Required inputs include uncommitted changes")
-    if command("git", "diff", "--quiet", ASSIGNMENT, "HEAD", "--", "src", "gateway/src",
-               "pom.xml", "gateway/pom.xml", "mvnw", ".mvn", "compose.yaml").returncode:
+    if command("git", "diff", "--quiet", ASSIGNMENT, "HEAD", "--", *LOCKED_PATHS).returncode:
         raise InvalidEvidence("Application inputs differ from the locked assignment")
     evidence["rule_hashes"] = {str(path): digest(path) for path in sorted(RULES.glob("*.yaml"))}
     version = command("semgrep", "--version", "--disable-version-check")
@@ -163,7 +189,8 @@ def run(scenario, evidence):
     targets = scan_targets(scenario)
     report = scanner(
         "scan", "--config", str(RULES / "spring-access.yaml"),
-        "--config", str(RULES / "gateway-management.yaml"), "--strict",
+        "--config", str(RULES / "gateway-management.yaml"),
+        "--config", str(RULES / "location-result-bound.yaml"), "--strict",
         "--no-git-ignore", "--disable-nosem", *targets,
     )
     evidence["scan"] = scan_results(report, targets)
@@ -172,17 +199,19 @@ def run(scenario, evidence):
         raise InvalidEvidence("Scan failed or observed targets differ from the required scope")
     if scenario == "missing-evidence":
         # Omit one required evidence record to exercise the normal validity check.
-        del evidence["rule_tests"]["busbooking-spring-public-fallback"]
+        del evidence["rule_tests"]["busbooking-location-search-without-native-result-cap"]
     if evidence["rule_tests"].keys() != RULE_IDS:
         raise InvalidEvidence("Required rule test evidence is missing")
 
     failures = [rule for rule, result in evidence["rule_tests"].items() if not result["passed"]]
     failures.extend(f"{item['rule_id']} at {item['path']}:{item['line']}" for item in scan["findings"])
     if scenario == "candidate":
-        evidence["phase"] = "component checks"
-        started = time_ns()
-        maven = command("./mvnw", "-B", "-ntp", f"-Dtest={','.join(TESTS)}", "test", timeout=480)
-        failures.extend(component_results(maven, started, evidence))
+        evidence["phase"] = "backend component checks"
+        failures.extend(component_results(".", TESTS, evidence))
+        evidence["phase"] = "gateway component checks"
+        failures.extend(component_results("gateway", GATEWAY_TESTS, evidence))
+        evidence["phase"] = "staging gateway and persisted state"
+        failures.extend(staging_results(evidence))
     evidence["phase"] = "complete"
     return failures
 
@@ -201,9 +230,13 @@ def main():
         failures = run(options.scenario, evidence)
         evidence["verdict"] = "check failed" if failures else "pass"
         evidence["reasons"] = failures
-    except (InvalidEvidence, OSError, ValueError, KeyError, ET.ParseError, subprocess.TimeoutExpired) as error:
+    except (InvalidEvidence, OSError, ValueError, KeyError, RuntimeError, ET.ParseError, subprocess.SubprocessError) as error:
         evidence["verdict"] = "invalid"
-        evidence["reasons"] = [str(error)]
+        # Tool errors can contain invocation details. Keep process diagnostics structural.
+        if isinstance(error, subprocess.SubprocessError):
+            evidence["reasons"] = [f"{type(error).__name__} in {evidence['phase']}"]
+        else:
+            evidence["reasons"] = [str(error)]
     (output / "verdict.json").write_text(json.dumps(evidence, sort_keys=True, indent=2) + "\n")
     print(f"{evidence['verdict']} ({evidence['phase']})")
     for reason in evidence["reasons"]:

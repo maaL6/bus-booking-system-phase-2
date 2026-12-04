@@ -11,4 +11,4 @@ rules:
               include: "*"
     metadata:
       owasp-api: "API8:2023"
-      cwe: "CWE-489"
+      cwe: undetermined

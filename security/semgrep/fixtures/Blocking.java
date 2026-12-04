@@ -1,5 +1,6 @@
-class Blocking {
-    void configure(Access access) {
-        access.anyRequest().permitAll();
-    }
+interface SpringDataLocationRepository {
+    @Query(value = """
+        SELECT * FROM locations ORDER BY id
+        """, nativeQuery = true)
+    List<LocationEntity> search(@Param("query") String query);
 }

@@ -15,7 +15,7 @@ jobs:
   evidence:
     name: Semgrep gate (${{ matrix.case.id }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 24
     strategy:
       fail-fast: false
       matrix:
@@ -26,6 +26,18 @@ jobs:
           - { id: reference-2, scenario: reference }
           - { id: blocking, scenario: blocking }
           - { id: missing-evidence, scenario: missing-evidence }
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: busbooking_test
+          POSTGRES_USER: busbooking_test
+          POSTGRES_PASSWORD: ci_component_fixture
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U busbooking_test -d busbooking_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v7
         with:
@@ -44,7 +56,10 @@ jobs:
       - name: Run and gate
         env:
           SCENARIO: ${{ matrix.case.scenario }}
-        run: python security/semgrep/run.py --scenario "$SCENARIO" --output "$RUNNER_TEMP/semgrep-evidence"
+          TEST_DB_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports['5432'] }}/busbooking_test
+          TEST_DB_USERNAME: busbooking_test
+          TEST_DB_PASSWORD: ci_component_fixture
+        run: python -B security/semgrep/run.py --scenario "$SCENARIO" --output "$RUNNER_TEMP/semgrep-evidence"
       - name: Retain sanitized evidence
         if: always()
         uses: actions/upload-artifact@v7
