@@ -2,54 +2,75 @@ name: Security report
 
 on:
   workflow_dispatch:
-    inputs:
-      head_sha:
-        description: Full commit SHA from the security branch
-        required: true
-        type: string
-  workflow_run:
-    workflows: [Active DAST, Passive DAST, SAST]
-    branches: [security]
-    types: [completed]
 
 permissions:
   actions: read
   contents: read
 
-concurrency:
-  group: security-report-${{ github.event.workflow_run.head_sha || inputs.head_sha }}
-  cancel-in-progress: false
-
 jobs:
+  revision:
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.revision.outputs.sha }}
+    steps:
+      - id: revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/security" --jq .sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Security commit: $sha" >> "$GITHUB_STEP_SUMMARY"
+
+  active:
+    needs: revision
+    uses: maaL6/bus-booking-system-phase-2/.github/workflows/active-dast.yaml@security
+    with:
+      security_sha: ${{ needs.revision.outputs.sha }}
+
+  passive:
+    needs: revision
+    uses: maaL6/bus-booking-system-phase-2/.github/workflows/passive-dast.yaml@security
+    with:
+      security_sha: ${{ needs.revision.outputs.sha }}
+
+  sast:
+    needs: revision
+    uses: maaL6/bus-booking-system-phase-2/.github/workflows/sast.yaml@security
+    with:
+      security_sha: ${{ needs.revision.outputs.sha }}
+
   report:
+    if: ${{ always() && needs.revision.result == 'success' }}
+    needs: [revision, active, passive, sast]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
-      HEAD_SHA: ${{ github.event.workflow_run.head_sha || inputs.head_sha }}
-      REPORT_EVENT: ${{ github.event_name }}
+      HEAD_SHA: ${{ needs.revision.outputs.sha }}
+      ACTIVE_RESULT: ${{ needs.active.result }}
+      PASSIVE_RESULT: ${{ needs.passive.result }}
+      SAST_RESULT: ${{ needs.sast.result }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Test report generator
         run: python3 -B -m unittest discover -s security/report
-      - name: Generate Markdown from completed scans
-        id: generate
+      - name: Generate report from this run
         run: |
-          args=()
-          if [[ "$REPORT_EVENT" == workflow_run ]]; then
-            args+=(--require-complete)
-          fi
+          set -euo pipefail
           python3 security/report/generate.py --repo "$GITHUB_REPOSITORY" \
-            --sha "$HEAD_SHA" --output bao-cao-kiem-thu-bao-mat.md "${args[@]}"
-          if [[ -f bao-cao-kiem-thu-bao-mat.md ]]; then
-            cat bao-cao-kiem-thu-bao-mat.md >> "$GITHUB_STEP_SUMMARY"
-            echo "generated=true" >> "$GITHUB_OUTPUT"
-          fi
+            --sha "$HEAD_SHA" --run-id "$GITHUB_RUN_ID" --output bao-cao-kiem-thu-bao-mat.md
+          cat bao-cao-kiem-thu-bao-mat.md >> "$GITHUB_STEP_SUMMARY"
+          printf '\n## Kết quả CI\n\n- Active DAST: %s\n- Passive DAST: %s\n- SAST: %s\n' \
+            "$ACTIVE_RESULT" "$PASSIVE_RESULT" "$SAST_RESULT" | tee -a bao-cao-kiem-thu-bao-mat.md "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
-        if: steps.generate.outputs.generated == 'true'
         with:
           name: security-report-${{ env.HEAD_SHA }}
           path: bao-cao-kiem-thu-bao-mat.md
           if-no-files-found: error
+      - name: Enforce security gate
+        run: |
+          [[ "$ACTIVE_RESULT" == success && "$PASSIVE_RESULT" == success && "$SAST_RESULT" == success ]]

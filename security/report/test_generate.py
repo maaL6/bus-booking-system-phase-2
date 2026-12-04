@@ -68,6 +68,22 @@ class ReportTest(unittest.TestCase):
                 generate.main()
             self.assertFalse(output.exists())
 
+    def test_run_id_uses_artifacts_from_the_current_run(self):
+        with tempfile.TemporaryDirectory() as workspace:
+            output = Path(workspace) / "report.md"
+            args = ["generate.py", "--repo", self.repo, "--sha", self.sha,
+                    "--output", str(output), "--run-id", "123"]
+            with (patch.object(sys, "argv", args),
+                  patch.object(generate, "latest_runs") as latest,
+                  patch.object(generate, "source_reports", return_value=[]) as sources):
+                generate.main()
+            latest.assert_not_called()
+            self.assertEqual(sources.call_count, 3)
+            for call in sources.call_args_list:
+                self.assertEqual(call.args[1]["id"], 123)
+                self.assertEqual(call.args[1]["head_sha"], self.sha)
+            self.assertIn(self.sha, output.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

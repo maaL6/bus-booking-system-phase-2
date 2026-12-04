@@ -173,6 +173,7 @@ def main():
     parser.add_argument("--repo", required=True, help="GitHub owner/repository")
     parser.add_argument("--sha", required=True, help="Full security branch commit SHA")
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--run-id", type=int, help="Use artifacts from this workflow run")
     parser.add_argument("--require-complete", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", args.repo, re.IGNORECASE):
@@ -180,7 +181,18 @@ def main():
     if not re.fullmatch(r"[a-f0-9]{40}", args.sha):
         parser.error("--sha must be a full 40-character SHA")
 
-    runs = latest_runs(args.repo, args.sha)
+    if args.run_id:
+        # Reusable workflows share their caller's run and artifact namespace. The
+        # caller checks out the security SHA in each scan, not the caller's SHA.
+        run = {
+            "id": args.run_id,
+            "head_sha": args.sha,
+            "status": "completed",
+            "html_url": f"https://github.com/{args.repo}/actions/runs/{args.run_id}",
+        }
+        runs = {name: run for name in WORKFLOWS}
+    else:
+        runs = latest_runs(args.repo, args.sha)
     if args.require_complete and any(
         name not in runs or runs[name]["status"] != "completed" for name in WORKFLOWS
     ):
