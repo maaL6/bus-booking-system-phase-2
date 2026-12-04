@@ -2,10 +2,8 @@ name: ZAP active scan
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '0 20 * * 0'
   push:
-    branches: [codex/zap-hosted-ci]
+    branches: [security]
 
 permissions:
   contents: read
@@ -46,7 +44,7 @@ jobs:
           path: target/surefire-reports/
           if-no-files-found: warn
           retention-days: 7
-  baseline:
+  active-scan:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -71,11 +69,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p zap-report
-          docker run -d --name zap-active --network host ghcr.io/zaproxy/zaproxy:stable zap.sh -daemon -host 127.0.0.1 -port 8090 -config api.disablekey=true
+          docker run -d --name zap-active --network host ghcr.io/zaproxy/zaproxy:2.17.1 zap.sh -daemon -host 127.0.0.1 -port 8090 -config api.disablekey=true
           for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:8090/JSON/core/view/version/ >/dev/null; then break; fi
             sleep 2
           done
+          curl -fsS http://127.0.0.1:8090/JSON/core/view/version/ >/dev/null
+          curl -fsS http://127.0.0.1:8090/JSON/pscan/action/disableAllScanners/ | python3 -c 'import json,sys; assert json.load(sys.stdin).get("Result") == "OK"'
           curl -fsS http://127.0.0.1:8086/v3/api-docs -o /tmp/openapi.json
           python3 -c 'import json; d=json.load(open("/tmp/openapi.json")); assert d.get("paths"), "OpenAPI has no paths"'
           # Disposable account on the isolated runner; email verification is performed in the test DB.
@@ -85,6 +85,9 @@ jobs:
           docker compose -f compose.yaml -f compose.dev.yaml --env-file /tmp/zap-ci.env exec -T postgres psql -U busbooking_user -d busbooking_dev_fresh -c "UPDATE users SET email_verified=true WHERE email='zap-ci@example.com'" >/dev/null
           token=$(curl -fsS -H 'Content-Type: application/json' --data "{\"email\":\"zap-ci@example.com\",\"password\":\"$password\"}" http://127.0.0.1:8080/api/auth/login | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
           echo "::add-mask::$token"
+          anonymous=$(curl -sS --noproxy '' -x http://127.0.0.1:8090 -o /dev/null -w '%{http_code}' http://127.0.0.1:8086/api/users/me)
+          echo "ZAP proxy GET /api/users/me without credentials: $anonymous"
+          test "$anonymous" = 401 || test "$anonymous" = 403
           # Restrict the header rule to this runner's temporary backend.
           curl -fsSG http://127.0.0.1:8090/JSON/replacer/action/addRule/ --data-urlencode 'description=temporary-ci-user' --data-urlencode 'enabled=true' --data-urlencode 'matchType=REQ_HEADER' --data-urlencode 'matchRegex=false' --data-urlencode 'matchString=Authorization' --data-urlencode "replacement=Bearer $token" --data-urlencode 'urlRegex=^http://127\.0\.0\.1:8086/.*' >/tmp/zap-rule.json
           python3 -c 'import json; d=json.load(open("/tmp/zap-rule.json")); assert d.get("Result") == "OK", d'
@@ -101,7 +104,7 @@ jobs:
           echo "Active scan ID: $scan_id"
           for i in $(seq 1 180); do
             status=$(curl -fsSG http://127.0.0.1:8090/JSON/ascan/view/status/ --data-urlencode "scanId=$scan_id" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')
-            echo "Active scan progress: $status%"
+            echo "Active scan progress (poll $i): $status%"
             if [ "$status" = 100 ]; then exit 0; fi
             sleep 10
           done
@@ -110,20 +113,49 @@ jobs:
       - name: Collect active scan report
         if: always()
         run: |
-          if docker inspect zap-active >/dev/null 2>&1; then
-            if [ -f /tmp/openapi.json ]; then python3 scripts/zap-coverage.py || echo 'Coverage collection failed'; fi
-            curl -fsS http://127.0.0.1:8090/OTHER/core/other/htmlreport/ -o zap-report/active-report.html || true
-            curl -fsS http://127.0.0.1:8090/OTHER/core/other/jsonreport/ -o zap-report/active-report.json || true
-            curl -fsS http://127.0.0.1:8090/JSON/ascan/view/scans/ -o zap-report/active-scans.json || true
-            docker rm -f zap-active
-          fi
+          set -euo pipefail
+          mkdir -p zap-report
+          docker inspect zap-active >/dev/null
+          python3 scripts/zap-coverage.py
+          curl -fsS http://127.0.0.1:8090/OTHER/core/other/htmlreport/ -o zap-report/active-report.html
+          curl -fsS http://127.0.0.1:8090/OTHER/core/other/jsonreport/ -o zap-report/active-report.json
+          curl -fsS http://127.0.0.1:8090/JSON/ascan/view/scans/ -o zap-report/active-scans.json
+      - name: Check scan results
+        run: |
+          python3 - <<'PYCODE'
+          import collections, json, sys
+          with open('zap-report/coverage.json') as f:
+              operations = json.load(f)['operations']
+          observed = sum(bool(row['observed']) for row in operations)
+          counts = collections.Counter()
+          for row in operations:
+              counts.update(row['observed'])
+          print(f'OpenAPI operations with observed traffic: {observed}/{len(operations)}')
+          print('Observed responses by authentication and status:', dict(sorted(counts.items())))
+          if not operations or observed * 10 < len(operations) * 9:
+              sys.exit('Less than 90% of OpenAPI operations have observed traffic')
+          with open('zap-report/active-report.json') as f:
+              report = json.load(f)
+          if 'site' not in report:
+              sys.exit('Invalid ZAP report: missing site')
+          alerts = [a for site in report['site'] for a in site.get('alerts', [])]
+          high = [a for a in alerts if int(a.get('riskcode', -1)) >= 3]
+          print(f'Alerts: {len(alerts)}; high risk: {len(high)}')
+          for alert in high:
+              print('High:', alert.get('pluginid'), alert.get('name'))
+          if high:
+              sys.exit('High-risk ZAP alerts found')
+          PYCODE
+      - name: Remove ZAP container
+        if: always()
+        run: docker rm -f zap-active || true
       - name: Upload ZAP report
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: zap-baseline-report
+          name: zap-active-report
           path: zap-report/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
       - name: Remove test stack
         if: always()
