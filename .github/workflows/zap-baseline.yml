@@ -65,7 +65,7 @@ jobs:
       - name: Start isolated stack
         run: docker compose -f compose.yaml -f compose.dev.yaml --env-file /tmp/zap-ci.env up -d --build --wait --wait-timeout 240
       - name: Run active OpenAPI scan against test backend
-        timeout-minutes: 32
+        timeout-minutes: 38
         run: |
           set -euo pipefail
           mkdir -p zap-report
@@ -100,17 +100,31 @@ jobs:
           bash scripts/zap-product-flow.sh
           curl -fsSG http://127.0.0.1:8090/JSON/openapi/action/importUrl/ --data-urlencode 'url=http://127.0.0.1:8086/v3/api-docs' > /tmp/zap-import.json
           python3 -c 'import json; d=json.load(open("/tmp/zap-import.json")); assert "importUrl" in d, d'
-          curl -fsSG http://127.0.0.1:8090/JSON/ascan/action/scan/ --data-urlencode 'url=http://127.0.0.1:8086' --data-urlencode 'recurse=true' > /tmp/zap-scan.json
-          scan_id=$(python3 -c 'import json; print(json.load(open("/tmp/zap-scan.json"))["scan"])')
-          echo "Active scan ID: $scan_id"
-          for i in $(seq 1 180); do
-            status=$(curl -fsSG http://127.0.0.1:8090/JSON/ascan/view/status/ --data-urlencode "scanId=$scan_id" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')
-            echo "Active scan progress (poll $i): $status%"
-            if [ "$status" = 100 ]; then exit 0; fi
-            sleep 10
-          done
-          echo 'Active scan timed out before completion' >&2
-          exit 1
+          run_scan() {
+            local target="$1" label="$2" scan_id status i
+            scan_id=$(curl -fsSG http://127.0.0.1:8090/JSON/ascan/action/scan/ --data-urlencode "url=$target" --data-urlencode 'recurse=true' | python3 -c 'import json,sys; print(json.load(sys.stdin)["scan"])')
+            echo "$label scan ID: $scan_id"
+            for i in $(seq 1 180); do
+              status=$(curl -fsSG http://127.0.0.1:8090/JSON/ascan/view/status/ --data-urlencode "scanId=$scan_id" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')
+              echo "$label scan progress (poll $i): $status%"
+              if [ "$status" = 100 ]; then return 0; fi
+              sleep 10
+            done
+            echo "$label scan timed out" >&2
+            return 1
+          }
+          run_scan http://127.0.0.1:8086 USER
+          python3 scripts/zap-coverage.py
+          mv zap-report/coverage.json zap-report/coverage-user.json
+          docker compose -f compose.yaml -f compose.dev.yaml --env-file /tmp/zap-ci.env exec -T postgres psql -v ON_ERROR_STOP=1 -U busbooking_user -d busbooking_dev_fresh -c "UPDATE users SET role_id=(SELECT id FROM roles WHERE name='ADMIN') WHERE email='zap-other@example.com'" >/dev/null
+          admin_token=$(cat /tmp/zap-other-token)
+          rm -f /tmp/zap-other-token
+          curl -fsSG http://127.0.0.1:8090/JSON/replacer/action/removeRule/ --data-urlencode 'description=temporary-ci-user' | python3 -c 'import json,sys; assert json.load(sys.stdin).get("Result") == "OK"'
+          curl -fsSG http://127.0.0.1:8090/JSON/replacer/action/addRule/ --data-urlencode 'description=temporary-ci-admin' --data-urlencode 'enabled=true' --data-urlencode 'matchType=REQ_HEADER' --data-urlencode 'matchRegex=false' --data-urlencode 'matchString=Authorization' --data-urlencode "replacement=Bearer $admin_token" --data-urlencode 'urlRegex=^http://127\.0\.0\.1:8086/.*' | python3 -c 'import json,sys; assert json.load(sys.stdin).get("Result") == "OK"'
+          admin=$(curl -sS --noproxy '' -x http://127.0.0.1:8090 -o /dev/null -w '%{http_code}' http://127.0.0.1:8086/api/admin/bookings)
+          echo "ZAP proxy GET /api/admin/bookings as ADMIN: $admin"
+          test "$admin" = 200
+          run_scan http://127.0.0.1:8086/api/admin ADMIN
       - name: Collect active scan report
         if: always()
         run: |

@@ -34,3 +34,6 @@ for method in GET DELETE; do
   test "$code" = 403
 done
 echo 'Product flow: trip search, details, booking, history and ownership checks passed'
+
+umask 077
+printf '%s' "$other_token" > /tmp/zap-other-token
