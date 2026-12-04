@@ -1,4 +1,4 @@
-name: ZAP baseline
+name: ZAP active scan
 
 on:
   workflow_dispatch:
@@ -66,15 +66,11 @@ jobs:
           rm /tmp/zap-key.pem
       - name: Start isolated stack
         run: docker compose -f compose.yaml -f compose.dev.yaml --env-file /tmp/zap-ci.env up -d --build --wait --wait-timeout 240
-      - name: Run passive baseline against gateway
-        run: |
-          mkdir -p zap-report
-          chmod 777 zap-report
-          docker run --rm --network host -v "$PWD/zap-report:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t http://localhost:8080/ -m 1 -T 3 -I -r report.html -J report.json
       - name: Run active OpenAPI scan against test backend
         timeout-minutes: 32
         run: |
           set -euo pipefail
+          mkdir -p zap-report
           docker run -d --name zap-active --network host ghcr.io/zaproxy/zaproxy:stable zap.sh -daemon -host 127.0.0.1 -port 8090 -config api.disablekey=true
           for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:8090/JSON/core/view/version/ >/dev/null; then break; fi
