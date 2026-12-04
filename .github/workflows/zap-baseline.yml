@@ -97,6 +97,7 @@ jobs:
           admin=$(curl -sS --noproxy '' -x http://127.0.0.1:8090 -o /dev/null -w '%{http_code}' http://127.0.0.1:8086/api/admin/bookings)
           echo "ZAP proxy GET /api/admin/bookings as USER: $admin"
           test "$admin" = 403
+          bash scripts/zap-product-flow.sh
           curl -fsSG http://127.0.0.1:8090/JSON/openapi/action/importUrl/ --data-urlencode 'url=http://127.0.0.1:8086/v3/api-docs' > /tmp/zap-import.json
           python3 -c 'import json; d=json.load(open("/tmp/zap-import.json")); assert "importUrl" in d, d'
           curl -fsSG http://127.0.0.1:8090/JSON/ascan/action/scan/ --data-urlencode 'url=http://127.0.0.1:8086' --data-urlencode 'recurse=true' > /tmp/zap-scan.json
