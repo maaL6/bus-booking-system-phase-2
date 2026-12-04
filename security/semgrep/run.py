@@ -168,15 +168,20 @@ def component_results(module, selectors, evidence):
     module_evidence = {"exit_code": result.returncode, "suites": {}}
     evidence["component_tests"][module] = module_evidence
     failures = []
+    expected = {}
     for selector in selectors:
-        test, _, methods = selector.partition("#")
+        selected_class, _, methods = selector.partition("#")
+        test = selected_class.partition("$")[0]
+        # Surefire aggregates JUnit nested-class cases in the enclosing XML report.
+        expected.setdefault(test, set()).update(filter(None, methods.split("+")))
+    for test, methods in expected.items():
         reports = [path for path in reports_dir.glob(f"TEST-*.{test}.xml")
                    if path.stat().st_mtime_ns >= started]
         if len(reports) != 1:
             raise InvalidEvidence(f"{module}: missing unique fresh JUnit report for {test}")
         cases = ET.parse(reports[0]).getroot().findall("testcase")
         names = {case.attrib["name"].partition("(")[0] for case in cases}
-        if not cases or (methods and names != set(methods.split("+"))):
+        if not cases or (methods and names != methods):
             raise InvalidEvidence(f"{module}: unexpected executed test selection for {test}")
         outcomes = module_evidence["suites"][test] = {}
         for case in cases:
