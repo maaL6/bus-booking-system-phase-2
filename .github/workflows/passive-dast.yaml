@@ -1,6 +1,11 @@
 name: Passive DAST
 
 on:
+  workflow_call:
+    inputs:
+      security_sha:
+        required: true
+        type: string
   push:
     branches:
       - 'security'
@@ -22,6 +27,7 @@ jobs:
     steps: &passive_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.security_sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify response assertions and evidence verdicts offline
@@ -91,6 +97,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.security_sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
@@ -123,6 +130,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.security_sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:

@@ -1,6 +1,11 @@
 name: SAST
 
 on:
+  workflow_call:
+    inputs:
+      security_sha:
+        required: true
+        type: string
   push:
     branches: [security]
     paths:
@@ -41,6 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.security_sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v6

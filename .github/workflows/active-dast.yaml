@@ -1,6 +1,11 @@
 name: Active DAST
 
 on:
+  workflow_call:
+    inputs:
+      security_sha:
+        required: true
+        type: string
   workflow_dispatch:
   push:
     branches: [security]
@@ -29,6 +34,8 @@ jobs:
       TEST_DB_PASSWORD: ci_test_password
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.security_sha || github.sha }}
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -49,6 +56,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.security_sha || github.sha }}
       - name: Create temporary test credentials
         run: |
           openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /tmp/zap-key.pem 2>/dev/null
