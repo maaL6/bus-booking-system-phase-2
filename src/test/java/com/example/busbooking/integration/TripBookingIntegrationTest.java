@@ -185,22 +185,35 @@ class TripBookingIntegrationTest {
                 .andExpect(status().isOk());
         mvc.perform(get("/api/users/me/bookings").header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.content[0].id").value(booking.id()));
-        mvc.perform(delete("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + otherPassengerToken))
-                .andExpect(status().isForbidden());
-        assertThat(jdbc.queryForObject("SELECT status FROM bookings WHERE id = ?", String.class, booking.id()))
-                .isEqualTo("CONFIRMED");
-        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId)).isEqualTo(2);
+        String bookingStatusQuery = "SELECT status FROM bookings WHERE id = ?";
+        String availableSeatsQuery = "SELECT available_seats FROM trips WHERE id = ?";
+        String bookingStatusBeforeDenial = jdbc.queryForObject(bookingStatusQuery, String.class, booking.id());
+        int seatsBeforeDenial = jdbc.queryForObject(availableSeatsQuery, Integer.class, tripId);
+        assertThat(bookingStatusBeforeDenial).isEqualTo("CONFIRMED");
+        assertThat(seatsBeforeDenial).isEqualTo(2);
+
+        MvcResult deniedCancellation = mvc.perform(delete("/api/bookings/" + booking.id())
+                        .header("Authorization", "Bearer " + otherPassengerToken))
+                .andExpect(status().isForbidden())
+                .andReturn();
+        String bookingStatusAfterDenial = jdbc.queryForObject(bookingStatusQuery, String.class, booking.id());
+        int seatsAfterDenial = jdbc.queryForObject(availableSeatsQuery, Integer.class, tripId);
+        assertThat(bookingStatusAfterDenial).isEqualTo(bookingStatusBeforeDenial);
+        assertThat(seatsAfterDenial).isEqualTo(seatsBeforeDenial);
+
         mvc.perform(delete("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
-        assertThat(jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId)).isEqualTo(4);
+        assertThat(jdbc.queryForObject(availableSeatsQuery, Integer.class, tripId)).isEqualTo(4);
         mvc.perform(delete("/api/bookings/" + booking.id()).header("Authorization", "Bearer " + token))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("BUSINESS_ERROR"));
-        String finalStatus = jdbc.queryForObject("SELECT status FROM bookings WHERE id = ?", String.class, booking.id());
-        int finalSeats = jdbc.queryForObject("SELECT available_seats FROM trips WHERE id = ?", Integer.class, tripId);
+        String finalStatus = jdbc.queryForObject(bookingStatusQuery, String.class, booking.id());
+        int finalSeats = jdbc.queryForObject(availableSeatsQuery, Integer.class, tripId);
         assertThat(finalStatus).isEqualTo("CANCELLED");
         assertThat(finalSeats).isEqualTo(4);
-        System.out.println("CLASSROOM_EVIDENCE cancellation is_cancelled=%b seats_after_repeat=%d".formatted(
-                "CANCELLED".equals(finalStatus), finalSeats));
+        System.out.println(("CLASSROOM_EVIDENCE cancellation is_cancelled=%b seats_after_repeat=%d"
+                + " denial_status=%d booking_status_unchanged=%b seats_before_denial=%d seats_after_denial=%d")
+                .formatted("CANCELLED".equals(finalStatus), finalSeats, deniedCancellation.getResponse().getStatus(),
+                        bookingStatusBeforeDenial.equals(bookingStatusAfterDenial), seatsBeforeDenial, seatsAfterDenial));
     }
 
     @Test

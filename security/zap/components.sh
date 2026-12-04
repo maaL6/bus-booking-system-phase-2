@@ -73,7 +73,8 @@ signal_fields = {
     ('DatabaseTimeoutIntegrationTest', 'connectionsCarryConfiguredTimeouts'):
         ('database_budget', ('lock_is_two_seconds', 'statement_is_three_seconds')),
     ('TripBookingIntegrationTest', 'bookingLifecyclePersistsValuesProtectsOwnershipAndRestoresSeats'):
-        ('cancellation', ('is_cancelled', 'seats_after_repeat')),
+        ('cancellation', ('is_cancelled', 'seats_after_repeat', 'denial_status',
+                          'booking_status_unchanged', 'seats_before_denial', 'seats_after_denial')),
     ('TripBookingIntegrationTest', 'departedTripStaysReadableButCannotBeBooked'):
         ('departure_cutoff', ('before_status', 'before_seats', 'before_bookings',
                               'at_status', 'at_seats', 'at_bookings',
