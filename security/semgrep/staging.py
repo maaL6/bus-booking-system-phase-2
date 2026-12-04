@@ -208,6 +208,11 @@ def verify_candidate(compose, evidence, signing_key):
     initial = (booking_count(), seats())
     write("POST", "/api/bookings", 401, label="anonymous booking", body=booking, error="UNAUTHORIZED")
     after_anonymous = (booking_count(), seats())
+    for actor in ("admin", "root"):
+        write("POST", "/api/bookings", 403, label=f"{actor} denied passenger-only booking",
+              actor=actor, body=booking, key=suffix, error="FORBIDDEN")
+    after_wrong_role = (booking_count(), seats())
+    denied_keys = query(compose, "SELECT count(*) FROM booking_idempotency WHERE idem_key = :'key';", key=suffix)
     now = int(time())
     for label, issuer, issued, expires in (
         ("expired fixture", "busbooking", now - 180, now - 60),
@@ -247,6 +252,7 @@ def verify_candidate(compose, evidence, signing_key):
     after_conflict = (booking_count(), seats())
     inventory_observations = {
         "one_row_and_one_reservation_created": after_creation == (1, 9),
+        "wrong_role_left_booking_seats_and_idempotency_unchanged": after_wrong_role == initial and denied_keys == "0",
         "same_intent_reused_booking": replay["id"] == booking_id,
         "retry_left_inventory_unchanged": after_creation == after_replay,
         "conflicting_intent_preserved_inventory_and_idempotency_record": (
@@ -424,7 +430,14 @@ def check_profiles(compose_base, evidence):
     def listeners(service):
         return {(int(port["published"]), int(port["target"])) for port in service.get("ports", ())}
 
+    trusted_peer = str(secure["backend"]["environment"]["TRUSTED_PROXY_REGEX"])
+    gateway_address = str(tls_gateway["networks"]["app"]["ipv4_address"])
     check(evidence, "P09", {
+        "backend_trusts_the_declared_gateway_peer": (
+            secure["backend"]["environment"]["FORWARD_HEADERS_STRATEGY"] == "native"
+            and re.fullmatch(trusted_peer, gateway_address) is not None
+            and re.fullmatch(trusted_peer, "192.0.2.1") is None
+        ),
         "normal_profile_publishes_only_http": listeners(normal_gateway) == {(8080, 8080)},
         "tls_overlay_publishes_only_tls": listeners(tls_gateway) == {(8443, 8443)},
         "tls_profile_uses_read_only_bundle": tls_gateway["environment"]["SPRING_PROFILES_ACTIVE"] == "tls"

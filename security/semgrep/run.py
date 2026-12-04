@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from time import time_ns
 
+from role_policy import admin_role_policy
 from staging import staging_results
 
 ASSIGNMENT = "82c2d32a42cdb037eb8f2451c284e52fd4c8cf56"
@@ -48,6 +49,9 @@ TESTS = (
     "+numericRoleValuesAre400AndNeverChangeTheTargetRole+dedicatedProfileUpdateDoesNotOverwriteConcurrentRoleOrReviveAnIneligibleUser",
     "TripBookingIntegrationTest#concurrentRequestsCannotOversellSeats+departedTripStaysReadableButCannotBeBooked",
     "BookingIdempotencyIntegrationTest#sameKeyFromTwoUsersCreatesTwoBookings+failedBookingDoesNotConsumeKey",
+    "AdminManagementIntegrationTest#readAndCreateRequireAdminRoleAndValidJwt",
+    "ForwardedClientIpIntegrationTest$TrustedPeer#rateLimitIsKeyedByForwardedClient",
+    "ForwardedClientIpIntegrationTest$UntrustedPeer#forwardedHeaderFromUntrustedPeerIsIgnored",
     "DatabaseTimeoutIntegrationTest#connectionsCarryConfiguredTimeouts",
 )
 GATEWAY_TESTS = (
@@ -238,6 +242,10 @@ def run(scenario, evidence):
     failures = [rule for rule, result in evidence["rule_tests"].items() if not result["passed"]]
     failures.extend(f"{item['rule_id']} at {item['path']}:{item['line']}" for item in scan["findings"])
     if scenario == "candidate":
+        evidence["phase"] = "admin route role policy"
+        decisions = evidence["admin_role_policy"] = admin_role_policy()
+        failures.extend(f"P05 role policy for {operation}" for operation, decision in decisions.items()
+                        if not decision["passed"])
         evidence["phase"] = "backend component checks"
         failures.extend(component_results(".", TESTS, evidence))
         evidence["phase"] = "gateway component checks"
