@@ -1,4 +1,4 @@
-# Kết quả kiểm thử bảo mật staging
+# Kết quả bảo mật
 
 Báo cáo ghi nhận kết quả trên commit `aad79a277f9af711b674ab4c43d6742b5c28b27e`.
 
