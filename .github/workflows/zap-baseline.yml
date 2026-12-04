@@ -124,6 +124,11 @@ jobs:
           admin=$(curl -sS --noproxy '' -x http://127.0.0.1:8090 -o /dev/null -w '%{http_code}' http://127.0.0.1:8086/api/admin/bookings)
           echo "ZAP proxy GET /api/admin/bookings as ADMIN: $admin"
           test "$admin" = 200
+          for resource in locations operators routes vehicles trips; do
+            code=$(curl -sS --noproxy '' -x http://127.0.0.1:8090 -o /dev/null -w '%{http_code}' "http://127.0.0.1:8086/api/admin/$resource")
+            echo "ADMIN list $resource: $code"
+            test "$code" = 200
+          done
           run_scan http://127.0.0.1:8086/api/admin ADMIN
       - name: Collect active scan report
         if: always()
@@ -132,6 +137,7 @@ jobs:
           mkdir -p zap-report
           docker inspect zap-active >/dev/null
           python3 scripts/zap-coverage.py
+          python3 scripts/zap-coverage-delta.py zap-report/coverage-user.json zap-report/coverage.json zap-report/coverage-admin.json
           curl -fsS http://127.0.0.1:8090/OTHER/core/other/htmlreport/ -o zap-report/active-report.html
           curl -fsS http://127.0.0.1:8090/OTHER/core/other/jsonreport/ -o zap-report/active-report.json
           curl -fsS http://127.0.0.1:8090/JSON/ascan/view/scans/ -o zap-report/active-scans.json
@@ -147,6 +153,14 @@ jobs:
               counts.update(row['observed'])
           print(f'OpenAPI operations with observed traffic: {observed}/{len(operations)}')
           print('Observed responses by authentication and status:', dict(sorted(counts.items())))
+          for filename, phase in [('coverage-user.json', 'USER and setup'), ('coverage-admin.json', 'ADMIN')]:
+              with open('zap-report/' + filename) as f:
+                  phase_rows = json.load(f)['operations']
+              print(f'{phase}: observed operations: {sum(bool(r["observed"]) for r in phase_rows)}')
+              for row in phase_rows:
+                  issues = {k: v for k, v in row['observed'].items() if k.endswith(':500') or k.endswith(':429')}
+                  if issues:
+                      print(f'{phase} {row["method"]} {row["path"]}: {issues}')
           if not operations or observed * 10 < len(operations) * 9:
               sys.exit('Less than 90% of OpenAPI operations have observed traffic')
           with open('zap-report/active-report.json') as f:

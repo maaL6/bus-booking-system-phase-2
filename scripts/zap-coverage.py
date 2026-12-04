@@ -34,13 +34,13 @@ while True:
         status = status_match.group(1) if status_match else 'no-response'
         for (verb, _), (pattern, counts) in operations.items():
             if method == verb and pattern.fullmatch(path):
-                counts[('user' if authenticated else 'unauthenticated') + ':' + status] += 1
+                counts[('bearer' if authenticated else 'unauthenticated') + ':' + status] += 1
                 break
     start += len(messages)
 
 rows = [{'method': method, 'path': path, 'observed': dict(counts)}
         for (method, path), (_, counts) in sorted(operations.items())]
 with open('zap-report/coverage.json', 'w', encoding='utf-8') as out:
-    json.dump({'note': 'Observed traffic only; user denotes a Bearer header, not proof of successful authorization.',
+    json.dump({'note': 'Observed traffic only; bearer denotes a Bearer header, not proof of successful authorization.',
                'operations': rows}, out, indent=2)
 print('OpenAPI operations:', len(rows), 'observed:', sum(bool(row['observed']) for row in rows))
