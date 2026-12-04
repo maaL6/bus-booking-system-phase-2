@@ -17,7 +17,7 @@ case "$module" in
             'TripBookingIntegrationTest#bookingLifecyclePersistsValuesProtectsOwnershipAndRestoresSeats+departedTripStaysReadableButCannotBeBooked'
             'PaginationIntegrationTest#bookingHistoryIsPagedNewestFirstAndOnlyContainsOwnBookings+adminBookingListCountsOnlyFilteredRows+adminTripListPagesTripsInEveryState'
             'BookingIdempotencyIntegrationTest#concurrentSameKeyCreatesExactlyOneBooking+replayAfterCancelReturnsCancelledBookingWithoutRebooking+sameKeyFromTwoUsersCreatesTwoBookings+sameKeyDifferentPayloadIs422'
-            'AdminManagementIntegrationTest#twoDifferentUsersCannotBookTheFinalSeat+confirmedBookingPreventsCancellationWithoutChangingAnything+adminBookingListIncludesMultipleUsersAndCombinesFiltersWithoutSecrets+readAndCreateRequireAdminRoleAndValidJwt+passengerBookingFunctionsKeepTheirUserOnlyRole+inventoryUsesTripCapacityAcrossTwoOrdinaryGroupReservations+bookingWaitsForCancellationAndCannotBookCancelledTrip'
+            'AdminManagementIntegrationTest#twoDifferentUsersCannotBookTheFinalSeat+confirmedBookingPreventsCancellationWithoutChangingAnything+adminBookingListIncludesMultipleUsersAndCombinesFiltersWithoutSecrets+readAndCreateRequireAdminRoleAndValidJwt+passengerBookingFunctionsKeepTheirUserOnlyRole+inventoryUsesTripCapacityAcrossTwoOrdinaryGroupReservations+bookingWaitsForCancellationAndCannotBookCancelledTrip+bothAdminRolesUseExistingBookingDetailAndCancellationWhileUserOwnershipRemainsEnforced'
             'DatabaseTimeoutIntegrationTest#connectionsCarryConfiguredTimeouts'
             'ForwardedClientIpIntegrationTest$TrustedPeer#rateLimitIsKeyedByForwardedClient'
             'ForwardedClientIpIntegrationTest$UntrustedPeer#forwardedHeaderFromUntrustedPeerIsIgnored'
@@ -64,6 +64,9 @@ signal_fields = {
         ('allocation', ('trip_capacity', 'confirmed_account_seats')),
     ('AdminManagementIntegrationTest', 'bookingWaitsForCancellationAndCannotBookCancelledTrip'):
         ('cancelled_trip', ('reservation_denied', 'cancelled', 'remaining_seats', 'booking_rows')),
+    ('AdminManagementIntegrationTest', 'bothAdminRolesUseExistingBookingDetailAndCancellationWhileUserOwnershipRemainsEnforced'):
+        ('privileged_cancellation', tuple(f'{role}_{field}' for role in ('admin', 'super_admin') for field in (
+            'cancel_status', 'booking_cancelled', 'seats_before', 'seats_after', 'repeat_status', 'seats_after_repeat'))),
     ('AuthServiceIntegrationTest', 'persistedChallengesStayBoundToTheirOwnAccount'):
         ('challenge_binding', ('mismatched_accepted', 'other_attempts')),
     ('AuthServiceIntegrationTest', 'smtpFailureKeepsRecoverablePendingAccountAndResendWorks'):

@@ -456,19 +456,49 @@ class AdminManagementIntegrationTest {
     }
 
     @Test void bothAdminRolesUseExistingBookingDetailAndCancellationWhileUserOwnershipRemainsEnforced() throws Exception {
-        Long id = createTrip();
-        for (Long actor : List.of(admin, superAdmin)) {
-            var booking = bookings.create(user, id, "Passenger", "0901234567", 1, null);
-            mvc.perform(get("/api/bookings/" + booking.getId()).header("Authorization", token(otherUser)))
+        Long tripId = createTrip();
+        String statusQuery = "SELECT status FROM bookings WHERE id = ?";
+        String seatsQuery = "SELECT available_seats FROM trips WHERE id = ?";
+        List<String> observations = new ArrayList<>();
+        for (var role : List.of(Map.entry("admin", admin), Map.entry("super_admin", superAdmin))) {
+            Long actor = role.getValue();
+            var booking = bookings.create(user, tripId, "Passenger", "0901234567", 1, null);
+            Long bookingId = booking.getId();
+            String path = "/api/bookings/" + bookingId;
+            assertThat(jdbc.queryForObject("SELECT user_id FROM bookings WHERE id = ?", Long.class, bookingId))
+                    .isEqualTo(user).isNotEqualTo(actor);
+            mvc.perform(get(path).header("Authorization", token(otherUser)))
                     .andExpect(status().isForbidden());
-            mvc.perform(delete("/api/bookings/" + booking.getId()).header("Authorization", token(otherUser)))
+            mvc.perform(delete(path).header("Authorization", token(otherUser)))
                     .andExpect(status().isForbidden());
-            mvc.perform(get("/api/bookings/" + booking.getId()).header("Authorization", token(actor)))
+            mvc.perform(get(path).header("Authorization", token(actor)))
                     .andExpect(status().isOk());
-            mvc.perform(delete("/api/bookings/" + booking.getId()).header("Authorization", token(actor)))
-                    .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
+            assertThat(jdbc.queryForObject(statusQuery, String.class, bookingId)).isEqualTo("CONFIRMED");
+            int seatsBefore = jdbc.queryForObject(seatsQuery, Integer.class, tripId);
+            assertThat(seatsBefore).isEqualTo(9);
+
+            int cancellationStatus = mvc.perform(delete(path).header("Authorization", token(actor)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"))
+                    .andReturn().getResponse().getStatus();
+            String storedStatus = jdbc.queryForObject(statusQuery, String.class, bookingId);
+            int seatsAfter = jdbc.queryForObject(seatsQuery, Integer.class, tripId);
+            assertThat(storedStatus).isEqualTo("CANCELLED");
+            assertThat(seatsAfter).isEqualTo(seatsBefore + 1);
+
+            int repeatStatus = mvc.perform(delete(path).header("Authorization", token(actor)))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("BUSINESS_ERROR"))
+                    .andReturn().getResponse().getStatus();
+            int seatsAfterRepeat = jdbc.queryForObject(seatsQuery, Integer.class, tripId);
+            assertThat(seatsAfterRepeat).isEqualTo(seatsAfter);
+            assertThat(jdbc.queryForObject(statusQuery, String.class, bookingId)).isEqualTo(storedStatus);
+            assertSeatInvariant(tripId, 10, 0);
+
+            observations.add(("%1$s_cancel_status=%2$d %1$s_booking_cancelled=%3$b %1$s_seats_before=%4$d"
+                    + " %1$s_seats_after=%5$d %1$s_repeat_status=%6$d %1$s_seats_after_repeat=%7$d")
+                    .formatted(role.getKey(), cancellationStatus, "CANCELLED".equals(storedStatus), seatsBefore,
+                            seatsAfter, repeatStatus, seatsAfterRepeat));
         }
-        assertSeatInvariant(id, 10, 0);
+        System.out.println("CLASSROOM_EVIDENCE privileged_cancellation " + String.join(" ", observations));
     }
 
     @Test void swaggerHasExactlyFiveAdminOperationsAndUsesExistingBearerScheme() throws Exception {
