@@ -1,0 +1,53 @@
+name: Security report
+
+on:
+  workflow_dispatch:
+    inputs:
+      head_sha:
+        description: Full commit SHA from the security branch
+        required: true
+        type: string
+  workflow_run:
+    workflows: [Active DAST, Passive DAST, SAST]
+    branches: [security]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: security-report-${{ github.event.workflow_run.head_sha || inputs.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha || inputs.head_sha }}
+      REPORT_EVENT: ${{ github.event_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Generate Markdown from completed scans
+        id: generate
+        run: |
+          args=()
+          if [[ "$REPORT_EVENT" == workflow_run ]]; then
+            args+=(--require-complete)
+          fi
+          python3 security/report/generate.py --repo "$GITHUB_REPOSITORY" \
+            --sha "$HEAD_SHA" --output bao-cao-kiem-thu-bao-mat.md "${args[@]}"
+          if [[ -f bao-cao-kiem-thu-bao-mat.md ]]; then
+            cat bao-cao-kiem-thu-bao-mat.md >> "$GITHUB_STEP_SUMMARY"
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: steps.generate.outputs.generated == 'true'
+        with:
+          name: security-report-${{ env.HEAD_SHA }}
+          path: bao-cao-kiem-thu-bao-mat.md
+          if-no-files-found: error
