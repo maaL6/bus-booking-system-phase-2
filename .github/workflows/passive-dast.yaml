@@ -1,4 +1,4 @@
-name: ZAP API security classroom
+name: Passive DAST
 
 on:
   push:

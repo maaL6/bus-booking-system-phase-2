@@ -1,10 +1,10 @@
-name: Semgrep API classroom
+name: SAST
 
 on:
   push:
     branches: [security]
     paths:
-      - '.github/workflows/semgrep-classroom.yml'
+      - '.github/workflows/sast.yaml'
       - 'security/semgrep/**'
   workflow_dispatch:
 

@@ -1,4 +1,4 @@
-name: ZAP active scan
+name: Active DAST
 
 on:
   workflow_dispatch:
