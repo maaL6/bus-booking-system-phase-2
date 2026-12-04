@@ -65,7 +65,27 @@ jobs:
           TEST_DB_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports['5432'] }}/busbooking_test
           TEST_DB_USERNAME: busbooking_test
           TEST_DB_PASSWORD: ci_component_fixture
-        run: python -B security/semgrep/run.py --scenario "$SCENARIO" --output "$RUNNER_TEMP/semgrep-evidence"
+        run: |
+          set +e
+          python -B security/semgrep/run.py --scenario "$SCENARIO" --output "$RUNNER_TEMP/semgrep-evidence"
+          status=$?
+          set -e
+          if [[ "$SCENARIO" == blocking || "$SCENARIO" == missing-evidence ]]; then
+            python - "$RUNNER_TEMP/semgrep-evidence/verdict.json" "$SCENARIO" "$status" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as source:
+              evidence = json.load(source)
+          scenario, status = sys.argv[2], int(sys.argv[3])
+          if scenario == 'blocking':
+              assert status == 1 and evidence['verdict'] == 'check failed'
+              assert evidence['phase'] == 'complete' and evidence['reasons']
+          else:
+              assert status == 2 and evidence['verdict'] == 'invalid'
+              assert 'Required rule test evidence is missing' in evidence['reasons']
+          PY
+          else
+            exit "$status"
+          fi
       - name: Retain sanitized evidence
         if: always()
         uses: actions/upload-artifact@v7
