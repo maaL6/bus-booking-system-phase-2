@@ -1,11 +1,14 @@
 package com.example.busbooking.security;
 
+import com.example.busbooking.cache.AppCacheProperties;
 import com.example.busbooking.exception.ApiErrorWriter;
 import com.example.busbooking.security.ratelimit.*;
 import jakarta.servlet.DispatcherType;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.*;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -20,14 +23,27 @@ import java.util.*;
 @Configuration
 @EnableConfigurationProperties(AuthRateLimitProperties.class)
 public class SecurityConfig {
+    /**
+     * Shared counters in {@code redis-app} when the application cache is enabled (the same switch,
+     * {@code app.cache.enabled}, that picks the no-op cache client); otherwise, as in tests and local
+     * runs without Redis, the in-memory limiter of this replica. The in-memory limiter is also the
+     * fallback while Redis is unreachable; after a Redis failure it is used for
+     * {@code app.cache.circuit-open-duration} before Redis is tried again.
+     */
     @Bean
-    public AuthRequestRateLimiter authRequestRateLimiter(AuthRateLimitProperties properties, Clock clock) {
-        return new AuthRequestRateLimiter(properties, clock);
+    public AuthRateLimiter authRateLimiter(AuthRateLimitProperties properties, Clock clock,
+            AppCacheProperties cache, ObjectProvider<StringRedisTemplate> redis) {
+        var inMemory = new AuthRequestRateLimiter(properties, clock);
+        if (!cache.isEnabled()) {
+            return inMemory;
+        }
+        return new RedisAuthRateLimiter(redis.getObject(), properties, inMemory,
+                cache.getCircuitOpenDuration(), System::nanoTime);
     }
 
     @Bean
     public SecurityFilterChain apiSecurity(HttpSecurity http, JwtService jwt, CurrentUserLoader users,
-            ApiErrorWriter errors, AuthRequestRateLimiter limiter,
+            ApiErrorWriter errors, AuthRateLimiter limiter,
             @Value("${springdoc.api-docs.enabled:false}") boolean docsEnabled,
             @Value("${auth.cors.enabled:true}") boolean corsEnabled,
             @Value("${auth.cors.allowed-origins:}") List<String> allowedOrigins) throws Exception {

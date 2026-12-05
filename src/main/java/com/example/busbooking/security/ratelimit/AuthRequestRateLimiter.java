@@ -3,7 +3,12 @@ package com.example.busbooking.security.ratelimit;
 import java.time.*;
 import java.util.*;
 
-public final class AuthRequestRateLimiter {
+/**
+ * In-memory {@link AuthRateLimiter}: counts per JVM, so with N replicas the effective limit is N times
+ * the quota. Used on its own when the application cache is disabled, and as the per-replica fallback of
+ * {@link RedisAuthRateLimiter} while {@code redis-app} is unreachable.
+ */
+public final class AuthRequestRateLimiter implements AuthRateLimiter {
     private final AuthRateLimitProperties properties;
     private final Clock clock;
     // Insertion order is creation order: an expired window is removed before its key is put back.
@@ -16,6 +21,7 @@ public final class AuthRequestRateLimiter {
         this.clock = clock;
     }
 
+    @Override
     public synchronized Decision consume(String remoteAddress, String path) {
         int quota = properties.quota(path);
         if (quota == 0) { return new Decision(true, 0); }
@@ -48,7 +54,6 @@ public final class AuthRequestRateLimiter {
         return Math.max(1, (Duration.between(now, end).toMillis() + 999) / 1000);
     }
 
-    public record Decision(boolean allowed, long retryAfterSeconds) { }
     private record Key(String address, String path) { }
     private static final class Window {
         private final Instant endsAt;

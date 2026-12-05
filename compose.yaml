@@ -78,6 +78,8 @@ services:
 
   # Application read/principal cache; only on the data network (isolated from redis-edge).
   # Pure cache-aside: no persistence; evicts LRU/TTL keys cleanly instead of returning -OOM.
+  # Also holds the backend's shared auth rate-limit counters (ratelimit:auth:*); allkeys-lru may evict
+  # one early, giving that client a fresh window (accepted: the gateway limit is the first layer).
   redis-app:
     image: redis:7.4
     restart: unless-stopped
@@ -155,6 +157,8 @@ services:
       AUTH_BCRYPT_MAX_CONCURRENT: ${AUTH_BCRYPT_MAX_CONCURRENT:-4}
       AUTH_BCRYPT_ACQUIRE_TIMEOUT_MS: ${AUTH_BCRYPT_ACQUIRE_TIMEOUT_MS:-100}
 
+      # Also selects where the auth rate limit counts: redis-app (shared by all replicas) when true,
+      # in memory per replica when false; a redis-app outage falls back to in memory per replica.
       APP_CACHE_ENABLED: ${APP_CACHE_ENABLED:-true}
       REDIS_APP_HOST: redis-app
       REDIS_APP_PORT: 6379

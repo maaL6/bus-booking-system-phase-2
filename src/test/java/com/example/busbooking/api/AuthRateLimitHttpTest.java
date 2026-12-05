@@ -2,6 +2,8 @@ package com.example.busbooking.api;
 
 import com.example.busbooking.business.service.AuthService;
 import com.example.busbooking.domain.exception.InvalidCredentialsException;
+import com.example.busbooking.security.ratelimit.AuthRateLimiter;
+import com.example.busbooking.security.ratelimit.AuthRequestRateLimiter;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -24,6 +26,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class AuthRateLimitHttpTest {
     private static final AtomicInteger IPS = new AtomicInteger();
     @Autowired MockMvc mvc;
+    @Autowired AuthRateLimiter limiter;
     @MockitoBean AuthService auth;
     private String ip;
     private static final String BODY = "{\"email\":\"hoang@example.com\",\"password\":\"Password123\"}";
@@ -32,6 +35,12 @@ class AuthRateLimitHttpTest {
     void setup() {
         ip = "192.0.2." + IPS.incrementAndGet();
         when(auth.login(any())).thenThrow(new InvalidCredentialsException());
+    }
+
+    @Test
+    void withoutTheAppCacheTheInMemoryLimiterIsUsed() {
+        // The test profile sets app.cache.enabled=false, like a local run without redis-app.
+        assertThat(limiter).isInstanceOf(AuthRequestRateLimiter.class);
     }
 
     @Test
