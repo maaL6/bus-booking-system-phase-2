@@ -1,0 +1,67 @@
+# Override for the repo's compose.yaml: resource limits and load-test switches only.
+# CPU budget: 4.0 in total, the same total as compose.init.yaml:
+#   postgres 2.0 | backend 2 x 0.55 | gateway 0.45 | redis-app 0.1 | redis-edge 0.05 | rabbitmq 0.2 | worker 0.1
+# RabbitMQ and the worker are not on any measured request path, but they do not start with less than this.
+# Backend heap totals 1 GiB (2 x 512 MiB), the same as the single init backend.
+services:
+  postgres:
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2g
+
+  backend:
+    environment:
+      # All load comes from one address: the auth limiter would refuse the test itself.
+      AUTH_RATE_LOGIN_LIMIT: "1000000"
+      AUTH_RATE_REGISTER_LIMIT: "1000000"
+      AUTH_RATE_VERIFY_LIMIT: "1000000"
+      AUTH_RATE_RESEND_LIMIT: "1000000"
+      JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh -Xmx512m"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.55"
+          memory: 896m
+
+  gateway:
+    environment:
+      GATEWAY_RATE_LIMIT_ENABLED: "false"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.45"
+          memory: 512m
+
+  redis-app:
+    deploy:
+      resources:
+        limits:
+          cpus: "0.1"
+          memory: 192m
+
+  redis-edge:
+    deploy:
+      resources:
+        limits:
+          cpus: "0.05"
+          memory: 96m
+
+  rabbitmq:
+    deploy:
+      resources:
+        limits:
+          cpus: "0.2"
+          memory: 640m
+
+  worker:
+    environment:
+      JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh -Xmx256m"
+    deploy:
+      resources:
+        limits:
+          # Start-up allowance only: stack.sh lowers it to 0.1 once the worker is healthy (the JVM cannot
+          # start within its health check on 0.1 CPU). The measured budget counts 0.1.
+          cpus: "1.0"
+          memory: 384m

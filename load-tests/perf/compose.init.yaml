@@ -1,0 +1,66 @@
+# Load-test stack for the init commit (cc0ac24). Standalone: it does not use that commit's compose.yaml,
+# so limits, ports and names are under the harness's control. Image built by stack.sh from a git worktree.
+# CPU budget: 4.0 in total (postgres 2.0 + backend 2.0), the same total as compose.current.yaml.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: busbooking_dev_fresh
+      POSTGRES_USER: busbooking_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD_required}
+    volumes:
+      - perf_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U busbooking_user -d busbooking_dev_fresh"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2g
+
+  backend:
+    image: busbooking-backend:init
+    ports:
+      - "8086:8085"
+    environment:
+      SPRING_PROFILES_ACTIVE: dev
+      DB_URL: jdbc:postgresql://postgres:5432/busbooking_dev_fresh
+      DB_USERNAME: busbooking_user
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD_required}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET_required}
+      EMAIL_OTP_SECRET: ${EMAIL_OTP_SECRET:?EMAIL_OTP_SECRET_required}
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      SMTP_AUTH: "false"
+      SMTP_STARTTLS: "false"
+      SMTP_FROM: no-reply@busbooking.local
+      BOOTSTRAP_SUPER_ADMIN_ENABLED: "false"
+      # All load comes from one address: the auth limiter would refuse the test itself.
+      AUTH_RATE_LOGIN_LIMIT: "1000000"
+      AUTH_RATE_REGISTER_LIMIT: "1000000"
+      AUTH_RATE_VERIFY_LIMIT: "1000000"
+      AUTH_RATE_RESEND_LIMIT: "1000000"
+      JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh -Xmx1g"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # The init image has no health endpoint and no curl: probe the port with bash.
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8085'"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1536m
+
+  mailpit:
+    image: axllent/mailpit:v1.32.0
+
+volumes:
+  perf_data:
