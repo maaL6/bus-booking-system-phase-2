@@ -1,6 +1,7 @@
 package com.example.busbooking.exception;
 
 import org.slf4j.Logger;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.transaction.CannotCreateTransactionException;
@@ -57,7 +58,21 @@ public final class DatabaseBusy {
     }
 
     private static boolean matchesThroughCause(Throwable error) {
-        return error instanceof jakarta.persistence.PersistenceException
-                && error.getCause() instanceof org.hibernate.QueryTimeoutException;
+        return (error instanceof jakarta.persistence.PersistenceException
+                        && error.getCause() instanceof org.hibernate.QueryTimeoutException)
+                || isPoolTimeoutOutsideTransaction(error);
+    }
+
+    /**
+     * A repository call that runs outside a transaction takes its connection inside Hibernate, so an
+     * exhausted pool (or a database that is down) is not a CannotCreateTransactionException but
+     * DataAccessResourceFailureException -> org.hibernate JDBCConnectionException -> Hikari's
+     * SQLTransientConnectionException. Only that exact chain qualifies: other resource failures, such as a
+     * connection that breaks in the middle of a statement, stay 500.
+     */
+    private static boolean isPoolTimeoutOutsideTransaction(Throwable error) {
+        return error instanceof DataAccessResourceFailureException
+                && error.getCause() instanceof org.hibernate.exception.JDBCConnectionException acquire
+                && acquire.getCause() instanceof java.sql.SQLTransientConnectionException;
     }
 }

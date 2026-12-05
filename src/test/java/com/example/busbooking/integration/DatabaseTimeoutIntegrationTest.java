@@ -268,6 +268,17 @@ class DatabaseTimeoutIntegrationTest {
     }
 
     @Test
+    void tripDetailWithExhaustedPoolFailsFastWith503() throws Exception {
+        // GET /api/trips/{id} reads outside a transaction, so the pool timeout does not arrive as
+        // CannotCreateTransactionException but as DataAccessResourceFailureException: still 503, never 500.
+        Timed<MockHttpServletResponse> response =
+                withPoolExhausted(() -> mvc.perform(get("/api/trips/999999")).andReturn().getResponse());
+
+        assertServiceBusy(response.value());
+        assertThat(response.ms()).as("response time (ms)").isLessThan(POOL_WAIT_BOUND_MS);
+    }
+
+    @Test
     void authenticatedBookingWithExhaustedPoolFailsFastWith503() throws Exception {
         // The JWT filter loads the user from the database before the request reaches a controller,
         // so a busy pool must be answered at the filter boundary too: 503, never 401 or 500.
