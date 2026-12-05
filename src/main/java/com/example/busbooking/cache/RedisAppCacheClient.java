@@ -7,8 +7,7 @@ import com.example.busbooking.security.AuthenticatedPrincipal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
-import org.springframework.data.redis.core.RedisOperations;
-import org.springframework.data.redis.core.SessionCallback;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -269,6 +268,26 @@ final class RedisAppCacheClient implements AppCacheClient, AutoCloseable {
     }
 
     /**
+     * KEYS: the version keys, then optionally one key to delete. ARGV[1] version TTL in ms, ARGV[2] number
+     * of version keys. One atomic call on the shared connection.
+     *
+     * <p>Not a pipeline or MULTI: without a connection pool, Spring Data Redis opens a dedicated
+     * connection (TCP connect plus AUTH handshake) for each of those, which made every booking pay for
+     * a new Redis connection while still holding its JDBC connection.
+     */
+    static final RedisScript<Long> INVALIDATE_SCRIPT = RedisScript.of("""
+            local versions = tonumber(ARGV[2])
+            for i = 1, versions do
+              redis.call('INCR', KEYS[i])
+              redis.call('PEXPIRE', KEYS[i], ARGV[1])
+            end
+            for i = versions + 1, #KEYS do
+              redis.call('DEL', KEYS[i])
+            end
+            return versions
+            """, Long.class);
+
+    /**
      * Always attempted, whatever the breaker state: a skipped invalidation leaves the other replica
      * serving a stale entry until its TTL (for a principal, stale roles).
      *
@@ -300,20 +319,12 @@ final class RedisAppCacheClient implements AppCacheClient, AutoCloseable {
     private void invalidateNow(String op, List<String> versionKeys, String deleteKey) {
         Duration versionTtl = properties.getVersionTtl();
         try {
-            redis.executePipelined(new SessionCallback<Object>() {
-                @Override
-                @SuppressWarnings({"unchecked", "rawtypes"})
-                public Object execute(RedisOperations operations) {
-                    for (String versionKey : versionKeys) {
-                        operations.opsForValue().increment(versionKey);
-                        operations.expire(versionKey, versionTtl);
-                    }
-                    if (deleteKey != null) {
-                        operations.delete(deleteKey);
-                    }
-                    return null;
-                }
-            });
+            List<String> keys = new ArrayList<>(versionKeys);
+            if (deleteKey != null) {
+                keys.add(deleteKey);
+            }
+            redis.execute(INVALIDATE_SCRIPT, keys,
+                    Long.toString(versionTtl.toMillis()), Integer.toString(versionKeys.size()));
             circuitBreaker.recordBypassSuccess();
         } catch (RuntimeException error) {
             circuitBreaker.recordBypassFailure(op, error);

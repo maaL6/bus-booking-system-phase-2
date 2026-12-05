@@ -11,7 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.data.redis.core.RedisOperations;
-import org.springframework.data.redis.core.SessionCallback;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -184,10 +184,26 @@ class RedisAppCacheClientTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void invalidationIsOneScriptCallAndNeverAPipeline() {
+        // A pipeline (or MULTI) makes Spring Data Redis open a dedicated connection for every call when no
+        // pool is configured: one TCP connect and AUTH handshake per booking. A script runs on the shared one.
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        RedisAppCacheClient client = new RedisAppCacheClient(
+                redis, objectMapper, defaultProps(), newBreaker(), new QueuedExecutor());
+
+        client.afterCommitInvalidateTripSeats(5L);
+
+        verify(redis, times(1)).execute(any(RedisScript.class), anyList(), any(Object[].class));
+        verify(redis, never()).executePipelined(any(org.springframework.data.redis.core.SessionCallback.class));
+        verify(redis, never()).executePipelined(any(org.springframework.data.redis.core.RedisCallback.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void invalidationFailuresNeverPropagateAndEveryInvalidationReachesRedis() {
         // No read ever happens here, so the breaker is only touched by the invalidations themselves.
         StringRedisTemplate brokenRedis = mock(StringRedisTemplate.class);
-        when(brokenRedis.executePipelined(any(SessionCallback.class)))
+        when(brokenRedis.execute(any(RedisScript.class), anyList(), any(Object[].class)))
                 .thenThrow(new QueryTimeoutException("Redis timed out"));
         AppCacheCircuitBreaker breaker = newBreaker();
         QueuedExecutor background = new QueuedExecutor();
@@ -204,12 +220,12 @@ class RedisAppCacheClientTest {
 
         // The first two ran on the caller while CLOSED and opened the breaker; the other three were
         // handed to the background executor instead of making the caller wait.
-        verify(brokenRedis, times(2)).executePipelined(any(SessionCallback.class));
+        verify(brokenRedis, times(2)).execute(any(RedisScript.class), anyList(), any(Object[].class));
         assertThat(breaker.state()).isEqualTo(AppCacheCircuitBreaker.State.OPEN);
         assertThat(background.tasks).hasSize(3);
 
         background.runAll();
-        verify(brokenRedis, times(5)).executePipelined(any(SessionCallback.class));
+        verify(brokenRedis, times(5)).execute(any(RedisScript.class), anyList(), any(Object[].class));
         assertThat(breaker.state()).isEqualTo(AppCacheCircuitBreaker.State.OPEN);
     }
 
@@ -254,7 +270,7 @@ class RedisAppCacheClientTest {
     @SuppressWarnings("unchecked")
     void backgroundInvalidationFailureDoesNotPropagateAndIsReportedToTheBreaker() {
         StringRedisTemplate brokenRedis = mock(StringRedisTemplate.class);
-        when(brokenRedis.executePipelined(any(SessionCallback.class)))
+        when(brokenRedis.execute(any(RedisScript.class), anyList(), any(Object[].class)))
                 .thenThrow(new QueryTimeoutException("Redis timed out"));
         AtomicLong nowNanos = new AtomicLong(1_000_000_000L);
         List<String> warns = new ArrayList<>();
@@ -266,12 +282,12 @@ class RedisAppCacheClientTest {
                 brokenRedis, objectMapper, defaultProps(), breaker, background);
 
         client.afterCommitInvalidatePrincipal(7L);
-        verify(brokenRedis, never()).executePipelined(any(SessionCallback.class));
+        verify(brokenRedis, never()).execute(any(RedisScript.class), anyList(), any(Object[].class));
 
         nowNanos.addAndGet(Duration.ofSeconds(11).toNanos()); // past the WARN rate limit
         background.runAll();
 
-        verify(brokenRedis, times(1)).executePipelined(any(SessionCallback.class));
+        verify(brokenRedis, times(1)).execute(any(RedisScript.class), anyList(), any(Object[].class));
         assertThat(breaker.state()).isEqualTo(AppCacheCircuitBreaker.State.OPEN);
         assertThat(warns.getLast()).contains("op=principal.invalidate").contains("state=OPEN");
     }
@@ -317,7 +333,7 @@ class RedisAppCacheClientTest {
         }
         TransactionSynchronizationManager.clearSynchronization();
 
-        verify(redis, never()).executePipelined(any(SessionCallback.class));
+        verify(redis, never()).execute(any(RedisScript.class), anyList(), any(Object[].class));
         assertThat(breaker.state()).isEqualTo(AppCacheCircuitBreaker.State.OPEN);
     }
 
@@ -369,7 +385,7 @@ class RedisAppCacheClientTest {
         CountDownLatch redisCalled = new CountDownLatch(1);
         AtomicReference<Thread> redisCaller = new AtomicReference<>();
         StringRedisTemplate hungRedis = mock(StringRedisTemplate.class);
-        when(hungRedis.executePipelined(any(SessionCallback.class))).thenAnswer(inv -> {
+        when(hungRedis.execute(any(RedisScript.class), anyList(), any(Object[].class))).thenAnswer(inv -> {
             redisCaller.set(Thread.currentThread());
             redisCalled.countDown();
             redisReleased.await(10, TimeUnit.SECONDS); // a black-holed Redis
@@ -592,10 +608,19 @@ class RedisAppCacheClientTest {
                 return store.remove(inv.getArgument(0)) != null;
             });
 
-            when(redis.executePipelined(any(SessionCallback.class))).thenAnswer(inv -> {
-                SessionCallback<Object> cb = inv.getArgument(0);
-                cb.execute(pipelineOps);
-                return List.of();
+            // Model of the invalidation script: INCR + PEXPIRE for the first ARGV[2] keys, DEL for the rest.
+            when(redis.execute(any(RedisScript.class), anyList(), any(Object[].class))).thenAnswer(inv -> {
+                List<String> keys = inv.getArgument(1);
+                int versionKeys = Integer.parseInt(inv.getArgument(3, String.class));
+                for (int i = 0; i < keys.size(); i++) {
+                    if (i < versionKeys) {
+                        pipeValueOps.increment(keys.get(i));
+                        pipelineOps.expire(keys.get(i), Duration.ofMillis(Long.parseLong(inv.getArgument(2, String.class))));
+                    } else {
+                        pipelineOps.delete(keys.get(i));
+                    }
+                }
+                return (long) versionKeys;
             });
             Mockito.lenient().when(valueOps.get(anyString())).thenAnswer(inv -> store.get(inv.getArgument(0)));
             return redis;
