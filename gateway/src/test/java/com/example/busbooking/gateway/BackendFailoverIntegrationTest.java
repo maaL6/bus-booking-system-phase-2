@@ -112,6 +112,35 @@ class BackendFailoverIntegrationTest {
         assertThat(stub1.requests().size() + stub2.requests().size()).isEqualTo(1);
     }
 
+    /**
+     * The route timeout applies per attempt, not to the whole request: a replica that dies late (before any
+     * header) leaves the next replica a full timeout, so its own 503 SERVICE_BUSY still reaches the client
+     * instead of a gateway 504. Here the two attempts take 8 s together, more than catalog-read's 6 s.
+     */
+    @Test
+    void eachGetFailoverAttemptGetsAFullRouteTimeout() {
+        // Round robin over two replicas: the request after the priming one starts on the other replica.
+        assertThat(http.get("/api/locations").statusCode()).isEqualTo(200);
+        StubBackend first = stub1.requests().isEmpty() ? stub1 : stub2;
+        StubBackend second = first == stub1 ? stub2 : stub1;
+        stub1.reset();
+        stub2.reset();
+        first.respond("GET", "/api/trips/5", StubResponse.dropConnection().withDelay(Duration.ofSeconds(4)));
+        second.respond("GET", "/api/trips/5", StubResponse.json(503, "{\"error\":\"SERVICE_BUSY\"}")
+                .withHeader("Retry-After", "1").withDelay(Duration.ofSeconds(4)));
+
+        long started = System.nanoTime();
+        HttpResponse<String> response = http.get("/api/trips/5");
+        Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
+
+        assertThat(response.statusCode()).isEqualTo(503);
+        assertThat(response.body()).isEqualTo("{\"error\":\"SERVICE_BUSY\"}");
+        assertThat(response.headers().allValues("Retry-After")).containsExactly("1");
+        assertThat(first.requests()).hasSize(1);
+        assertThat(second.requests()).hasSize(1);
+        assertThat(elapsed).isGreaterThanOrEqualTo(Duration.ofMillis(7900));
+    }
+
     @Test
     void postIsNeverRetriedEvenWhenSelectedBackendDropsConnection() {
         stub1.respond("POST", "/api/bookings", StubResponse.dropConnection());

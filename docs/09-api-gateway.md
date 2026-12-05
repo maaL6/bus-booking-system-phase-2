@@ -24,16 +24,16 @@ ID route là hợp đồng: các bước sau (kiểm JWT, rate limit) gắn filt
 
 | ID | Phương thức và đường dẫn | Body tối đa | Bắt buộc JSON | Cần JWT | Timeout phản hồi |
 |---|---|---|---|---|---|
-| `catalog-read` | `GET /api/trips`, `/api/trips/{id}`, `/api/locations` | 0 | — | — | 3 s |
+| `catalog-read` | `GET /api/trips`, `/api/trips/{id}`, `/api/locations` | 0 | — | — | 6 s |
 | `auth-register` | `POST /api/auth/register` | 4 KB | có | — | 10 s |
 | `auth-login` | `POST /api/auth/login` | 4 KB | có | — | 10 s |
 | `auth-verify-email` | `POST /api/auth/verify-email` | 4 KB | có | — | 10 s |
 | `auth-resend-verification` | `POST /api/auth/resend-verification` | 4 KB | có | — | 10 s |
-| `self-read` | `GET /api/auth/me`, `/api/users/me`, `/api/users/me/bookings` | 0 | — | có | 3 s |
-| `self-update` | `PUT /api/users/me` | 4 KB | có | có | 3 s |
-| `booking-create` | `POST /api/bookings` | 4 KB | có | có | 5 s |
-| `booking-read-cancel` | `GET`, `DELETE /api/bookings/{id}` | 0 | — | có | 5 s |
-| `admin` | `GET`, `POST`, `PUT`, `DELETE /api/admin/**` | 16 KB | có, với `POST`/`PUT` | có | 5 s |
+| `self-read` | `GET /api/auth/me`, `/api/users/me`, `/api/users/me/bookings` | 0 | — | có | 6 s |
+| `self-update` | `PUT /api/users/me` | 4 KB | có | có | 7 s |
+| `booking-create` | `POST /api/bookings` | 4 KB | có | có | 8 s |
+| `booking-read-cancel` | `GET`, `DELETE /api/bookings/{id}` | 0 | — | có | 8 s |
+| `admin` | `GET`, `POST`, `PUT`, `DELETE /api/admin/**` | 16 KB | có, với `POST`/`PUT` | có | 8 s |
 | `docs` (tùy chọn) | `GET /swagger-ui/**`, `/swagger-ui.html`, `/v3/api-docs`, `/v3/api-docs/**` | 0 | — | — | 5 s |
 
 - Route `docs` là route thứ 11, **chỉ tồn tại** khi `GATEWAY_DOCS_ENABLED=true` (khai báo trong `GatewayApplication`, không nằm trong `application.yaml`). Mặc định nó không có, nên các đường dẫn tài liệu trả `404`. Khi bật, nó có cùng filter với `catalog-read`, dựng bằng chính các filter factory đó: `MaxBodySize=0` và `EdgeRateLimit=ip, 20, 40, 1` (mục 9.6).
@@ -55,6 +55,20 @@ ID route là hợp đồng: các bước sau (kiểm JWT, rate limit) gắn filt
 | Khoảng lặng tối đa trên kết nối client (không đọc, không ghi byte nào) | 30 s | `server.netty.idle-timeout` |
 
 Nếu backend đã gửi header rồi ngừng gửi body quá 30 s, phản hồi đã bắt đầu nên không thể trả lỗi JSON: gateway đóng cả kết nối tới backend lẫn kết nối tới client. Client thấy status và header của backend (thường là `200`), sau đó kết nối bị đóng trước khi nhận đủ số byte của `Content-Length` (hoặc trước chunk kết thúc), tức là phải coi phản hồi là hỏng. Gateway ghi một dòng access log WARN với `reason=UPSTREAM_TIMEOUT`.
+
+**Ngân sách timeout.** Khi quá tải, backend tự trả `503 SERVICE_BUSY` kèm `Retry-After: 1`; timeout phản hồi của mỗi route phải lớn hơn thời gian xấu nhất backend cần để trả lời route đó cộng 1 s, nếu không gateway cắt ngang và client nhận `504` thay vì `503`. Thời gian xấu nhất được tính theo mặc định của backend (`src/main/resources/application.properties`): mỗi lần lấy connection chờ tối đa `DB_POOL_TIMEOUT_MS` (1 s); một câu lệnh mỗi request chạy tối đa `DB_STATEMENT_TIMEOUT_MS` (2 s, chờ khóa dừng sớm hơn ở `DB_LOCK_TIMEOUT_MS` 1,5 s); các lệnh Redis cache (đọc/ghi principal và dữ liệu, invalidate sau commit) tối đa 0,9 s; đăng nhập và đăng ký thêm chờ bulkhead BCrypt 0,1 s và 1 s băm (ước lượng); đặt/hủy vé thêm cửa sổ retry deadlock `BOOKING_TRANSIENT_RETRY_MAX_ELAPSED_MS` (2 s). Số lần lấy connection tính cả lần JWT filter đọc user, xảy ra mỗi khi có Bearer token (kể cả trên route công khai).
+
+| Route | Lần lấy connection | Thêm | Xấu nhất ở backend | Timeout |
+|---|---|---|---|---|
+| `catalog-read`, `self-read`, `auth-verify-email`, `auth-resend-verification` | 2 | — | 4,9 s | 6 s (`auth-*`: 10 s) |
+| `self-update` | 3 | — | 5,9 s | 7 s |
+| `auth-login` | 2 | BCrypt | 6,0 s | 10 s |
+| `auth-register` | 4 | BCrypt | 8,0 s | 10 s |
+| `booking-create`, `booking-read-cancel` | 2 | cửa sổ retry | 6,9 s | 8 s |
+| `admin` (đổi vai trò: 4 lần) | 4 | — | 6,9 s | 8 s |
+| `docs` | 1 | — | 3,9 s | 5 s |
+
+Mô hình giả định mỗi request có tối đa một câu lệnh chạy gần tới `statement_timeout` (câu lệnh đầu tiên quá hạn kết thúc request bằng `503`), và chỉ đúng khi đăng ký dùng outbox bất đồng bộ (`AUTH_VERIFICATION_ASYNC_OUTBOX=true`, như trong Compose); gửi SMTP đồng bộ không nằm trong ngân sách. Mỗi lần failover `GET` sang replica khác có trọn một timeout riêng, nên tổng thời gian client chờ một `GET` có thể tới số lần thử nhân timeout. `RouteTimeoutBudgetTest` (gateway) đọc `application.yaml`, `application.properties` của backend và `compose.yaml`, tính lại bảng trên và báo lỗi khi một giá trị bị đổi làm vỡ bất đẳng thức. Test chỉ thấy giá trị mặc định: tăng `DB_*_TIMEOUT_MS` hoặc `BOOKING_TRANSIENT_RETRY_MAX_ELAPSED_MS` qua biến môi trường lúc triển khai thì phải tăng timeout route tương ứng.
 
 **Giới hạn đã biết.** `server.netty.idle-timeout` chỉ chặn khoảng lặng từ 30 s trở lên. Bộ đếm được đặt lại sau mỗi lần đọc, nên một client gửi một byte mỗi 29 s không bao giờ bị cắt. Hiện chưa có giới hạn tổng thời gian cho việc client gửi header nhỏ giọt hoặc gửi body chậm. Việc này cần một giới hạn ở tầng kết nối đặt trước gateway (load balancer, reverse proxy), hoặc được bổ sung ở một pha sau.
 
