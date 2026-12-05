@@ -225,7 +225,8 @@ sequenceDiagram
    - [RabbitOutboxConfig.java](../../src/main/java/com/example/busbooking/outbox/RabbitOutboxConfig.java) & [VerificationEmailWorkerConsumer.java](../../src/main/java/com/example/busbooking/outbox/VerificationEmailWorkerConsumer.java):
      - Message hợp lệ: unseal OTP → gửi SMTP.
      - OTP đã quá hạn: bỏ qua an toàn và ACK.
-     - Lỗi SMTP tạm thời (`EmailDeliveryException`): đẩy sang hàng chờ trễ `busbooking.verification.retry.queue` với `expiration = 2000 ms` + header `x-verification-retry` tăng dần (tối đa `15` lần) rồi DLX tự hoàn vòng lại hàng chờ chính mà **không block consumer thread**.
+     - Lỗi SMTP tạm thời (`EmailDeliveryException` không bị đánh dấu vĩnh viễn: mất kết nối, timeout, phản hồi `4xx`, lỗi xác thực/địa chỉ gửi của chính worker, hoặc lỗi không phân loại được): đẩy sang hàng chờ trễ `busbooking.verification.retry.queue` với `expiration = 2000 ms` + header `x-verification-retry` tăng dần (tối đa `15` lần) rồi DLX tự hoàn vòng lại hàng chờ chính mà **không block consumer thread**.
+     - Lỗi SMTP vĩnh viễn (máy chủ SMTP từ chối người nhận hoặc nội dung thư bằng phản hồi `5xx`, hoặc địa chỉ không hợp lệ; sender phân loại ở `SmtpEmailVerificationSender`): không retry, ném `AmqpRejectAndDontRequeueException` ngay → **`busbooking.verification.dlq`**; log chỉ ghi lớp lỗi và mã SMTP, không ghi email hay OTP.
      - Lỗi giải mã/dữ liệu hỏng hoặc hết retry: ném `AmqpRejectAndDontRequeueException` → RabbitMQ chuyển thẳng vào **`busbooking.verification.dlq`**.
 4. **Compose & Kiểm thử:**
    - Thêm dịch vụ `rabbitmq` (`rabbitmq:3.13`) và `worker` (trên mạng `data` nội bộ, không gắn vào mạng `app`) trong [compose.yaml](../../compose.yaml).

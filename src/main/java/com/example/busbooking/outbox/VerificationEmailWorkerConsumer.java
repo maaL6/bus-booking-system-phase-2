@@ -24,10 +24,13 @@ import java.util.Objects;
 /**
  * Consumes sealed verification events from RabbitMQ, unseals OTPs using {@link OutboxOtpSealer},
  * sends emails via SMTP, routes transient SMTP failures through non-blocking TTL retry queues, and
- * sends corrupt messages, or messages that hit the retry cap, to the dead-letter queue
- * ({@value RabbitOutboxConfig#DLQ_QUEUE}).
+ * sends corrupt messages, permanent SMTP rejections, or messages that hit the retry cap, to the
+ * dead-letter queue ({@value RabbitOutboxConfig#DLQ_QUEUE}).
  *
- * <p>SMTP failures are retried until the code expires: the first {@code app.worker.fast-retries}
+ * <p>A permanent SMTP failure (the server refused the recipient or the message with a 5xx reply, see
+ * {@link EmailDeliveryException#isPermanent()}) is not retried: it goes to the dead-letter queue at once.
+ *
+ * <p>Other SMTP failures are retried until the code expires: the first {@code app.worker.fast-retries}
  * retries wait {@code app.worker.retry-delay-ms} in the fast retry queue, later ones wait
  * {@code app.worker.slow-retry-delay-ms} in the slow retry queue (or the fast one when less than a slow
  * delay is left before expiry). An expired event is dropped with a log line, since its code is useless.
@@ -99,8 +102,15 @@ public class VerificationEmailWorkerConsumer {
         int retryCount = retryCount(message.getMessageProperties());
         try {
             sender.send(event.email(), code, event.expiresAt());
-        } catch (EmailDeliveryException transientFailure) {
-            scheduleRetry(message, event, retryCount, transientFailure);
+        } catch (EmailDeliveryException failure) {
+            if (failure.isPermanent()) {
+                // The mail server refused this recipient or message for good: retrying only repeats the refusal.
+                log.warn("Verification email permanently rejected by the mail server, routing to DLQ: "
+                                + "outboxId={} cause={} smtpCode={} retries={}",
+                        event.outboxId(), failure.causeType(), failure.smtpCode(), retryCount);
+                throw new AmqpRejectAndDontRequeueException("Permanent SMTP delivery failure", failure);
+            }
+            scheduleRetry(message, event, retryCount, failure);
         }
     }
 

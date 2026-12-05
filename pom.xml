@@ -83,6 +83,12 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-mail</artifactId>
         </dependency>
+        <!-- SMTP reply codes (SMTPAddressFailedException etc.) classify delivery failures; the starter only brings it at runtime. -->
+        <dependency>
+            <groupId>org.eclipse.angus</groupId>
+            <artifactId>angus-mail</artifactId>
+            <scope>compile</scope>
+        </dependency>
 
         <!-- Asynchronous Outbox Messaging (RabbitMQ) -->
         <dependency>

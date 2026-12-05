@@ -39,6 +39,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -86,6 +87,68 @@ class VerificationEmailWorkerConsumerTest {
         Message exhausted = amqpMessage("UserRegistered", 5L, "a@example.com", expiresAt, "123456", 2);
         assertThatThrownBy(() -> consumer.handle(exhausted))
                 .isInstanceOf(AmqpRejectAndDontRequeueException.class);
+    }
+
+    @Test
+    void permanentSmtpFailureSkipsTheRetriesAndIsRejectedToTheDlq() {
+        EmailVerificationSender sender = mock(EmailVerificationSender.class);
+        doThrow(EmailDeliveryException.permanent("SMTPAddressFailedException", 550))
+                .when(sender).send(any(), any(), any());
+        RabbitTemplate rabbit = mock(RabbitTemplate.class);
+        recordPublishes(rabbit);
+        VerificationEmailWorkerConsumer consumer = consumer(sender, rabbit, clock, 60, 5, 1500L, 15000L);
+
+        Instant expiresAt = Instant.parse("2026-12-03T10:10:00Z");
+        Throwable rejected = catchThrowable(() -> consumer.handle(
+                amqpMessage("UserRegistered", 5L, "gone@example.com", expiresAt, "123456", 0)));
+
+        assertThat(rejected).isInstanceOf(AmqpRejectAndDontRequeueException.class);
+        verify(rabbit, never()).send(anyString(), anyString(), any(Message.class), any(CorrelationData.class));
+        verify(rabbit, never()).send(anyString(), anyString(), any(Message.class));
+    }
+
+    @Test
+    void permanentFailureLogsTheCauseAndSmtpCodeButNeitherTheAddressNorTheOtp() {
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger)
+                org.slf4j.LoggerFactory.getLogger(VerificationEmailWorkerConsumer.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                new ch.qos.logback.core.read.ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            EmailVerificationSender sender = mock(EmailVerificationSender.class);
+            doThrow(EmailDeliveryException.permanent("SMTPAddressFailedException", 550))
+                    .when(sender).send(any(), any(), any());
+            VerificationEmailWorkerConsumer consumer =
+                    consumer(sender, mock(RabbitTemplate.class), clock, 60, 5, 1500L, 15000L);
+            assertThatThrownBy(() -> consumer.handle(amqpMessage("UserRegistered", 5L, "gone@example.com",
+                    Instant.parse("2026-12-03T10:10:00Z"), "654321", 0)))
+                    .isInstanceOf(AmqpRejectAndDontRequeueException.class);
+
+            String logged = appender.list.stream()
+                    .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                    .collect(java.util.stream.Collectors.joining("\n"));
+            assertThat(logged).contains("SMTPAddressFailedException", "550")
+                    .doesNotContain("gone@example.com", "654321");
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    @Test
+    void transientSmtpFailureStillSchedulesARetry() {
+        EmailVerificationSender sender = mock(EmailVerificationSender.class);
+        doThrow(EmailDeliveryException.transientFailure("ConnectException", 0))
+                .when(sender).send(any(), any(), any());
+        RabbitTemplate rabbit = mock(RabbitTemplate.class);
+        recordPublishes(rabbit);
+        VerificationEmailWorkerConsumer consumer = consumer(sender, rabbit, clock, 60, 5, 1500L, 15000L);
+
+        consumer.handle(amqpMessage("UserRegistered", 5L, "a@example.com",
+                Instant.parse("2026-12-03T10:10:00Z"), "123456", 0));
+
+        verify(rabbit).send(eq(RabbitOutboxConfig.EXCHANGE), eq(RabbitOutboxConfig.RETRY_ROUTING_KEY),
+                any(Message.class), any(CorrelationData.class));
     }
 
     @Test
