@@ -553,7 +553,11 @@ $redis_ok && $redis_recovered \
 
 # 6a. Single-replica backend outage: with 2 replicas, stopping 1 replica causes 0 failed reads.
 single_failover_ok=true
-mapfile -t backend_ids < <(compose ps -q backend | tr -d '\r')
+# Not mapfile: macOS ships bash 3.2, which does not have it.
+backend_ids=()
+while IFS= read -r backend_id; do
+    [[ -n "$backend_id" ]] && backend_ids+=("$backend_id")
+done < <(compose ps -q backend | tr -d '\r')
 if [[ "${#backend_ids[@]}" -lt 2 ]]; then
     echo "      expected at least 2 backend replicas, found ${#backend_ids[@]}"
     single_failover_ok=false
