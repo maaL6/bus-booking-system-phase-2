@@ -12,6 +12,9 @@
 #   psql [db]    run psql inside the postgres container (SQL on stdin)
 #   down         stop the stack and delete its volumes
 #
+# Optional: PERF_EXTRA_COMPOSE=<file> adds one more Compose override for current targets (profiling,
+# experiments). Never set it for a measurement that goes into the report.
+#
 # Only one stack can run at a time: every target uses the Compose project "busbooking-perf".
 set -euo pipefail
 
@@ -73,10 +76,12 @@ compose() {
               docker compose -p "$PROJECT" -f "$PERF_DIR/compose.init.yaml" --env-file "$ENV_FILE" "$@" ;;
           current)
               APP_CACHE_ENABLED=true docker compose -p "$PROJECT" --project-directory "$ROOT_DIR" \
-                  -f "$ROOT_DIR/compose.yaml" -f "$PERF_DIR/compose.current.yaml" --env-file "$ENV_FILE" "$@" ;;
+                  -f "$ROOT_DIR/compose.yaml" -f "$PERF_DIR/compose.current.yaml" \
+                  ${PERF_EXTRA_COMPOSE:+-f "$PERF_EXTRA_COMPOSE"} --env-file "$ENV_FILE" "$@" ;;
           current-nocache)
               APP_CACHE_ENABLED=false docker compose -p "$PROJECT" --project-directory "$ROOT_DIR" \
-                  -f "$ROOT_DIR/compose.yaml" -f "$PERF_DIR/compose.current.yaml" --env-file "$ENV_FILE" "$@" ;;
+                  -f "$ROOT_DIR/compose.yaml" -f "$PERF_DIR/compose.current.yaml" \
+                  ${PERF_EXTRA_COMPOSE:+-f "$PERF_EXTRA_COMPOSE"} --env-file "$ENV_FILE" "$@" ;;
       esac )
 }
 
