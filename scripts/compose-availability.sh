@@ -553,7 +553,11 @@ $redis_ok && $redis_recovered \
 
 # 6a. Single-replica backend outage: with 2 replicas, stopping 1 replica causes 0 failed reads.
 single_failover_ok=true
-mapfile -t backend_ids < <(compose ps -q backend | tr -d '\r')
+# Not mapfile: macOS ships bash 3.2, which does not have it.
+backend_ids=()
+while IFS= read -r backend_id; do
+    [[ -n "$backend_id" ]] && backend_ids+=("$backend_id")
+done < <(compose ps -q backend | tr -d '\r')
 if [[ "${#backend_ids[@]}" -lt 2 ]]; then
     echo "      expected at least 2 backend replicas, found ${#backend_ids[@]}"
     single_failover_ok=false
@@ -655,11 +659,16 @@ if run_bounded 60 compose stop postgres >/dev/null 2>&1; then
         pg_down_ok=false
     fi
 
+    # The backend's own fast failure (Hikari connection-timeout, 1 s by default) must reach the client:
+    # the catalog-read gateway timeout is sized above the backend's worst case, so never a gateway 504.
     started=$(date +%s)
-    api_status="$(http_status "$GATEWAY_URL/api/trips/999999")"
+    api_resp="$(curl -s -i --max-time 10 "$GATEWAY_URL/api/trips/999999" | tr -d '\r' || true)"
     elapsed=$(( $(date +%s) - started ))
-    if [[ ( "$api_status" != 503 && "$api_status" != 504 ) || $elapsed -gt 6 ]]; then
-        echo "      uncached GET /api/trips/999999 while postgres down: status=$api_status elapsed=${elapsed}s (expected 503/504 <=6s)"
+    api_status="$(printf '%s\n' "$api_resp" | head -n 1)"
+    api_retry="$(printf '%s\n' "$api_resp" | grep -i '^retry-after:' | head -n 1 | cut -d' ' -f2 || true)"
+    if [[ "$api_status" != *" 503"* || "$api_resp" != *'"error":"SERVICE_BUSY"'* || "$api_retry" != "1" \
+            || $elapsed -gt 4 ]]; then
+        echo "      uncached GET /api/trips/999999 while postgres down: status='$api_status' retry='$api_retry' elapsed=${elapsed}s (expected 503 SERVICE_BUSY <=4s)"
         pg_down_ok=false
     fi
 else
@@ -676,7 +685,7 @@ else
     echo "      backend readiness / API did not auto-recover after postgres start"
 fi
 $pg_down_ok && $pg_recovered \
-    && pass "7 postgres outage: liveness UP, readiness 503 DOWN, fast-fail <=6s; auto-recovered -> 200" \
+    && pass "7 postgres outage: liveness UP, readiness 503 DOWN, fast-fail 503 SERVICE_BUSY <=4s; auto-recovered -> 200" \
     || fail "7 postgres outage liveness/readiness separation and recovery"
 
 # 8. Database row-lock contention: fail-fast 503 SERVICE_BUSY + Retry-After: 1, safe idempotent retry.

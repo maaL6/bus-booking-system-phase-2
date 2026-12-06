@@ -22,7 +22,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -34,7 +37,7 @@ class TransientDatabaseRetryConfigTest {
 
     @Test
     void retriesDeadlockAndSerializationFailuresOnCreateAndCancelOutsideTransaction() {
-        Advisor advisor = new TransientDatabaseRetryConfig().bookingTransientDatabaseRetryAdvisor(2, 1);
+        Advisor advisor = new TransientDatabaseRetryConfig().bookingTransientDatabaseRetryAdvisor(2, 1, 2_000);
         assertThat(((Ordered) advisor).getOrder()).isEqualTo(Ordered.HIGHEST_PRECEDENCE);
 
         AtomicInteger createAttempts = new AtomicInteger();
@@ -92,7 +95,7 @@ class TransientDatabaseRetryConfigTest {
 
     @Test
     void doesNotRetryLockTimeoutPoolExhaustionOrBusinessErrors() {
-        Advisor advisor = new TransientDatabaseRetryConfig().bookingTransientDatabaseRetryAdvisor(2, 1);
+        Advisor advisor = new TransientDatabaseRetryConfig().bookingTransientDatabaseRetryAdvisor(2, 1, 2_000);
         AtomicInteger attempts = new AtomicInteger();
 
         BookingService stubTarget = new BookingService(
@@ -142,8 +145,69 @@ class TransientDatabaseRetryConfigTest {
     }
 
     @Test
+    void noRetryStartsAfterMaxElapsedSinceTheFirstAttempt() {
+        // Each attempt takes 800 ms of (fake) time and always hits a deadlock; up to 10 retries are allowed.
+        AtomicLong nanos = new AtomicLong();
+        Advisor advisor = TransientDatabaseRetryConfig.advisor(10, 0, 2_000, nanos::get);
+        AtomicInteger attempts = new AtomicInteger();
+
+        BookingService proxy = proxy(advisor, () -> {
+            attempts.incrementAndGet();
+            nanos.addAndGet(TimeUnit.MILLISECONDS.toNanos(800));
+            throw new CannotAcquireLockException("deadlock", new SQLException("deadlock", "40P01"));
+        });
+
+        // Failures at 800 and 1600 ms are retried; at 2400 ms the 2000 ms window is spent.
+        assertThatThrownBy(() -> proxy.create(1L, 2L, "A", "0901234567", 1, null))
+                .isInstanceOf(CannotAcquireLockException.class);
+        assertThat(attempts.get()).isEqualTo(3);
+    }
+
+    @Test
+    void theBackoffDelayCountsAgainstMaxElapsed() {
+        // 1900 ms spent + 200 ms backoff would start the retry after the 2000 ms window: no retry.
+        AtomicLong nanos = new AtomicLong();
+        Advisor advisor = TransientDatabaseRetryConfig.advisor(2, 200, 2_000, nanos::get);
+        AtomicInteger attempts = new AtomicInteger();
+
+        BookingService proxy = proxy(advisor, () -> {
+            attempts.incrementAndGet();
+            nanos.addAndGet(TimeUnit.MILLISECONDS.toNanos(1_900));
+            throw new CannotAcquireLockException("deadlock", new SQLException("deadlock", "40P01"));
+        });
+
+        assertThatThrownBy(() -> proxy.create(1L, 2L, "A", "0901234567", 1, null))
+                .isInstanceOf(CannotAcquireLockException.class);
+        assertThat(attempts.get()).isEqualTo(1);
+    }
+
+    @Test
+    void rejectsNegativeMaxElapsed() {
+        assertThatThrownBy(() -> new TransientDatabaseRetryConfig().bookingTransientDatabaseRetryAdvisor(2, 50, -1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("max-elapsed-ms");
+    }
+
+    private static BookingService proxy(Advisor advisor, Supplier<Booking> createBody) {
+        BookingService stubTarget = new BookingService(
+                mock(BookingRepository.class),
+                mock(TripRepository.class),
+                mock(BookingIdempotencyRepository.class),
+                new BookingWindow(CLOCK, ZoneOffset.UTC, Duration.ZERO)) {
+            @Override
+            public Booking create(Long userId, Long tripId, String passengerName,
+                                  String passengerPhone, int quantity, String idempotencyKey) {
+                return createBody.get();
+            }
+        };
+        ProxyFactory factory = new ProxyFactory(stubTarget);
+        factory.addAdvisor(advisor);
+        return (BookingService) factory.getProxy();
+    }
+
+    @Test
     void doesNotMatchHistoryMethod() {
-        Advisor advisor = new TransientDatabaseRetryConfig().bookingTransientDatabaseRetryAdvisor(2, 1);
+        Advisor advisor = new TransientDatabaseRetryConfig().bookingTransientDatabaseRetryAdvisor(2, 1, 2_000);
         var pointcut = ((org.springframework.aop.PointcutAdvisor) advisor).getPointcut().getMethodMatcher();
         assertThat(pointcut.matches(
                 findMethod("history", Long.class, PageQuery.class), BookingService.class)).isFalse();

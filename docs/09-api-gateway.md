@@ -24,16 +24,16 @@ ID route là hợp đồng: các bước sau (kiểm JWT, rate limit) gắn filt
 
 | ID | Phương thức và đường dẫn | Body tối đa | Bắt buộc JSON | Cần JWT | Timeout phản hồi |
 |---|---|---|---|---|---|
-| `catalog-read` | `GET /api/trips`, `/api/trips/{id}`, `/api/locations` | 0 | — | — | 3 s |
+| `catalog-read` | `GET /api/trips`, `/api/trips/{id}`, `/api/locations` | 0 | — | — | 6 s |
 | `auth-register` | `POST /api/auth/register` | 4 KB | có | — | 10 s |
 | `auth-login` | `POST /api/auth/login` | 4 KB | có | — | 10 s |
 | `auth-verify-email` | `POST /api/auth/verify-email` | 4 KB | có | — | 10 s |
 | `auth-resend-verification` | `POST /api/auth/resend-verification` | 4 KB | có | — | 10 s |
-| `self-read` | `GET /api/auth/me`, `/api/users/me`, `/api/users/me/bookings` | 0 | — | có | 3 s |
-| `self-update` | `PUT /api/users/me` | 4 KB | có | có | 3 s |
-| `booking-create` | `POST /api/bookings` | 4 KB | có | có | 5 s |
-| `booking-read-cancel` | `GET`, `DELETE /api/bookings/{id}` | 0 | — | có | 5 s |
-| `admin` | `GET`, `POST`, `PUT`, `DELETE /api/admin/**` | 16 KB | có, với `POST`/`PUT` | có | 5 s |
+| `self-read` | `GET /api/auth/me`, `/api/users/me`, `/api/users/me/bookings` | 0 | — | có | 6 s |
+| `self-update` | `PUT /api/users/me` | 4 KB | có | có | 7 s |
+| `booking-create` | `POST /api/bookings` | 4 KB | có | có | 8 s |
+| `booking-read-cancel` | `GET`, `DELETE /api/bookings/{id}` | 0 | — | có | 8 s |
+| `admin` | `GET`, `POST`, `PUT`, `DELETE /api/admin/**` | 16 KB | có, với `POST`/`PUT` | có | 8 s |
 | `docs` (tùy chọn) | `GET /swagger-ui/**`, `/swagger-ui.html`, `/v3/api-docs`, `/v3/api-docs/**` | 0 | — | — | 5 s |
 
 - Route `docs` là route thứ 11, **chỉ tồn tại** khi `GATEWAY_DOCS_ENABLED=true` (khai báo trong `GatewayApplication`, không nằm trong `application.yaml`). Mặc định nó không có, nên các đường dẫn tài liệu trả `404`. Khi bật, nó có cùng filter với `catalog-read`, dựng bằng chính các filter factory đó: `MaxBodySize=0` và `EdgeRateLimit=ip, 20, 40, 1` (mục 9.6).
@@ -55,6 +55,20 @@ ID route là hợp đồng: các bước sau (kiểm JWT, rate limit) gắn filt
 | Khoảng lặng tối đa trên kết nối client (không đọc, không ghi byte nào) | 30 s | `server.netty.idle-timeout` |
 
 Nếu backend đã gửi header rồi ngừng gửi body quá 30 s, phản hồi đã bắt đầu nên không thể trả lỗi JSON: gateway đóng cả kết nối tới backend lẫn kết nối tới client. Client thấy status và header của backend (thường là `200`), sau đó kết nối bị đóng trước khi nhận đủ số byte của `Content-Length` (hoặc trước chunk kết thúc), tức là phải coi phản hồi là hỏng. Gateway ghi một dòng access log WARN với `reason=UPSTREAM_TIMEOUT`.
+
+**Ngân sách timeout.** Khi quá tải, backend tự trả `503 SERVICE_BUSY` kèm `Retry-After: 1`; timeout phản hồi của mỗi route phải lớn hơn thời gian xấu nhất backend cần để trả lời route đó cộng 1 s, nếu không gateway cắt ngang và client nhận `504` thay vì `503`. Thời gian xấu nhất được tính theo mặc định của backend (`src/main/resources/application.properties`): mỗi lần lấy connection chờ tối đa `DB_POOL_TIMEOUT_MS` (1 s); một câu lệnh mỗi request chạy tối đa `DB_STATEMENT_TIMEOUT_MS` (2 s, chờ khóa dừng sớm hơn ở `DB_LOCK_TIMEOUT_MS` 1,5 s); các lệnh Redis cache (đọc/ghi principal và dữ liệu, invalidate sau commit) tối đa 0,9 s; đăng nhập và đăng ký thêm chờ bulkhead BCrypt 0,1 s và 1 s băm (ước lượng); đặt/hủy vé thêm cửa sổ retry deadlock `BOOKING_TRANSIENT_RETRY_MAX_ELAPSED_MS` (2 s). Số lần lấy connection tính cả lần JWT filter đọc user, xảy ra mỗi khi có Bearer token (kể cả trên route công khai).
+
+| Route | Lần lấy connection | Thêm | Xấu nhất ở backend | Timeout |
+|---|---|---|---|---|
+| `catalog-read`, `self-read`, `auth-verify-email`, `auth-resend-verification` | 2 | — | 4,9 s | 6 s (`auth-*`: 10 s) |
+| `self-update` | 3 | — | 5,9 s | 7 s |
+| `auth-login` | 2 | BCrypt | 6,0 s | 10 s |
+| `auth-register` | 4 | BCrypt | 8,0 s | 10 s |
+| `booking-create`, `booking-read-cancel` | 2 | cửa sổ retry | 6,9 s | 8 s |
+| `admin` (đổi vai trò: 4 lần) | 4 | — | 6,9 s | 8 s |
+| `docs` | 1 | — | 3,9 s | 5 s |
+
+Mô hình giả định mỗi request có tối đa một câu lệnh chạy gần tới `statement_timeout` (câu lệnh đầu tiên quá hạn kết thúc request bằng `503`), và chỉ đúng khi đăng ký dùng outbox bất đồng bộ (`AUTH_VERIFICATION_ASYNC_OUTBOX=true`, như trong Compose); gửi SMTP đồng bộ không nằm trong ngân sách. Mỗi lần failover `GET` sang replica khác có trọn một timeout riêng, nên tổng thời gian client chờ một `GET` có thể tới số lần thử nhân timeout. `RouteTimeoutBudgetTest` (gateway) đọc `application.yaml`, `application.properties` của backend và `compose.yaml`, tính lại bảng trên và báo lỗi khi một giá trị bị đổi làm vỡ bất đẳng thức. Test chỉ thấy giá trị mặc định: tăng `DB_*_TIMEOUT_MS` hoặc `BOOKING_TRANSIENT_RETRY_MAX_ELAPSED_MS` qua biến môi trường lúc triển khai thì phải tăng timeout route tương ứng.
 
 **Giới hạn đã biết.** `server.netty.idle-timeout` chỉ chặn khoảng lặng từ 30 s trở lên. Bộ đếm được đặt lại sau mỗi lần đọc, nên một client gửi một byte mỗi 29 s không bao giờ bị cắt. Hiện chưa có giới hạn tổng thời gian cho việc client gửi header nhỏ giọt hoặc gửi body chậm. Việc này cần một giới hạn ở tầng kết nối đặt trước gateway (load balancer, reverse proxy), hoặc được bổ sung ở một pha sau.
 
@@ -197,7 +211,7 @@ Bucket tính **theo route và theo khóa**: hết lượt đăng nhập không �
 - Script đặt TTL `floor(2 × burstCapacity / replenishRate)` giây cho cả hai khóa ở mỗi lần gọi: 4 s cho `catalog-read`, `admin` và ba route `user` 10/20, 120 s cho bốn route auth, 20 s cho `booking-create`. Bucket không dùng nữa tự biến mất, nên bộ nhớ Redis tỉ lệ với số client đang hoạt động.
 - Redis của Compose (`redis-edge`, bên dưới) dùng `maxmemory-policy volatile-ttl`. Với chính sách mặc định `noeviction`, khi chạm `maxmemory` mọi lời gọi script trả lỗi `-OOM` và gateway fail-open cho tất cả, tức là làm đầy bộ nhớ Redis sẽ tắt luôn limiter; với `volatile-ttl`, Redis bỏ các bucket sắp hết hạn để nhận bucket mới.
 
-**Khi Redis lỗi hoặc quá timeout** (Redis tắt, từ chối kết nối, treo không trả lời, lỗi xác thực...): request **được đi qua** (fail-open), vì một sự cố của limiter là suy giảm chứ không phải lý do chặn người dùng. Limiter trong bộ nhớ của backend vẫn là lớp thứ hai cho 4 endpoint auth, đếm theo từng client: sau gateway, backend chạy với `FORWARD_HEADERS_STRATEGY=native` và `TRUSTED_PROXY_REGEX` khớp địa chỉ gateway, nên Tomcat lấy địa chỉ client từ `X-Forwarded-For` mà gateway ghi (mục 9.3), không phải địa chỉ của gateway.
+**Khi Redis lỗi hoặc quá timeout** (Redis tắt, từ chối kết nối, treo không trả lời, lỗi xác thực...): request **được đi qua** (fail-open), vì một sự cố của limiter là suy giảm chứ không phải lý do chặn người dùng. Limiter của backend vẫn là lớp thứ hai cho 4 endpoint auth, đếm theo từng client trên bộ đếm dùng chung cho mọi replica trong `redis-app` (Redis riêng, không phải `redis-edge`; khi `redis-app` cũng lỗi thì mỗi replica đếm trong bộ nhớ): sau gateway, backend chạy với `FORWARD_HEADERS_STRATEGY=native` và `TRUSTED_PROXY_REGEX` khớp địa chỉ gateway, nên Tomcat lấy địa chỉ client từ `X-Forwarded-For` mà gateway ghi (mục 9.3), không phải địa chỉ của gateway.
 
 - Thời gian chờ Redis tối đa cho mỗi request là `REDIS_EDGE_TIMEOUT_MS` (mặc định `50` ms), tính cả việc mở kết nối khi chưa có; timeout kết nối TCP tới Redis là 1 s. Spring Data Redis mở kết nối dùng chung một cách đồng bộ, nên lời gọi Redis chạy trên `boundedElastic` chứ không chạy trên event loop của Netty: Redis treo không làm các request khác phải xếp hàng. `REDIS_EDGE_TIMEOUT_MS` phải dương: giá trị `0` hoặc âm làm mọi lời gọi Redis thất bại (limiter tắt mà không ai biết), nên gateway không khởi động, với thông điệp `REDIS_EDGE_TIMEOUT_MS (spring.data.redis.timeout) must be a positive duration`.
 - Mỗi lần lỗi, gateway ghi một dòng WARN, nhưng **tối đa một dòng mỗi 10 s** (`gateway.rate-limit.failure-log-interval`), kèm số lần lỗi đã bỏ qua kể từ dòng trước, để Redis sập dưới tải không làm ngập log:
@@ -454,4 +468,4 @@ Mọi hạng mục của đợt 2 đã có (danh sách trắng route, làm sạc
 - **Body phản hồi sai định dạng từ backend.** Backend gửi header hợp lệ rồi body sai khung (ví dụ chunk sai) bị báo `500 INTERNAL_ERROR` thay vì `502 UPSTREAM_ERROR`. Dự kiến: đánh dấu cả lỗi đọc body phản hồi là lỗi upstream.
 - **Client reset giữa body.** Trong một khoảng race hẹp, client reset khi đang gửi body có thể được ghi access log là `UPSTREAM_ERROR` thay vì `CLIENT_ABORT`. Dự kiến: phân loại theo trạng thái kênh client tại thời điểm lỗi.
 - **Khóa `ip` giả định client kết nối thẳng tới gateway** (mục 9.6). Có proxy hoặc load balancer đứng trước thì mọi client chung một bucket. Dự kiến: hỗ trợ đọc địa chỉ client từ proxy tin cậy khi triển khai sau load balancer.
-- **Khóa IPv6 khác nhau giữa hai lớp limiter.** Khi Redis lỗi (fail-open), chỉ còn limiter trong bộ nhớ của backend cho 4 endpoint auth; limiter này khóa IPv6 theo **cả địa chỉ**, trong khi gateway khóa theo **/64**, nên trong lúc Redis lỗi một client IPv6 đổi địa chỉ trong /64 của mình sẽ né được lớp backend. Dự kiến: thống nhất khóa /64 ở backend.
+- **Khóa IPv6 khác nhau giữa hai lớp limiter.** Khi Redis lỗi (fail-open), chỉ còn limiter của backend cho 4 endpoint auth; limiter này khóa IPv6 theo **cả địa chỉ**, trong khi gateway khóa theo **/64**, nên trong lúc Redis lỗi một client IPv6 đổi địa chỉ trong /64 của mình sẽ né được lớp backend. Dự kiến: thống nhất khóa /64 ở backend.

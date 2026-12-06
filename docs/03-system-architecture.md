@@ -218,7 +218,7 @@ Cây source có `BootstrapSuperAdminService` và `RoleManagementService`; chi ti
 - `SecurityConfig` tổ chức các thành phần Spring Security và quy tắc truy cập HTTP.
 - `JwtAuthenticationFilter`, `JwtService` và `CurrentUserLoader` tham gia xử lý request có Bearer token. `JwtService` ký token bằng RS256 với khóa bí mật RSA từ `JWT_PRIVATE_KEY` (PKCS#8, tối thiểu 2048 bit) và chỉ chấp nhận RS256 khi kiểm, bằng khóa công khai suy ra từ khóa bí mật; chỉ backend giữ khóa bí mật, thành phần khác muốn kiểm chữ ký chỉ cần khóa công khai. API gateway là thành phần như vậy: nó nhận `JWT_PUBLIC_KEY` (nửa công khai của cùng cặp khóa) và kiểm token với cùng luật trước khi chuyển tiếp ([`09-api-gateway.md`](09-api-gateway.md) mục 9.5).
 - `BCryptPasswordHasher`, `HmacVerificationCodeProvider` tương ứng với mật khẩu và mã OTP.
-- `security/ratelimit` gồm `AuthRateLimitFilter`, `AuthRequestRateLimiter` và cấu hình liên quan đến giới hạn request xác thực.
+- `security/ratelimit` gồm `AuthRateLimitFilter`, `RedisAuthRateLimiter` (bộ đếm dùng chung trong `redis-app`), `AuthRequestRateLimiter` (bộ đếm trong bộ nhớ, dùng khi tắt cache hoặc khi `redis-app` lỗi) và cấu hình liên quan đến giới hạn request xác thực.
 - Role nghiệp vụ được biểu diễn bằng `RoleName`; code hiện có các thành phần quản lý role/SUPER_ADMIN. Quyền truy cập cụ thể phải lấy từ `SecurityConfig` và service tương ứng.
 
 ```mermaid

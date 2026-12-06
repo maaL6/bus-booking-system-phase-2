@@ -263,7 +263,7 @@ class GatewayUpstreamFailureIntegrationTest {
 
     @Test
     void slowBackendIs504WithinRouteTimeout() {
-        stub.respond("GET", "/api/trips", StubResponse.json(200, "{}").withDelay(Duration.ofSeconds(5)));
+        stub.respond("GET", "/api/trips", StubResponse.json(200, "{}").withDelay(Duration.ofSeconds(9)));
 
         long started = System.nanoTime();
         HttpResponse<String> response = http.get("/api/trips");
@@ -272,8 +272,8 @@ class GatewayUpstreamFailureIntegrationTest {
         assertGatewayError(response.statusCode(), headers(response), response.body(),
                 504, "UPSTREAM_TIMEOUT", "Service did not respond in time", "/api/trips");
         assertThat(response.headers().allValues("Retry-After")).isEmpty();
-        // The route's 3 s metadata wins over the 10 s global fallback.
-        assertThat(elapsed).isGreaterThanOrEqualTo(Duration.ofMillis(2900)).isLessThan(Duration.ofMillis(4500));
+        // The route's 6 s metadata wins over the 10 s global fallback.
+        assertThat(elapsed).isGreaterThanOrEqualTo(Duration.ofMillis(5900)).isLessThan(Duration.ofMillis(7500));
     }
 
     @Test
@@ -396,7 +396,8 @@ class GatewayUpstreamFailureIntegrationTest {
 
     @Test
     void gatewayErrorBodiesNeverLeakInternals() {
-        stub.respond("GET", "/api/trips/1", StubResponse.json(200, "{}").withDelay(Duration.ofSeconds(5)));
+        // Longer than the catalog-read route timeout (6 s).
+        stub.respond("GET", "/api/trips/1", StubResponse.json(200, "{}").withDelay(Duration.ofSeconds(8)));
         stub.respond("GET", "/api/trips/2", StubResponse.dropConnection());
 
         HttpResponse<String> timeout = http.get("/api/trips/1");

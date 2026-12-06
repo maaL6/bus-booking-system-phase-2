@@ -60,10 +60,10 @@ class DatabaseTimeoutIntegrationTest {
     private static final String KEY = "timeout-key-1";
 
     // Each bound leaves about 2 s of slack over the timeout the call waits for (test profile defaults:
-    // lock_timeout 2 s, statement_timeout 3 s, Hikari connection-timeout 3 s), far below a hang.
-    private static final long LOCK_WAIT_BOUND_MS = 4_000;
-    private static final long STATEMENT_BOUND_MS = 5_000;
-    private static final long POOL_WAIT_BOUND_MS = 5_000;
+    // lock_timeout 1.5 s, statement_timeout 2 s, Hikari connection-timeout 1 s), far below a hang.
+    private static final long LOCK_WAIT_BOUND_MS = 3_500;
+    private static final long STATEMENT_BOUND_MS = 4_000;
+    private static final long POOL_WAIT_BOUND_MS = 3_000;
 
     @TestBean
     Clock clock;
@@ -187,9 +187,11 @@ class DatabaseTimeoutIntegrationTest {
     }
 
     @Test
-    void connectionsCarryConfiguredTimeouts() {
-        assertThat(jdbc.queryForObject("SHOW lock_timeout", String.class)).isEqualTo("2s");
-        assertThat(jdbc.queryForObject("SHOW statement_timeout", String.class)).isEqualTo("3s");
+    void connectionsCarryConfiguredTimeouts() throws Exception {
+        // The defaults are part of the gateway timeout budget (gateway RouteTimeoutBudgetTest).
+        assertThat(jdbc.queryForObject("SHOW lock_timeout", String.class)).isEqualTo("1500ms");
+        assertThat(jdbc.queryForObject("SHOW statement_timeout", String.class)).isEqualTo("2s");
+        assertThat(dataSource.unwrap(HikariDataSource.class).getConnectionTimeout()).isEqualTo(1_000);
         // The connection-init-sql time zone must still apply alongside the startup options.
         assertThat(jdbc.queryForObject("SHOW TimeZone", String.class)).isEqualTo("Asia/Ho_Chi_Minh");
     }
@@ -260,6 +262,17 @@ class DatabaseTimeoutIntegrationTest {
     void exhaustedPoolFailsFastWith503() throws Exception {
         Timed<MockHttpServletResponse> response =
                 withPoolExhausted(() -> mvc.perform(get("/api/trips")).andReturn().getResponse());
+
+        assertServiceBusy(response.value());
+        assertThat(response.ms()).as("response time (ms)").isLessThan(POOL_WAIT_BOUND_MS);
+    }
+
+    @Test
+    void tripDetailWithExhaustedPoolFailsFastWith503() throws Exception {
+        // GET /api/trips/{id} reads outside a transaction, so the pool timeout does not arrive as
+        // CannotCreateTransactionException but as DataAccessResourceFailureException: still 503, never 500.
+        Timed<MockHttpServletResponse> response =
+                withPoolExhausted(() -> mvc.perform(get("/api/trips/999999")).andReturn().getResponse());
 
         assertServiceBusy(response.value());
         assertThat(response.ms()).as("response time (ms)").isLessThan(POOL_WAIT_BOUND_MS);

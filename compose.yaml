@@ -78,6 +78,8 @@ services:
 
   # Application read/principal cache; only on the data network (isolated from redis-edge).
   # Pure cache-aside: no persistence; evicts LRU/TTL keys cleanly instead of returning -OOM.
+  # Also holds the backend's shared auth rate-limit counters (ratelimit:auth:*); allkeys-lru may evict
+  # one early, giving that client a fresh window (accepted: the gateway limit is the first layer).
   redis-app:
     image: redis:7.4
     restart: unless-stopped
@@ -147,14 +149,18 @@ services:
       JWT_ISSUER: ${JWT_ISSUER:-busbooking}
       EMAIL_OTP_SECRET: ${EMAIL_OTP_SECRET:?EMAIL_OTP_SECRET_required}
 
-      DB_LOCK_TIMEOUT_MS: ${DB_LOCK_TIMEOUT_MS:-2000}
-      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-3000}
-      DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-3000}
+      # Part of the gateway's per-route timeout budget (docs/09-api-gateway.md 9.2): raising one of these
+      # needs larger gateway response timeouts, or overloaded requests turn into 504 instead of 503.
+      DB_LOCK_TIMEOUT_MS: ${DB_LOCK_TIMEOUT_MS:-1500}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-2000}
+      DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-1000}
 
       AUTH_BCRYPT_BULKHEAD_ENABLED: ${AUTH_BCRYPT_BULKHEAD_ENABLED:-true}
       AUTH_BCRYPT_MAX_CONCURRENT: ${AUTH_BCRYPT_MAX_CONCURRENT:-4}
       AUTH_BCRYPT_ACQUIRE_TIMEOUT_MS: ${AUTH_BCRYPT_ACQUIRE_TIMEOUT_MS:-100}
 
+      # Also selects where the auth rate limit counts: redis-app (shared by all replicas) when true,
+      # in memory per replica when false; a redis-app outage falls back to in memory per replica.
       APP_CACHE_ENABLED: ${APP_CACHE_ENABLED:-true}
       REDIS_APP_HOST: redis-app
       REDIS_APP_PORT: 6379
@@ -247,9 +253,9 @@ services:
       JWT_ISSUER: ${JWT_ISSUER:-busbooking}
       EMAIL_OTP_SECRET: ${EMAIL_OTP_SECRET:?EMAIL_OTP_SECRET_required}
 
-      DB_LOCK_TIMEOUT_MS: ${DB_LOCK_TIMEOUT_MS:-2000}
-      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-3000}
-      DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-3000}
+      DB_LOCK_TIMEOUT_MS: ${DB_LOCK_TIMEOUT_MS:-1500}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-2000}
+      DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-1000}
 
       APP_CACHE_ENABLED: "false"
 
