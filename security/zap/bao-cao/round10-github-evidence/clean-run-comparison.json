@@ -1,0 +1,274 @@
+{
+  "assignment_sha": "f75202b930712d6ddacaf841846a44b4c4d201c0",
+  "submission_sha": "aad79a277f9af711b674ab4c43d6742b5c28b27e",
+  "github_run_id": 47268211798,
+  "attempt": 1,
+  "candidate_gate": "success",
+  "passive_assertions_per_run": 134,
+  "correlated_transactions_per_run": 84,
+  "backend_tests_per_run": 104,
+  "gateway_tests_per_run": 34,
+  "matched_checks": [
+    "CATALOG-01",
+    "CATALOG-02",
+    "PROP-07",
+    "CFG-02",
+    "CFG-03",
+    "AUTH-01",
+    "AUTH-02",
+    "INV-01",
+    "INV-02",
+    "LIMIT-01",
+    "LIMIT-02",
+    "LIMIT-03",
+    "REGISTER-01",
+    "REGISTER-02",
+    "REGISTER-03",
+    "REGISTER-04",
+    "AUTH-03",
+    "PROP-05",
+    "AUTH-07",
+    "AUTH-08",
+    "OTP-01",
+    "OTP-02",
+    "OTP-03",
+    "OTP-04",
+    "OTP-05",
+    "OTP-06",
+    "AUTH-04",
+    "OTP-07",
+    "OTP-08",
+    "OTP-09",
+    "AUTH-09",
+    "AUTH-10",
+    "AUTH-05",
+    "PROP-06",
+    "AUTH-06",
+    "PROP-01",
+    "LIMIT-04",
+    "LIMIT-05",
+    "LIMIT-06",
+    "PROFILE-WRITE-00",
+    "PROFILE-WRITE-01",
+    "PROFILE-WRITE-02",
+    "PROP-02",
+    "PROP-03",
+    "PROP-04",
+    "PROFILE-WRITE-03",
+    "FLOW-01",
+    "FLOW-02",
+    "FLOW-03",
+    "FLOW-04",
+    "FLOW-05",
+    "PROP-08",
+    "OBJ-01",
+    "OBJ-02",
+    "OBJ-03",
+    "OBJ-04",
+    "OBJ-05",
+    "OBJ-06",
+    "OBJ-07",
+    "OBJ-08",
+    "REPLAY-01",
+    "REPLAY-02",
+    "HISTORY-01",
+    "REPLAY-03",
+    "REPLAY-04",
+    "HISTORY-02",
+    "HISTORY-03",
+    "HISTORY-06",
+    "REPLAY-05",
+    "REPLAY-06",
+    "REPLAY-07",
+    "REPLAY-08",
+    "CANCEL-OWNER-01",
+    "CANCEL-OWNER-05",
+    "CANCEL-OWNER-02",
+    "CANCEL-OWNER-03",
+    "CANCEL-OWNER-04",
+    "ROLE-01",
+    "ROLE-02",
+    "ROLE-03",
+    "ROLE-04",
+    "ROLE-05",
+    "ROLE-06",
+    "ROOT-01",
+    "ROOT-02",
+    "ROOT-03",
+    "ROOT-04",
+    "ROLE-07",
+    "HISTORY-04",
+    "HISTORY-05",
+    "ROLE-WRITE-01",
+    "ROLE-WRITE-02",
+    "ROLE-WRITE-03",
+    "ROLE-WRITE-04",
+    "ROLE-WRITE-05",
+    "LIMIT-07",
+    "LIMIT-08",
+    "LIMIT-09",
+    "TRIP-WRITE-01",
+    "TRIP-WRITE-02",
+    "TRIP-WRITE-03",
+    "TRIP-WRITE-04",
+    "TRIP-WRITE-05",
+    "TRIP-WRITE-06",
+    "TRIP-WRITE-07",
+    "TRIP-WRITE-08",
+    "TRIP-WRITE-09",
+    "BOOK-WRITE-01",
+    "BOOK-WRITE-02",
+    "BOOK-WRITE-03",
+    "BOOK-WRITE-04",
+    "CANCEL-ADMIN-00",
+    "PRIV-READ-01",
+    "PRIV-READ-01-FIXTURE",
+    "CANCEL-ADMIN-02",
+    "CANCEL-ADMIN-03",
+    "CANCEL-ADMIN-04",
+    "CANCEL-ROOT-00",
+    "PRIV-READ-02",
+    "PRIV-READ-02-FIXTURE",
+    "CANCEL-ROOT-02",
+    "CANCEL-ROOT-03",
+    "CANCEL-ROOT-04",
+    "PRIV-READ-03",
+    "QUOTA-01",
+    "QUOTA-02",
+    "QUOTA-03",
+    "QUOTA-04",
+    "QUOTA-05",
+    "DEP-01",
+    "DEP-02",
+    "DEP-03",
+    "DEP-04",
+    "CFG-01"
+  ],
+  "matched_staging_writes": {
+    "CANCEL-OWNER": {
+      "before": {
+        "status": "CONFIRMED",
+        "available_seats": 9
+      },
+      "after_denial": {
+        "status": "CONFIRMED",
+        "available_seats": 9
+      },
+      "after_cancel": {
+        "status": "CANCELLED",
+        "available_seats": 10
+      },
+      "after_repeat": {
+        "status": "CANCELLED",
+        "available_seats": 10
+      }
+    },
+    "CANCEL-ADMIN": {
+      "before": {
+        "status": "CONFIRMED",
+        "available_seats": 9
+      },
+      "after_cancel": {
+        "status": "CANCELLED",
+        "available_seats": 10
+      },
+      "after_repeat": {
+        "status": "CANCELLED",
+        "available_seats": 10
+      }
+    },
+    "CANCEL-ROOT": {
+      "before": {
+        "status": "CONFIRMED",
+        "available_seats": 9
+      },
+      "after_cancel": {
+        "status": "CANCELLED",
+        "available_seats": 10
+      },
+      "after_repeat": {
+        "status": "CANCELLED",
+        "available_seats": 10
+      }
+    }
+  },
+  "matched_component_observations": {
+    "backend": {
+      "cancelled_trip": {
+        "reservation_denied": true,
+        "cancelled": true,
+        "remaining_seats": 10,
+        "booking_rows": 0
+      },
+      "admin_write": {
+        "denied_status": 403,
+        "rows_after_denial": 0,
+        "rows_after_allowed": 1
+      },
+      "allocation": {
+        "trip_capacity": 10,
+        "confirmed_account_seats": 10
+      },
+      "privileged_cancellation": {
+        "admin_cancel_status": 200,
+        "admin_booking_cancelled": true,
+        "admin_seats_before": 9,
+        "admin_seats_after": 10,
+        "admin_repeat_status": 400,
+        "admin_seats_after_repeat": 10,
+        "super_admin_cancel_status": 200,
+        "super_admin_booking_cancelled": true,
+        "super_admin_seats_before": 9,
+        "super_admin_seats_after": 10,
+        "super_admin_repeat_status": 400,
+        "super_admin_seats_after_repeat": 10
+      },
+      "mail_recovery": {
+        "pending_challenges": 1,
+        "resumed_verified": true
+      },
+      "challenge_binding": {
+        "mismatched_accepted": false,
+        "other_attempts": 1
+      },
+      "replay_conflict": {
+        "seats_after_conflict": 3,
+        "bookings_after_conflict": 1
+      },
+      "database_budget": {
+        "lock_is_two_seconds": true,
+        "statement_is_three_seconds": true
+      },
+      "cancellation": {
+        "is_cancelled": true,
+        "seats_after_repeat": 4,
+        "denial_status": 403,
+        "booking_status_unchanged": true,
+        "seats_before_denial": 2,
+        "seats_after_denial": 2
+      },
+      "departure_cutoff": {
+        "before_status": 400,
+        "before_seats": 4,
+        "before_bookings": 0,
+        "at_status": 400,
+        "at_seats": 4,
+        "at_bookings": 0,
+        "after_status": 201,
+        "after_seats": 3,
+        "after_bookings": 1
+      }
+    },
+    "gateway": {
+      "forwarding": {
+        "peer_values": 1,
+        "scheme_values": 1,
+        "peer_verified": true
+      },
+      "redis_reply": {
+        "degraded_forwarded": true,
+        "unknown_decision_status": 429
+      }
+    }
+  }
+}

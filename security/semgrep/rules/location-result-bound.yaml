@@ -1,0 +1,18 @@
+rules:
+  - id: busbooking-location-search-without-native-result-cap
+    languages: [java]
+    severity: ERROR
+    message: Require a native location search result cap at or below the catalog page maximum of 100.
+    metadata:
+      owasp-api: "API4:2023"
+      cwe: "CWE-770"
+      property: P07
+    paths:
+      include:
+        - "**/SpringDataLocationRepository.java"
+        - "**/location-result-bound.java"
+        - "**/fixtures/Candidate.java"
+        - "**/fixtures/Blocking.java"
+    patterns:
+      - pattern-regex: '(?is)@Query\(\s*value\s*=\s*"""(?:(?!""").)*?\bfrom\s+locations\b(?:(?!""").)*?"""\s*,\s*nativeQuery\s*=\s*true\s*\)\s*List<LocationEntity>\s+search\([^;]+\);'
+      - pattern-not-regex: '(?is)@Query\(\s*value\s*=\s*"""(?:(?!"""|--|/\*).)*?\n[ \t]*LIMIT[ \t]+(?:100|[1-9][0-9]?)\s*"""'

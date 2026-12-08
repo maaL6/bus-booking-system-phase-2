@@ -1,0 +1,2 @@
+gateway_peer_matches_backend_trusted_proxy=true
+forwarding_strategy=native

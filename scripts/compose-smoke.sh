@@ -10,7 +10,7 @@
 #                    name already has containers, networks or volumes, unless --force is given.
 #
 # Usage: scripts/compose-smoke.sh [--force]
-# Needs bash, openssl, curl and docker compose v2. Port 8080 on the host must be free.
+# Needs bash, openssl, curl, Python 3 and docker compose v2. Port 8080 on the host must be free.
 set -euo pipefail
 
 PROJECT="${COMPOSE_PROJECT:-busbooking-smoke}"
@@ -371,6 +371,15 @@ for target in "http://$backend_ip:8085/actuator/health" "http://$backend_read_ip
 done
 $edge_ok && pass "5 edge network reaches only edge-lb: not the gateways ($gateway_gw_ip), backend pools ($backend_ip, $backend_read_ip) or postgres ($postgres_ip)" \
     || fail "5 edge network cannot reach the gateways, backend pools or postgres"
+
+# Verify booking ownership and role changes before the login-quota checks (10, 11).
+# The script uses the gateway container's loopback, leaving the host login quota intact.
+if python3 "$REPO_DIR/scripts/gateway-authorization-smoke.py" \
+    docker compose -p "$PROJECT" -f "$COMPOSE_YAML" --env-file "$WORK_DIR/smoke.env"; then
+    pass "gateway booking and role authorization"
+else
+    fail "gateway booking and role authorization"
+fi
 
 # 6-9. Authenticated journey through the gateway. It runs before the login-quota checks (10, 11),
 #      which use up the host's login quota for 60 s; the login itself is sent from a container on the

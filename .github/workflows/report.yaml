@@ -1,76 +1,509 @@
-name: Security report
+name: Security CI
 
 on:
+  workflow_call:
+    inputs:
+      security_sha:
+        required: true
+        type: string
   workflow_dispatch:
+    inputs:
+      security_sha:
+        description: Commit SHA trên nhánh security (để trống để dùng đầu nhánh)
+        required: false
+        type: string
+      defensive_only:
+        description: Chỉ chạy regression, Passive DAST và SAST
+        type: boolean
+        default: false
+  push:
+    branches: [security]
 
 permissions:
-  actions: read
   contents: read
 
 jobs:
   revision:
+    name: Resolve security commit
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     outputs:
-      sha: ${{ steps.revision.outputs.sha }}
+      sha: ${{ steps.resolve.outputs.sha }}
     steps:
-      - id: revision
+      - uses: actions/checkout@v7
+        with:
+          ref: security
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate commit on security
+        id: resolve
         env:
-          GH_TOKEN: ${{ github.token }}
+          REQUESTED_SHA: ${{ inputs.security_sha || (github.ref == 'refs/heads/security' && github.sha) || '' }}
+        run: |
+          requested_sha=${REQUESTED_SHA:-$(git rev-parse HEAD)}
+          if [[ ! "$requested_sha" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+            echo "::error::Nhập commit SHA gồm từ 7 đến 40 ký tự hex."
+            exit 1
+          fi
+
+          requested_sha=$(printf '%s' "$requested_sha" | tr 'A-F' 'a-f')
+          if ! sha=$(git rev-parse --verify --end-of-options "${requested_sha}^{commit}") ||
+             ! git merge-base --is-ancestor "$sha" HEAD; then
+            echo "::error::Không tìm thấy commit duy nhất thuộc lịch sử nhánh security."
+            exit 1
+          fi
+
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          printf 'Commit kiểm thử %s\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
+
+  security-regression:
+    needs: revision
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: busbooking_test
+          POSTGRES_USER: busbooking_test
+          POSTGRES_PASSWORD: ci_test_password
+        ports: ["55433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U busbooking_test -d busbooking_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DB_URL: jdbc:postgresql://localhost:55433/busbooking_test
+      TEST_DB_USERNAME: busbooking_test
+      TEST_DB_PASSWORD: ci_test_password
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.revision.outputs.sha }}
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Booking authorization and concurrency regression
+        run: ./mvnw -B -ntp -Dtest=TripBookingIntegrationTest test
+      - name: Upload regression results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: security-regression-results
+          path: target/surefire-reports/
+          if-no-files-found: warn
+          retention-days: 7
+  active-scan:
+    needs: revision
+    if: ${{ github.ref == 'refs/heads/security' && !inputs.defensive_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.revision.outputs.sha }}
+      - name: Create temporary test credentials
+        run: |
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /tmp/zap-key.pem 2>/dev/null
+          private=$(openssl pkcs8 -topk8 -nocrypt -in /tmp/zap-key.pem -outform DER | base64 -w 0)
+          public=$(openssl pkey -in /tmp/zap-key.pem -pubout -outform DER | base64 -w 0)
+          {
+            echo "DB_PASSWORD=$(openssl rand -hex 24)"
+            echo "EMAIL_OTP_SECRET=$(openssl rand -hex 32)"
+            echo "REDIS_EDGE_PASSWORD=$(openssl rand -hex 24)"
+            echo "JWT_PRIVATE_KEY=$private"
+            echo "JWT_PUBLIC_KEY=$public"
+          } > /tmp/zap-ci.env
+          rm /tmp/zap-key.pem
+      - name: Start isolated stack
+        run: docker compose -f compose.yaml -f compose.dev.yaml --env-file /tmp/zap-ci.env up -d --build --wait --wait-timeout 240
+      - name: Run active OpenAPI scan against test backend
+        timeout-minutes: 38
         run: |
           set -euo pipefail
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/security" --jq .sha)
-          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "Security commit: $sha" >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p zap-report
+          docker run -d --name zap-active --network host ghcr.io/zaproxy/zaproxy:2.17.1 zap.sh -daemon -host 127.0.0.1 -port 8090 -config api.disablekey=true
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8090/JSON/core/view/version/ >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8090/JSON/core/view/version/ >/dev/null
+          curl -fsS http://127.0.0.1:8090/JSON/pscan/action/disableAllScanners/ | python3 -c 'import json,sys; assert json.load(sys.stdin).get("Result") == "OK"'
+          curl -fsS http://127.0.0.1:8086/v3/api-docs -o /tmp/openapi.json
+          python3 -c 'import json; d=json.load(open("/tmp/openapi.json")); assert d.get("paths"), "OpenAPI has no paths"'
+          # Disposable account on the isolated runner; email verification is performed in the test DB.
+          password="$(openssl rand -hex 16)Aa1!"
+          register=$(curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data "{\"fullName\":\"CI Security\",\"email\":\"zap-ci@example.com\",\"password\":\"$password\",\"phone\":\"0912345678\"}" http://127.0.0.1:8080/api/auth/register)
+          test "$register" = 201
+          docker compose -f compose.yaml -f compose.dev.yaml --env-file /tmp/zap-ci.env exec -T postgres psql -U busbooking_user -d busbooking_dev_fresh -c "UPDATE users SET email_verified=true WHERE email='zap-ci@example.com'" >/dev/null
+          token=$(curl -fsS -H 'Content-Type: application/json' --data "{\"email\":\"zap-ci@example.com\",\"password\":\"$password\"}" http://127.0.0.1:8080/api/auth/login | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+          echo "::add-mask::$token"
+          anonymous=$(curl -sS --noproxy '' -x http://127.0.0.1:8090 -o /dev/null -w '%{http_code}' http://127.0.0.1:8086/api/users/me)
+          echo "ZAP proxy GET /api/users/me without credentials: $anonymous"
+          test "$anonymous" = 401 || test "$anonymous" = 403
+          # Restrict the header rule to this runner's temporary backend.
+          curl -fsSG http://127.0.0.1:8090/JSON/replacer/action/addRule/ --data-urlencode 'description=temporary-ci-user' --data-urlencode 'enabled=true' --data-urlencode 'matchType=REQ_HEADER' --data-urlencode 'matchRegex=false' --data-urlencode 'matchString=Authorization' --data-urlencode "replacement=Bearer $token" --data-urlencode 'urlRegex=^http://127\.0\.0\.1:8086/.*' >/tmp/zap-rule.json
+          python3 -c 'import json; d=json.load(open("/tmp/zap-rule.json")); assert d.get("Result") == "OK", d'
+          authenticated=$(curl -sS --noproxy '' -x http://127.0.0.1:8090 -o /dev/null -w '%{http_code}' http://127.0.0.1:8086/api/users/me)
+          echo "ZAP proxy GET /api/users/me as USER: $authenticated"
+          test "$authenticated" = 200
+          admin=$(curl -sS --noproxy '' -x http://127.0.0.1:8090 -o /dev/null -w '%{http_code}' http://127.0.0.1:8086/api/admin/bookings)
+          echo "ZAP proxy GET /api/admin/bookings as USER: $admin"
+          test "$admin" = 403
+          bash scripts/zap-product-flow.sh
+          curl -fsSG http://127.0.0.1:8090/JSON/openapi/action/importUrl/ --data-urlencode 'url=http://127.0.0.1:8086/v3/api-docs' > /tmp/zap-import.json
+          python3 -c 'import json; d=json.load(open("/tmp/zap-import.json")); assert "importUrl" in d, d'
+          run_scan() {
+            local target="$1" label="$2" scan_id status i
+            scan_id=$(curl -fsSG http://127.0.0.1:8090/JSON/ascan/action/scan/ --data-urlencode "url=$target" --data-urlencode 'recurse=true' | python3 -c 'import json,sys; print(json.load(sys.stdin)["scan"])')
+            echo "$label scan ID: $scan_id"
+            for i in $(seq 1 180); do
+              status=$(curl -fsSG http://127.0.0.1:8090/JSON/ascan/view/status/ --data-urlencode "scanId=$scan_id" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')
+              echo "$label scan progress (poll $i): $status%"
+              if [ "$status" = 100 ]; then return 0; fi
+              sleep 10
+            done
+            echo "$label scan timed out" >&2
+            return 1
+          }
+          run_scan http://127.0.0.1:8086 USER
+          python3 scripts/zap-coverage.py
+          mv zap-report/coverage.json zap-report/coverage-user.json
+          docker compose -f compose.yaml -f compose.dev.yaml --env-file /tmp/zap-ci.env exec -T postgres psql -v ON_ERROR_STOP=1 -U busbooking_user -d busbooking_dev_fresh -c "UPDATE users SET role_id=(SELECT id FROM roles WHERE name='ADMIN') WHERE email='zap-other@example.com'" >/dev/null
+          admin_token=$(cat /tmp/zap-other-token)
+          rm -f /tmp/zap-other-token
+          curl -fsSG http://127.0.0.1:8090/JSON/replacer/action/removeRule/ --data-urlencode 'description=temporary-ci-user' | python3 -c 'import json,sys; assert json.load(sys.stdin).get("Result") == "OK"'
+          curl -fsSG http://127.0.0.1:8090/JSON/replacer/action/addRule/ --data-urlencode 'description=temporary-ci-admin' --data-urlencode 'enabled=true' --data-urlencode 'matchType=REQ_HEADER' --data-urlencode 'matchRegex=false' --data-urlencode 'matchString=Authorization' --data-urlencode "replacement=Bearer $admin_token" --data-urlencode 'urlRegex=^http://127\.0\.0\.1:8086/.*' | python3 -c 'import json,sys; assert json.load(sys.stdin).get("Result") == "OK"'
+          admin=$(curl -sS --noproxy '' -x http://127.0.0.1:8090 -o /dev/null -w '%{http_code}' http://127.0.0.1:8086/api/admin/bookings)
+          echo "ZAP proxy GET /api/admin/bookings as ADMIN: $admin"
+          test "$admin" = 200
+          for resource in locations operators routes vehicles trips; do
+            code=$(curl -sS --noproxy '' -x http://127.0.0.1:8090 -o /dev/null -w '%{http_code}' "http://127.0.0.1:8086/api/admin/$resource")
+            echo "ADMIN list $resource: $code"
+            test "$code" = 200
+          done
+          run_scan http://127.0.0.1:8086/api/admin ADMIN
+      - name: Collect active scan report
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p zap-report
+          docker inspect zap-active >/dev/null
+          python3 scripts/zap-coverage.py
+          python3 scripts/zap-coverage-delta.py zap-report/coverage-user.json zap-report/coverage.json zap-report/coverage-admin.json
+          curl -fsS http://127.0.0.1:8090/OTHER/core/other/htmlreport/ -o zap-report/active-report.html
+          curl -fsS http://127.0.0.1:8090/OTHER/core/other/jsonreport/ -o zap-report/active-report.json
+          curl -fsS http://127.0.0.1:8090/JSON/ascan/view/scans/ -o zap-report/active-scans.json
+      - name: Check scan results
+        run: |
+          python3 - <<'PYCODE'
+          import collections, json, sys
+          with open('zap-report/coverage.json') as f:
+              operations = json.load(f)['operations']
+          observed = sum(bool(row['observed']) for row in operations)
+          counts = collections.Counter()
+          for row in operations:
+              counts.update(row['observed'])
+          print(f'OpenAPI operations with observed traffic: {observed}/{len(operations)}')
+          print('Observed responses by authentication and status:', dict(sorted(counts.items())))
+          for filename, phase in [('coverage-user.json', 'USER and setup'), ('coverage-admin.json', 'ADMIN')]:
+              with open('zap-report/' + filename) as f:
+                  phase_rows = json.load(f)['operations']
+              print(f'{phase}: observed operations: {sum(bool(r["observed"]) for r in phase_rows)}')
+              for row in phase_rows:
+                  issues = {k: v for k, v in row['observed'].items() if k.endswith(':500') or k.endswith(':429')}
+                  if issues:
+                      print(f'{phase} {row["method"]} {row["path"]}: {issues}')
+          if not operations or observed * 10 < len(operations) * 9:
+              sys.exit('Less than 90% of OpenAPI operations have observed traffic')
+          with open('zap-report/active-report.json') as f:
+              report = json.load(f)
+          if 'site' not in report:
+              sys.exit('Invalid ZAP report: missing site')
+          alerts = [a for site in report['site'] for a in site.get('alerts', [])]
+          high = [a for a in alerts if int(a.get('riskcode', -1)) >= 3]
+          print(f'Alerts: {len(alerts)}; high risk: {len(high)}')
+          for alert in high:
+              print('High:', alert.get('pluginid'), alert.get('name'))
+          if high:
+              sys.exit('High-risk ZAP alerts found')
+          PYCODE
+      - name: Remove ZAP container
+        if: always()
+        run: docker rm -f zap-active || true
+      - name: Upload ZAP report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: zap-active-report
+          path: zap-report/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove test stack
+        if: always()
+        run: |
+          if [ -f /tmp/zap-ci.env ]; then
+            docker compose -f compose.yaml -f compose.dev.yaml --env-file /tmp/zap-ci.env down -v --remove-orphans
+            rm -f /tmp/zap-ci.env
+          fi
 
-  active:
+  zap:
     needs: revision
-    uses: maaL6/bus-booking-system-phase-2/.github/workflows/active-dast.yaml@security
-    with:
-      security_sha: ${{ needs.revision.outputs.sha }}
+    name: ZAP security (${{ matrix.case }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [clean-1, clean-2]
+    steps: &passive_steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.revision.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify response assertions and evidence verdicts offline
+        run: python3 -B -m unittest discover -s security/zap
+      - name: Run passive ZAP suite
+        run: bash security/zap/run.sh "$CASE_ID" zap-evidence
+        env:
+          CASE_ID: ${{ matrix.case }}
+      - name: Upload sanitized evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: zap-evidence-${{ matrix.case }}
+          path: zap-evidence/
+          if-no-files-found: error
+          retention-days: 7
 
-  passive:
+  zap-controls:
     needs: revision
-    uses: maaL6/bus-booking-system-phase-2/.github/workflows/passive-dast.yaml@security
-    with:
-      security_sha: ${{ needs.revision.outputs.sha }}
+    continue-on-error: true # These cases intentionally fail to demonstrate the verdict controls.
+    name: ZAP grading control (${{ matrix.case }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [synthetic-failure, missing-evidence, missing-prerequisite]
+    steps: *passive_steps
 
-  sast:
+  staging:
+    name: Staging security gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    if: ${{ always() }}
+    needs: [zap, component, gateway]
+    steps:
+      - name: Require all candidate security checks
+        env:
+          PASSIVE: ${{ needs.zap.result }}
+          BACKEND: ${{ needs.component.result }}
+          GATEWAY: ${{ needs.gateway.result }}
+        run: |
+          printf 'Passive staging: %s\nBackend: %s\nGateway: %s\n' "$PASSIVE" "$BACKEND" "$GATEWAY"
+          [[ "$PASSIVE" == success && "$BACKEND" == success && "$GATEWAY" == success ]]
+
+  component:
     needs: revision
-    uses: maaL6/bus-booking-system-phase-2/.github/workflows/sast.yaml@security
-    with:
-      security_sha: ${{ needs.revision.outputs.sha }}
+    name: Defensive backend checks (${{ matrix.case }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [clean-1, clean-2]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: busbooking_test
+          POSTGRES_USER: busbooking_test
+          POSTGRES_PASSWORD: ci_test_password
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U busbooking_test -d busbooking_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.revision.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Run isolated component checks
+        run: bash security/zap/components.sh component-evidence
+        env:
+          TEST_DB_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports['5432'] }}/busbooking_test
+          TEST_DB_USERNAME: busbooking_test
+          TEST_DB_PASSWORD: ci_test_password
+      - name: Upload component evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: zap-evidence-backend-${{ matrix.case }}
+          path: component-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+  gateway:
+    needs: revision
+    name: Defensive gateway checks (${{ matrix.case }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [clean-1, clean-2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.revision.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: gateway/pom.xml
+      - name: Run gateway checks with stub upstreams
+        run: bash security/zap/components.sh gateway-evidence gateway
+      - name: Upload gateway evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: zap-evidence-gateway-${{ matrix.case }}
+          path: gateway-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+  evidence:
+    needs: revision
+    name: Semgrep gate (${{ matrix.case.id }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        case:
+          - { id: candidate-1, scenario: candidate }
+          - { id: candidate-2, scenario: candidate }
+          - { id: reference-1, scenario: reference }
+          - { id: reference-2, scenario: reference }
+          - { id: blocking, scenario: blocking }
+          - { id: missing-evidence, scenario: missing-evidence }
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: busbooking_test
+          POSTGRES_USER: busbooking_test
+          POSTGRES_PASSWORD: ci_component_fixture
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U busbooking_test -d busbooking_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.revision.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v6
+        if: matrix.case.scenario == 'candidate'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install pinned scanner
+        run: python -m pip install semgrep==1.176.0
+      - name: Run and gate
+        env:
+          SCENARIO: ${{ matrix.case.scenario }}
+          TEST_DB_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports['5432'] }}/busbooking_test
+          TEST_DB_USERNAME: busbooking_test
+          TEST_DB_PASSWORD: ci_component_fixture
+        run: |
+          set +e
+          python -B security/semgrep/run.py --scenario "$SCENARIO" --output "$RUNNER_TEMP/semgrep-evidence"
+          status=$?
+          set -e
+          if [[ "$SCENARIO" == blocking || "$SCENARIO" == missing-evidence ]]; then
+            python - "$RUNNER_TEMP/semgrep-evidence/verdict.json" "$SCENARIO" "$status" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as source:
+              evidence = json.load(source)
+          scenario, status = sys.argv[2], int(sys.argv[3])
+          if scenario == 'blocking':
+              assert status == 1 and evidence['verdict'] == 'check failed'
+              assert evidence['phase'] == 'complete' and evidence['reasons']
+          else:
+              assert status == 2 and evidence['verdict'] == 'invalid'
+              assert 'Required rule test evidence is missing' in evidence['reasons']
+          PY
+          else
+            exit "$status"
+          fi
+      - name: Retain sanitized evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: semgrep-${{ matrix.case.id }}
+          path: ${{ runner.temp }}/semgrep-evidence/verdict.json
+          if-no-files-found: error
+          retention-days: 14
 
   report:
-    if: ${{ always() && needs.revision.result == 'success' }}
-    needs: [revision, active, passive, sast]
+    name: Security report
+    if: ${{ !cancelled() && needs.revision.result == 'success' }}
+    needs: [revision, security-regression, active-scan, staging, zap-controls, evidence]
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
       HEAD_SHA: ${{ needs.revision.outputs.sha }}
-      ACTIVE_RESULT: ${{ needs.active.result }}
-      PASSIVE_RESULT: ${{ needs.passive.result }}
-      SAST_RESULT: ${{ needs.sast.result }}
+      REGRESSION_RESULT: ${{ needs.security-regression.result }}
+      ACTIVE_RESULT: ${{ needs.active-scan.result }}
+      PASSIVE_RESULT: ${{ needs.staging.result }}
+      SAST_RESULT: ${{ needs.evidence.result }}
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.workflow_sha }}
           persist-credentials: false
       - name: Test report generator
         run: python3 -B -m unittest discover -s security/report
       - name: Generate report from this run
         run: |
-          set -euo pipefail
+          args=()
+          if [[ "$ACTIVE_RESULT" == skipped ]]; then
+            args+=(--skip-active)
+          fi
           python3 security/report/generate.py --repo "$GITHUB_REPOSITORY" \
-            --sha "$HEAD_SHA" --run-id "$GITHUB_RUN_ID" --output bao-cao-kiem-thu-bao-mat.md
+            --sha "$HEAD_SHA" --run-id "$GITHUB_RUN_ID" \
+            --output bao-cao-kiem-thu-bao-mat.md "${args[@]}"
+          {
+            printf '\n## Kết quả CI\n\n'
+            printf -- '- Booking regression: %s\n- Active DAST: %s\n- Passive DAST: %s\n- SAST: %s\n' \
+              "$REGRESSION_RESULT" "$ACTIVE_RESULT" "$PASSIVE_RESULT" "$SAST_RESULT"
+          } >> bao-cao-kiem-thu-bao-mat.md
           cat bao-cao-kiem-thu-bao-mat.md >> "$GITHUB_STEP_SUMMARY"
-          printf '\n## Kết quả CI\n\n- Active DAST: %s\n- Passive DAST: %s\n- SAST: %s\n' \
-            "$ACTIVE_RESULT" "$PASSIVE_RESULT" "$SAST_RESULT" | tee -a bao-cao-kiem-thu-bao-mat.md "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: security-report-${{ env.HEAD_SHA }}
           path: bao-cao-kiem-thu-bao-mat.md
           if-no-files-found: error
-      - name: Enforce security gate
-        run: |
-          [[ "$ACTIVE_RESULT" == success && "$PASSIVE_RESULT" == success && "$SAST_RESULT" == success ]]

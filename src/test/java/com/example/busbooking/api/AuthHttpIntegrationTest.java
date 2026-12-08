@@ -7,7 +7,10 @@ import com.example.busbooking.domain.exception.EmailDeliveryException;
 import com.example.busbooking.security.*;
 import jakarta.servlet.DispatcherType;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
@@ -142,6 +145,19 @@ class AuthHttpIntegrationTest {
     }
 
     @Test
+    void resendAcknowledgementDoesNotDistinguishVerifiedAndUnknownAccounts() throws Exception {
+        register().andExpect(status().isCreated());
+        postJson("/api/auth/verify-email", Map.of("email", EMAIL, "code", otp.get()))
+                .andExpect(status().isNoContent());
+        var verified = postJson("/api/auth/resend-verification", Map.of("email", EMAIL))
+                .andExpect(status().isAccepted()).andReturn().getResponse();
+        var unknown = postJson("/api/auth/resend-verification", Map.of("email", "http.phase3.missing@example.com"))
+                .andExpect(status().isAccepted()).andReturn().getResponse();
+        assertThat(json.readTree(verified.getContentAsString())).isEqualTo(json.readTree(unknown.getContentAsString()));
+        verify(sender, times(1)).send(anyString(), anyString(), any());
+    }
+
+    @Test
     void concurrentHttpRegistrationCreatesOneUserAndOneEmail() throws Exception {
         var barrier = new CyclicBarrier(2);
         var executor = Executors.newFixedThreadPool(2);
@@ -240,7 +256,8 @@ class AuthHttpIntegrationTest {
     }
 
     @Test
-    void infrastructureFailuresInFilterAndMvcAre500WithoutLeakingDetails() throws Exception {
+    @ExtendWith(OutputCaptureExtension.class)
+    void infrastructureFailuresInFilterAndMvcAre500WithoutLeakingDetails(CapturedOutput output) throws Exception {
         String token = verifiedToken();
         long id = jwt.verify(token).userId();
         doThrow(new IllegalStateException("secret SQL password hash token")).when(users).findById(id);
@@ -249,6 +266,10 @@ class AuthHttpIntegrationTest {
         doThrow(new IllegalStateException("sensitive provider failure")).when(auth).login(any());
         postJson("/api/auth/login", loginBody()).andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$.error").value("INTERNAL_ERROR"));
+        assertThat(output.getAll())
+                .contains("HANDLED_HTTP_5XX status=500 route=unmatched exception=java.lang.IllegalStateException")
+                .contains("HANDLED_HTTP_5XX status=500 route=/api/auth/login exception=java.lang.IllegalStateException")
+                .doesNotContain("secret SQL password hash token", "sensitive provider failure");
     }
 
     @Test

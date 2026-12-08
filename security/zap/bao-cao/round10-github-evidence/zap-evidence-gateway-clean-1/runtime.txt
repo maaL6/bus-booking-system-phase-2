@@ -1,0 +1,8 @@
+Module: gateway
+Submission: aad79a277f9af711b674ab4c43d6742b5c28b27e
+GitHub Actions run: 47268211798 attempt 1
+Apache Maven 3.10.2 (61b8bc355f4c4325463c22aa9afe4e7811a290f8)
+Maven home: /home/runner/.m2/wrapper/dists/apache-maven-3.10.2/56124771
+Java version: 21.0.13.1, vendor: Eclipse Adoptium, runtime: /usr/lib/jvm/temurin-21-jdk-amd64
+Default locale: en, platform encoding: UTF-8, time zone: Etc/UTC
+OS name: "linux", version: "7.0.0-1020-azure", arch: "amd64", family: "unix"

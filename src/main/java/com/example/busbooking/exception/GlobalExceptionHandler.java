@@ -178,6 +178,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             return reply(request, DatabaseBusy.STATUS, DatabaseBusy.CODE, DatabaseBusy.MESSAGE, Map.of(), headers);
         }
         // Do not serialize SQL, credentials, rejected values or exception messages.
+        errors.logUnexpectedFailure(((ServletWebRequest) request).getRequest(), 500, error);
         return reply(request, 500, "INTERNAL_ERROR", "An internal error occurred", Map.of(), new HttpHeaders());
     }
 
@@ -193,6 +194,9 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @Override
     protected ResponseEntity<Object> handleExceptionInternal(Exception error, Object body,
             HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+        if (status.is5xxServerError()) {
+            errors.logUnexpectedFailure(((ServletWebRequest) request).getRequest(), status.value(), error);
+        }
         String code = switch (status.value()) {
             case 400 -> "INVALID_REQUEST";
             case 404 -> "NOT_FOUND";

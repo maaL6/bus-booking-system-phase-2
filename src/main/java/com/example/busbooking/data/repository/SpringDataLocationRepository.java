@@ -14,6 +14,7 @@ public interface SpringDataLocationRepository extends JpaRepository<LocationEnti
                OR position(lower(:query) in lower(province)) > 0
                OR position(lower(:query) in lower(address)) > 0
             ORDER BY lower(province), lower(name), id
+            LIMIT 100
             """, nativeQuery = true)
     List<LocationEntity> search(@Param("query") String query);
 

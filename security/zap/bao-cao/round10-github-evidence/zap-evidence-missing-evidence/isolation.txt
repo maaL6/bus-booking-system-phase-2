@@ -1,0 +1,9 @@
+edge internal=true
+app internal=true
+data internal=true
+gateway host_port_bindings=0
+backend host_port_bindings=0
+postgres host_port_bindings=0
+redis-edge host_port_bindings=0
+mailpit host_port_bindings=0
+zap host_port_bindings=0

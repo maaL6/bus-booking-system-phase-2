@@ -1,0 +1,11 @@
+# Run the locked Compose topology on an ephemeral runner. The checks use the
+# gateway container's loopback listener and PostgreSQL's local psql.
+services:
+  gateway:
+    ports: !reset []
+  postgres:
+    container_name: !reset null
+  backend:
+    container_name: !reset null
+  mailpit:
+    container_name: !reset null

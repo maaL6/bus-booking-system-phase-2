@@ -174,6 +174,7 @@ def main():
     parser.add_argument("--sha", required=True, help="Full security branch commit SHA")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--run-id", type=int, help="Use artifacts from this workflow run")
+    parser.add_argument("--skip-active", action="store_true", help="Mark Active DAST as skipped")
     parser.add_argument("--require-complete", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", args.repo, re.IGNORECASE):
@@ -199,6 +200,11 @@ def main():
         print(f"Chưa có đủ ba lượt chạy hoàn tất cho {args.sha}.")
         return
 
+    active = (
+        ["- **Active DAST** · Đã bỏ qua."]
+        if args.skip_active
+        else workflow_section(args.repo, runs, "Active DAST", active_findings)
+    )
     lines = [
         "# Phát hiện bảo mật — Bus Booking System",
         "",
@@ -206,7 +212,7 @@ def main():
         "",
         "## ZAP",
         "",
-        *workflow_section(args.repo, runs, "Active DAST", active_findings),
+        *active,
         *workflow_section(args.repo, runs, "Passive DAST", passive_findings),
         "",
         "## Semgrep",

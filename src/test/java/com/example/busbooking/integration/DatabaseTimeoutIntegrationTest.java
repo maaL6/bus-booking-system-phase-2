@@ -189,11 +189,15 @@ class DatabaseTimeoutIntegrationTest {
     @Test
     void connectionsCarryConfiguredTimeouts() throws Exception {
         // The defaults are part of the gateway timeout budget (gateway RouteTimeoutBudgetTest).
-        assertThat(jdbc.queryForObject("SHOW lock_timeout", String.class)).isEqualTo("1500ms");
-        assertThat(jdbc.queryForObject("SHOW statement_timeout", String.class)).isEqualTo("2s");
+        String lockTimeout = jdbc.queryForObject("SHOW lock_timeout", String.class);
+        String statementTimeout = jdbc.queryForObject("SHOW statement_timeout", String.class);
+        assertThat(lockTimeout).isEqualTo("1500ms");
+        assertThat(statementTimeout).isEqualTo("2s");
         assertThat(dataSource.unwrap(HikariDataSource.class).getConnectionTimeout()).isEqualTo(1_000);
         // The connection-init-sql time zone must still apply alongside the startup options.
         assertThat(jdbc.queryForObject("SHOW TimeZone", String.class)).isEqualTo("Asia/Ho_Chi_Minh");
+        System.out.println("CLASSROOM_EVIDENCE database_budget lock_is_1500_ms=%b statement_is_two_seconds=%b".formatted(
+                "1500ms".equals(lockTimeout), "2s".equals(statementTimeout)));
     }
 
     @Test

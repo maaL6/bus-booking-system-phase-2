@@ -1,0 +1,13 @@
+# ruleid: busbooking-gateway-management-wildcard
+management:
+  endpoints:
+    web:
+      exposure:
+        include: "*"
+---
+# ok: busbooking-gateway-management-wildcard
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health

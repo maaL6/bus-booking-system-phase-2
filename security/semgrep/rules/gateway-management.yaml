@@ -1,0 +1,14 @@
+rules:
+  - id: busbooking-gateway-management-wildcard
+    languages: [yaml]
+    severity: ERROR
+    message: Explicitly allow only the intended management endpoints in the gateway deployment.
+    pattern: |
+      management:
+        endpoints:
+          web:
+            exposure:
+              include: "*"
+    metadata:
+      owasp-api: "API8:2023"
+      cwe: undetermined

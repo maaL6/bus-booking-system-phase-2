@@ -1,0 +1,826 @@
+{
+  "assignment_sha": "f75202b930712d6ddacaf841846a44b4c4d201c0",
+  "submission_sha": "aad79a277f9af711b674ab4c43d6742b5c28b27e",
+  "case": "missing-evidence",
+  "session": {
+    "version": "2.17.0",
+    "mode": "safe",
+    "scope": [
+      "http://gateway:8080(?:/.*)?"
+    ],
+    "excluded": [],
+    "context_in_scope": true,
+    "only_in_scope": true,
+    "passive_addons": [
+      {
+        "id": "pscanrules",
+        "version": "77.0.0"
+      },
+      {
+        "id": "authhelper",
+        "version": "0.44.0"
+      },
+      {
+        "id": "pscan",
+        "version": "0.6.0"
+      }
+    ],
+    "passive_rule_count": 62
+  },
+  "records_to_scan": 0,
+  "transactions": [
+    {
+      "test": "CATALOG-01",
+      "method": "GET",
+      "route": "/api/trips?page=0&size=1",
+      "actor": "anonymous",
+      "status": 200,
+      "request_id": "639e5ea2-0838-42c0-baf0-8efa94ec8b7a"
+    },
+    {
+      "test": "CFG-02",
+      "method": "GET",
+      "route": "/api/trips",
+      "actor": "anonymous",
+      "status": 403,
+      "request_id": "e007cfc5-d535-4bc6-95c1-d5dc2035b60a",
+      "zap_message_id": "4"
+    },
+    {
+      "test": "AUTH-01",
+      "method": "GET",
+      "route": "/api/users/me",
+      "actor": "anonymous",
+      "status": 401,
+      "request_id": "83d258bf-b8c8-4ab0-b273-2873bb5fab5c",
+      "zap_message_id": "5"
+    },
+    {
+      "test": "INV-01",
+      "method": "GET",
+      "route": "/v3/api-docs",
+      "actor": "anonymous",
+      "status": 404,
+      "request_id": "228099fd-1e03-44ba-90bd-188c36b13409",
+      "zap_message_id": "7"
+    },
+    {
+      "test": "INV-02",
+      "method": "GET",
+      "route": "/actuator/health",
+      "actor": "anonymous",
+      "status": 404,
+      "request_id": "91398e59-a558-4066-a6c2-e5666a9148dc",
+      "zap_message_id": "9"
+    },
+    {
+      "test": "LIMIT-01",
+      "method": "GET",
+      "route": "/api/trips",
+      "actor": "anonymous",
+      "status": 413,
+      "request_id": "ada15198-e5fd-4729-9975-5531b06d729a",
+      "zap_message_id": "11"
+    },
+    {
+      "test": "LIMIT-03",
+      "method": "GET",
+      "route": "/api/trips?size=101",
+      "actor": "anonymous",
+      "status": 400,
+      "request_id": "0db9facd-6d83-445b-8da2-2953e8847ee4",
+      "zap_message_id": "12"
+    },
+    {
+      "test": "REGISTER-01",
+      "method": "POST",
+      "route": "/api/auth/register",
+      "actor": "anonymous",
+      "status": 400,
+      "request_id": "887e2f58-2bc6-42b1-b8fa-aa0da8f8744d",
+      "zap_message_id": "13"
+    },
+    {
+      "test": "REGISTER-03",
+      "method": "POST",
+      "route": "/api/auth/register",
+      "actor": "anonymous",
+      "status": 400,
+      "request_id": "f6599090-465a-4f68-95e1-b9a858db524a",
+      "zap_message_id": "15"
+    },
+    {
+      "test": "AUTH-03",
+      "method": "POST",
+      "route": "/api/auth/register",
+      "actor": "new passenger",
+      "status": 201,
+      "request_id": "b2468368-467e-411f-8169-6a77e7df76f9",
+      "zap_message_id": "16"
+    },
+    {
+      "test": "AUTH-07",
+      "method": "POST",
+      "route": "/api/auth/login",
+      "actor": "pending passenger",
+      "status": 401,
+      "request_id": "524ba8e2-bbd1-440e-808a-0ee6736243b0",
+      "zap_message_id": "17"
+    },
+    {
+      "test": "OTP-01",
+      "method": "POST",
+      "route": "/api/auth/verify-email",
+      "actor": "pending passenger",
+      "status": 400,
+      "request_id": "d17b335d-6eca-47b7-aa11-b80f0408dc0b",
+      "zap_message_id": "18"
+    },
+    {
+      "test": "OTP-03",
+      "method": "POST",
+      "route": "/api/auth/resend-verification",
+      "actor": "pending passenger",
+      "status": 429,
+      "request_id": "b93f96a4-39b8-4f57-a957-4e57160b600e",
+      "zap_message_id": "19"
+    },
+    {
+      "test": "OTP-05",
+      "method": "POST",
+      "route": "/api/auth/resend-verification",
+      "actor": "pending passenger",
+      "status": 202,
+      "request_id": "e73f058f-d85c-4fb8-a8be-c580d5f4c1e7",
+      "zap_message_id": "20"
+    },
+    {
+      "test": "AUTH-04",
+      "method": "POST",
+      "route": "/api/auth/verify-email",
+      "actor": "pending passenger",
+      "status": 204,
+      "request_id": "dc2c2a26-abae-4268-8f97-cec6ecb7cc54",
+      "zap_message_id": "21"
+    },
+    {
+      "test": "OTP-07",
+      "method": "POST",
+      "route": "/api/auth/verify-email",
+      "actor": "verified passenger",
+      "status": 400,
+      "request_id": "187ea8d3-959d-41ac-a4b7-567d4b18e428",
+      "zap_message_id": "22"
+    },
+    {
+      "test": "OTP-08",
+      "method": "POST",
+      "route": "/api/auth/resend-verification",
+      "actor": "verified passenger",
+      "status": 202,
+      "request_id": "a1d4948e-e12a-4c63-8921-421494a7c783",
+      "zap_message_id": "23"
+    },
+    {
+      "test": "AUTH-09",
+      "method": "POST",
+      "route": "/api/auth/login",
+      "actor": "verified passenger",
+      "status": 401,
+      "request_id": "b77f718c-8237-4b22-9c15-4004cced0ee1",
+      "zap_message_id": "24"
+    },
+    {
+      "test": "AUTH-05",
+      "method": "POST",
+      "route": "/api/auth/login",
+      "actor": "verified passenger",
+      "status": 200,
+      "request_id": "ac005bd0-381a-4ba0-9ac7-3e89749b57d9",
+      "zap_message_id": "25"
+    },
+    {
+      "test": "AUTH-06",
+      "method": "GET",
+      "route": "/api/users/me",
+      "actor": "verified passenger",
+      "status": 200,
+      "request_id": "17f51fe7-aeb6-4bb3-b97f-336a592dd9fa",
+      "zap_message_id": "26"
+    },
+    {
+      "test": "LIMIT-04",
+      "method": "PUT",
+      "route": "/api/users/me",
+      "actor": "verified passenger",
+      "status": 413,
+      "request_id": "10f8dab4-a844-4f3e-ada2-fc88155f267c",
+      "zap_message_id": "27"
+    },
+    {
+      "test": "LIMIT-05",
+      "method": "PUT",
+      "route": "/api/users/me",
+      "actor": "verified passenger",
+      "status": 415,
+      "request_id": "efe0d041-6a8d-4950-b09c-af398e092da8",
+      "zap_message_id": "28"
+    },
+    {
+      "test": "PROFILE-WRITE-00",
+      "method": "PUT",
+      "route": "/api/users/me",
+      "actor": "anonymous",
+      "status": 401,
+      "request_id": "07cdffb0-8ffe-4cdb-a22d-17559a304996",
+      "zap_message_id": "29"
+    },
+    {
+      "test": "PROFILE-WRITE-01",
+      "method": "PUT",
+      "route": "/api/users/me",
+      "actor": "verified passenger",
+      "status": 400,
+      "request_id": "f5aea2f3-af35-4ef8-9e78-faeb53774f2c",
+      "zap_message_id": "30"
+    },
+    {
+      "test": "PROP-02",
+      "method": "PUT",
+      "route": "/api/users/me",
+      "actor": "verified passenger",
+      "status": 200,
+      "request_id": "8955476a-7ee4-4328-a792-b960e132ae67",
+      "zap_message_id": "31"
+    },
+    {
+      "test": "PROP-03",
+      "method": "GET",
+      "route": "/api/users/me",
+      "actor": "verified passenger",
+      "status": 200,
+      "request_id": "0e744a6c-fe40-470c-9f8b-9488713a41af",
+      "zap_message_id": "32"
+    },
+    {
+      "test": "FLOW-01",
+      "method": "POST",
+      "route": "/api/bookings",
+      "actor": "booking owner",
+      "status": 201,
+      "request_id": "6cffb429-37d6-4f9c-a347-493ef7d01391",
+      "zap_message_id": "33"
+    },
+    {
+      "test": "FLOW-02",
+      "method": "POST",
+      "route": "/api/bookings",
+      "actor": "booking owner",
+      "status": 201,
+      "request_id": "e9efebd4-ce8e-4654-a3d3-1ff062411698",
+      "zap_message_id": "34"
+    },
+    {
+      "test": "FLOW-04",
+      "method": "GET",
+      "route": "/api/trips/1",
+      "actor": "anonymous",
+      "status": 200,
+      "request_id": "d6c4d2c1-df23-4cea-953d-38d39096262a",
+      "zap_message_id": "35"
+    },
+    {
+      "test": "OBJ-01",
+      "method": "GET",
+      "route": "/api/bookings/1",
+      "actor": "booking owner",
+      "status": 200,
+      "request_id": "7e8ea11a-ce4e-4e7f-8f24-2c79dc965938",
+      "zap_message_id": "37"
+    },
+    {
+      "test": "OBJ-03",
+      "method": "POST",
+      "route": "/api/auth/register",
+      "actor": "second passenger",
+      "status": 201,
+      "request_id": "63391c9e-65be-47c4-8866-a1447519f8b6",
+      "zap_message_id": "39"
+    },
+    {
+      "test": "OBJ-04",
+      "method": "POST",
+      "route": "/api/auth/verify-email",
+      "actor": "second passenger",
+      "status": 204,
+      "request_id": "200aca04-6ab7-457c-942b-5d20b0a5aad3",
+      "zap_message_id": "40"
+    },
+    {
+      "test": "OBJ-05",
+      "method": "POST",
+      "route": "/api/auth/login",
+      "actor": "second passenger",
+      "status": 200,
+      "request_id": "d60ed20b-c8c5-48b5-8ae4-4d9506911475",
+      "zap_message_id": "41"
+    },
+    {
+      "test": "OBJ-06",
+      "method": "GET",
+      "route": "/api/users/me",
+      "actor": "second passenger",
+      "status": 200,
+      "request_id": "fcd15ddd-7ba6-414b-92b0-8c8e0fd43b13",
+      "zap_message_id": "42"
+    },
+    {
+      "test": "OBJ-07",
+      "method": "GET",
+      "route": "/api/bookings/1",
+      "actor": "second passenger",
+      "status": 403,
+      "request_id": "fd6ec2f5-4003-490e-a598-4efcb25229cb",
+      "zap_message_id": "43"
+    },
+    {
+      "test": "REPLAY-01",
+      "method": "POST",
+      "route": "/api/bookings",
+      "actor": "booking owner",
+      "status": 422,
+      "request_id": "bf4a5b13-c3c6-4e42-a300-b0de849f7a13",
+      "zap_message_id": "44"
+    },
+    {
+      "test": "HISTORY-01",
+      "method": "GET",
+      "route": "/api/auth/me",
+      "actor": "second passenger",
+      "status": 200,
+      "request_id": "948ef7e4-d9e7-4279-b538-94d1e865ed55",
+      "zap_message_id": "45"
+    },
+    {
+      "test": "REPLAY-03",
+      "method": "POST",
+      "route": "/api/bookings",
+      "actor": "second passenger",
+      "status": 201,
+      "request_id": "7a90eef4-7aba-4bd4-aec1-bc69c21f205a",
+      "zap_message_id": "46"
+    },
+    {
+      "test": "HISTORY-02",
+      "method": "GET",
+      "route": "/api/users/me/bookings",
+      "actor": "booking owner",
+      "status": 200,
+      "request_id": "4722ab9f-1155-45ce-a2c2-93d1fa443b6f",
+      "zap_message_id": "47"
+    },
+    {
+      "test": "HISTORY-03",
+      "method": "GET",
+      "route": "/api/users/me/bookings",
+      "actor": "second passenger",
+      "status": 200,
+      "request_id": "4967cdd7-ae9b-4997-b5eb-c7c00868038d",
+      "zap_message_id": "49"
+    },
+    {
+      "test": "REPLAY-05",
+      "method": "DELETE",
+      "route": "/api/bookings/2",
+      "actor": "second passenger",
+      "status": 200,
+      "request_id": "24caeadc-125d-410b-87a6-59ab11bef803",
+      "zap_message_id": "50"
+    },
+    {
+      "test": "REPLAY-07",
+      "method": "POST",
+      "route": "/api/bookings",
+      "actor": "second passenger",
+      "status": 201,
+      "request_id": "e4bf83f1-3baf-4d4a-aefb-d852b345e34c",
+      "zap_message_id": "51"
+    },
+    {
+      "test": "CANCEL-OWNER-01",
+      "method": "DELETE",
+      "route": "/api/bookings/1",
+      "actor": "non-owner passenger",
+      "status": 403,
+      "request_id": "2d551581-077c-4fcd-8a3b-cfc53104adcb",
+      "zap_message_id": "52"
+    },
+    {
+      "test": "CANCEL-OWNER-02",
+      "method": "DELETE",
+      "route": "/api/bookings/1",
+      "actor": "booking owner",
+      "status": 200,
+      "request_id": "d765a7de-3975-4c4e-b275-22a095ef65b3",
+      "zap_message_id": "53"
+    },
+    {
+      "test": "CANCEL-OWNER-03",
+      "method": "DELETE",
+      "route": "/api/bookings/1",
+      "actor": "booking owner",
+      "status": 400,
+      "request_id": "ad94ee03-0be2-47e9-a60c-f55470da6179",
+      "zap_message_id": "54"
+    },
+    {
+      "test": "ROLE-01",
+      "method": "GET",
+      "route": "/api/admin/trips?page=0&size=1",
+      "actor": "anonymous",
+      "status": 401,
+      "request_id": "2dee8750-3f64-4baa-b59c-0e204aa53695",
+      "zap_message_id": "55"
+    },
+    {
+      "test": "ROLE-02",
+      "method": "GET",
+      "route": "/api/admin/trips?page=0&size=1",
+      "actor": "verified passenger",
+      "status": 403,
+      "request_id": "9781cde6-c2ba-498a-bf63-33a71583c03c",
+      "zap_message_id": "57"
+    },
+    {
+      "test": "ROLE-04",
+      "method": "GET",
+      "route": "/api/auth/me",
+      "actor": "fixture administrator",
+      "status": 200,
+      "request_id": "ed7ae741-38eb-49d7-be21-8eba3089042a",
+      "zap_message_id": "58"
+    },
+    {
+      "test": "ROLE-05",
+      "method": "GET",
+      "route": "/api/admin/trips?page=0&size=1",
+      "actor": "fixture administrator",
+      "status": 200,
+      "request_id": "a5bc3e53-c68b-49b0-a652-8b874cfdcc02",
+      "zap_message_id": "59"
+    },
+    {
+      "test": "ROOT-01",
+      "method": "POST",
+      "route": "/api/auth/register",
+      "actor": "synthetic root fixture",
+      "status": 201,
+      "request_id": "1342b8ed-4512-4540-9046-c85967887357",
+      "zap_message_id": "60"
+    },
+    {
+      "test": "ROOT-02",
+      "method": "POST",
+      "route": "/api/auth/verify-email",
+      "actor": "synthetic root fixture",
+      "status": 204,
+      "request_id": "5c8ae9fa-0f20-4f62-b49d-d2c73560bd7e",
+      "zap_message_id": "61"
+    },
+    {
+      "test": "ROOT-03",
+      "method": "POST",
+      "route": "/api/auth/login",
+      "actor": "synthetic root fixture",
+      "status": 200,
+      "request_id": "5133a176-4cd5-4f2f-9dba-6bf5b27a081a",
+      "zap_message_id": "62"
+    },
+    {
+      "test": "ROOT-04",
+      "method": "GET",
+      "route": "/api/auth/me",
+      "actor": "fixture super admin",
+      "status": 200,
+      "request_id": "0294f01e-e00e-4be7-93bf-8d8e214cdb00",
+      "zap_message_id": "63"
+    },
+    {
+      "test": "ROLE-07",
+      "method": "GET",
+      "route": "/api/auth/me",
+      "actor": "second passenger",
+      "status": 200,
+      "request_id": "f6828286-76af-4279-96c5-f4440489de3c",
+      "zap_message_id": "64"
+    },
+    {
+      "test": "HISTORY-04",
+      "method": "GET",
+      "route": "/api/users/me/bookings",
+      "actor": "fixture administrator",
+      "status": 403,
+      "request_id": "d7f8c3d4-f670-4124-86c3-6e005132964f",
+      "zap_message_id": "65"
+    },
+    {
+      "test": "HISTORY-05",
+      "method": "GET",
+      "route": "/api/users/me/bookings",
+      "actor": "fixture super admin",
+      "status": 403,
+      "request_id": "990b56f8-5716-435a-9310-38daf376d663",
+      "zap_message_id": "66"
+    },
+    {
+      "test": "ROLE-WRITE-01",
+      "method": "PUT",
+      "route": "/api/admin/users/2/role",
+      "actor": "second passenger",
+      "status": 403,
+      "request_id": "bfd04307-fe64-478e-a9c8-375b151a778d",
+      "zap_message_id": "67"
+    },
+    {
+      "test": "ROLE-WRITE-02",
+      "method": "PUT",
+      "route": "/api/admin/users/2/role",
+      "actor": "fixture administrator",
+      "status": 403,
+      "request_id": "9f82f4d3-d12a-435d-aae9-674a470afcc0",
+      "zap_message_id": "70"
+    },
+    {
+      "test": "ROLE-WRITE-03",
+      "method": "PUT",
+      "route": "/api/admin/users/2/role",
+      "actor": "fixture super admin",
+      "status": 200,
+      "request_id": "05832397-1dc7-4d13-b79d-05e8c177e232",
+      "zap_message_id": "71"
+    },
+    {
+      "test": "ROLE-WRITE-04",
+      "method": "PUT",
+      "route": "/api/admin/users/2/role",
+      "actor": "fixture super admin",
+      "status": 200,
+      "request_id": "c4dd6d80-f63a-4358-82a0-9db530cb9c85",
+      "zap_message_id": "72"
+    },
+    {
+      "test": "LIMIT-07",
+      "method": "POST",
+      "route": "/api/admin/trips",
+      "actor": "fixture administrator",
+      "status": 413,
+      "request_id": "5934335c-de2f-4f91-bd98-059fb07d185d",
+      "zap_message_id": "73"
+    },
+    {
+      "test": "LIMIT-08",
+      "method": "POST",
+      "route": "/api/admin/trips",
+      "actor": "fixture administrator",
+      "status": 415,
+      "request_id": "6750f91c-3198-4b44-974c-0e23ad38faf6",
+      "zap_message_id": "74"
+    },
+    {
+      "test": "TRIP-WRITE-01",
+      "method": "POST",
+      "route": "/api/admin/trips",
+      "actor": "second passenger",
+      "status": 403,
+      "request_id": "8f03ff28-d369-4851-a336-73af758e4de4",
+      "zap_message_id": "75"
+    },
+    {
+      "test": "TRIP-WRITE-02",
+      "method": "POST",
+      "route": "/api/admin/trips",
+      "actor": "fixture administrator",
+      "status": 201,
+      "request_id": "b1a8505d-265a-472f-ac39-dec43168bf88",
+      "zap_message_id": "76"
+    },
+    {
+      "test": "TRIP-WRITE-04",
+      "method": "PUT",
+      "route": "/api/admin/trips/3",
+      "actor": "second passenger",
+      "status": 403,
+      "request_id": "c838d627-60bc-4963-91d7-dac4ff9e17e6",
+      "zap_message_id": "77"
+    },
+    {
+      "test": "TRIP-WRITE-05",
+      "method": "PUT",
+      "route": "/api/admin/trips/3",
+      "actor": "fixture administrator",
+      "status": 200,
+      "request_id": "3a79fc50-dc3f-46dd-a576-fdfb710da75d",
+      "zap_message_id": "79"
+    },
+    {
+      "test": "TRIP-WRITE-07",
+      "method": "DELETE",
+      "route": "/api/admin/trips/3",
+      "actor": "second passenger",
+      "status": 403,
+      "request_id": "26d2f67d-a394-4002-8781-fc18b640941e",
+      "zap_message_id": "80"
+    },
+    {
+      "test": "TRIP-WRITE-08",
+      "method": "DELETE",
+      "route": "/api/admin/trips/3",
+      "actor": "fixture administrator",
+      "status": 200,
+      "request_id": "33927f73-8422-4883-bf78-3920b256b940",
+      "zap_message_id": "81"
+    },
+    {
+      "test": "BOOK-WRITE-01",
+      "method": "POST",
+      "route": "/api/bookings",
+      "actor": "fixture administrator",
+      "status": 403,
+      "request_id": "0a29a190-4484-486f-96b9-eaa01707f349",
+      "zap_message_id": "82"
+    },
+    {
+      "test": "BOOK-WRITE-02",
+      "method": "POST",
+      "route": "/api/bookings",
+      "actor": "fixture super admin",
+      "status": 403,
+      "request_id": "647f45d8-32fe-4045-99dc-8211b08991a5",
+      "zap_message_id": "83"
+    },
+    {
+      "test": "CANCEL-ADMIN-00",
+      "method": "POST",
+      "route": "/api/bookings",
+      "actor": "second passenger",
+      "status": 201,
+      "request_id": "394109c9-3b9f-4390-8db9-660ccb6e6a23",
+      "zap_message_id": "84"
+    },
+    {
+      "test": "PRIV-READ-01",
+      "method": "GET",
+      "route": "/api/bookings/3",
+      "actor": "fixture administrator",
+      "status": 200,
+      "request_id": "c9c26d46-f058-49bc-9d42-9234294dc0de",
+      "zap_message_id": "85"
+    },
+    {
+      "test": "CANCEL-ADMIN-02",
+      "method": "DELETE",
+      "route": "/api/bookings/3",
+      "actor": "fixture administrator",
+      "status": 200,
+      "request_id": "7359e07c-451b-40f9-8a15-141c7dfd7d3d",
+      "zap_message_id": "86"
+    },
+    {
+      "test": "CANCEL-ADMIN-03",
+      "method": "DELETE",
+      "route": "/api/bookings/3",
+      "actor": "fixture administrator",
+      "status": 400,
+      "request_id": "4bfa54fd-276e-431a-93fa-fa8ff049ca01",
+      "zap_message_id": "87"
+    },
+    {
+      "test": "CANCEL-ROOT-00",
+      "method": "POST",
+      "route": "/api/bookings",
+      "actor": "second passenger",
+      "status": 201,
+      "request_id": "272497a4-b768-4f20-95ce-a48cdde8b88e",
+      "zap_message_id": "88"
+    },
+    {
+      "test": "PRIV-READ-02",
+      "method": "GET",
+      "route": "/api/bookings/4",
+      "actor": "fixture super admin",
+      "status": 200,
+      "request_id": "e7393ebe-6a61-4e01-916b-dd18dfd77626",
+      "zap_message_id": "89"
+    },
+    {
+      "test": "CANCEL-ROOT-02",
+      "method": "DELETE",
+      "route": "/api/bookings/4",
+      "actor": "fixture super admin",
+      "status": 200,
+      "request_id": "79494d0c-1c09-4d33-94e3-e21c5385e9f5",
+      "zap_message_id": "90"
+    },
+    {
+      "test": "CANCEL-ROOT-03",
+      "method": "DELETE",
+      "route": "/api/bookings/4",
+      "actor": "fixture super admin",
+      "status": 400,
+      "request_id": "be0fce8a-c8d6-4049-823b-4d36814d4fd9",
+      "zap_message_id": "91"
+    },
+    {
+      "test": "QUOTA-01",
+      "method": "GET",
+      "route": "/api/trips",
+      "actor": "anonymous",
+      "status": 429,
+      "request_id": "1c5d30dc-6040-4901-846b-a0a202068a05",
+      "zap_message_id": "92"
+    },
+    {
+      "test": "QUOTA-03",
+      "method": "GET",
+      "route": "/api/admin/trips?page=0&size=1",
+      "actor": "fixture administrator",
+      "status": 429,
+      "request_id": "6b4c28a1-bbf8-47d8-b7b5-e81bd71f1d69",
+      "zap_message_id": "93"
+    },
+    {
+      "test": "QUOTA-05",
+      "method": "GET",
+      "route": "/api/trips",
+      "actor": "anonymous",
+      "status": 200,
+      "request_id": "b2fd3070-9adb-49eb-93a1-a2c27386a4fd",
+      "zap_message_id": "94"
+    },
+    {
+      "test": "DEP-01",
+      "method": "GET",
+      "route": "/api/admin/trips?page=0&size=1",
+      "actor": "anonymous",
+      "status": 401,
+      "request_id": "ed4910a2-7bc1-4f6c-8499-760932bc8178",
+      "zap_message_id": "95"
+    },
+    {
+      "test": "DEP-02",
+      "method": "GET",
+      "route": "/api/admin/trips?page=0&size=1",
+      "actor": "second passenger",
+      "status": 403,
+      "request_id": "35ac439f-d6f7-4195-b678-094e771aa413",
+      "zap_message_id": "96"
+    },
+    {
+      "test": "DEP-03",
+      "method": "GET",
+      "route": "/api/admin/trips?page=0&size=1",
+      "actor": "fixture administrator",
+      "status": 200,
+      "request_id": "268a9e48-801e-45db-8a6c-da9dbeba4d61",
+      "zap_message_id": "97"
+    }
+  ],
+  "alerts": [
+    {
+      "rule_id": "10111",
+      "risk": "Informational",
+      "confidence": "High",
+      "route": "/api/auth/login",
+      "message_id": "17",
+      "cwe_id": null,
+      "test": "AUTH-07"
+    },
+    {
+      "rule_id": "10112",
+      "risk": "Informational",
+      "confidence": "Medium",
+      "route": "/api/auth/login",
+      "message_id": "25",
+      "cwe_id": null,
+      "test": "AUTH-05"
+    },
+    {
+      "rule_id": "10111",
+      "risk": "Informational",
+      "confidence": "High",
+      "route": "/api/auth/login",
+      "message_id": "41",
+      "cwe_id": null,
+      "test": "OBJ-05"
+    },
+    {
+      "rule_id": "10111",
+      "risk": "Informational",
+      "confidence": "High",
+      "route": "/api/auth/login",
+      "message_id": "62",
+      "cwe_id": null,
+      "test": "ROOT-03"
+    }
+  ]
+}

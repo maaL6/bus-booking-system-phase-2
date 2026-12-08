@@ -1,0 +1,13 @@
+exit_before_cleanup=2
+phase=build
+component=gateway
+prerequisite=image-build
+last_completed=build-backend
+synthetic_prerequisite=true
+retried_image_build=
+postgres: container unavailable
+redis-edge: container unavailable
+mailpit: container unavailable
+backend: container unavailable
+gateway: container unavailable
+zap: container unavailable

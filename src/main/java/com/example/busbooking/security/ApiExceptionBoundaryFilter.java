@@ -29,6 +29,7 @@ public final class ApiExceptionBoundaryFilter extends OncePerRequestFilter {
                 errors.write(request, response, DatabaseBusy.STATUS, DatabaseBusy.CODE, DatabaseBusy.MESSAGE);
                 return;
             }
+            errors.logUnexpectedFailure(request, 500, failure);
             errors.write(request, response, 500, "INTERNAL_ERROR", "An internal error occurred");
         }
     }
