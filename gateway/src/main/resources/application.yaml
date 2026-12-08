@@ -76,6 +76,8 @@ spring:
                 - EdgeRateLimit=ip, 20, 40, 1
               metadata:
                 response-timeout: 6000
+                # Served by the read pool when gateway.backend.read-uris is set (see BackendPools).
+                backend-pool: read
             - id: auth-register
               uri: ${gateway.backend-uri}
               predicates:
@@ -189,12 +191,18 @@ gateway:
   upstream-read-idle-timeout: 30s
   backend-uri: ${BACKEND_URI:http://localhost:8085}
   backend:
+    # Comma-separated instances of the read pool (routes with metadata backend-pool: read). Empty: one
+    # pool serves every route.
+    read-uris: ${BACKEND_READ_URIS:}
     refresh-interval: ${BACKEND_REFRESH_INTERVAL:2s}
     health-check-enabled: ${BACKEND_HEALTH_CHECK_ENABLED:true}
     health-check-timeout: ${BACKEND_HEALTH_CHECK_TIMEOUT:1s}
     unhealthy-cooldown: ${BACKEND_UNHEALTHY_COOLDOWN:5s}
     max-get-attempts: ${BACKEND_MAX_GET_ATTEMPTS:3}
   docs-enabled: ${GATEWAY_DOCS_ENABLED:false}
+  # true: the edge port accepts only connections that start with a PROXY protocol header and takes the
+  # client address from it. For a gateway behind a TCP load balancer that nothing else can bypass.
+  proxy-protocol: ${GATEWAY_PROXY_PROTOCOL:false}
   rate-limit:
     # Off: EdgeRateLimit lets every request through and Redis is never contacted.
     enabled: ${GATEWAY_RATE_LIMIT_ENABLED:true}
