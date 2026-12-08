@@ -91,6 +91,27 @@ class RunAggregationTest(unittest.TestCase):
         self.assertFalse(s.run_is_invalid({"seatViolations": 0}))
         self.assertFalse(s.run_is_invalid({"seatViolations": None}))
 
+    def test_host_is_noisy_when_other_processes_use_a_lot_of_cpu(self):
+        # Other work on the load-test machine slows the containers down and voids the comparison.
+        busy = [{"name": "host-other", "cpu": 900.0, "mem_mib": None}, {"name": "host-other", "cpu": 880.0, "mem_mib": None}]
+        calm = [{"name": "host-other", "cpu": 25.0, "mem_mib": None}, {"name": "k6", "cpu": 700.0, "mem_mib": 1.0}]
+        self.assertTrue(s.noisy_host(busy, cpu_limit=150.0))
+        self.assertFalse(s.noisy_host(calm, cpu_limit=150.0))
+        self.assertFalse(s.noisy_host([], cpu_limit=150.0))
+
+    def test_step_cpu_is_aligned_to_the_end_of_the_run(self):
+        # Setup (logins) delays the first step by an unknown time; the last step ends when k6 exits.
+        stats = []
+        for t in range(100, 130):  # setup 100..109, step A 110..119, step B 120..129
+            cpu = 0.0 if t < 110 else (20.0 if t < 120 else 50.0)
+            stats.append({"t": t, "name": "busbooking-perf-backend-1", "cpu": cpu, "mem_mib": 1.0})
+            stats.append({"t": t, "name": "busbooking-perf-backend-2", "cpu": cpu, "mem_mib": 1.0})
+            stats.append({"t": t, "name": "k6", "cpu": 5.0, "mem_mib": 1.0})
+        usage = s.step_cpu(stats, [100, 200], 10)
+        self.assertAlmostEqual(usage[100]["backend"], 40.0)
+        self.assertAlmostEqual(usage[200]["backend"], 100.0)
+        self.assertEqual(s.step_cpu([], [100], 10), {})
+
     def test_generator_limited_when_k6_cpu_is_high(self):
         stats = [{"name": "k6", "cpu": 950.0, "mem_mib": 100.0}, {"name": "k6", "cpu": 990.0, "mem_mib": 100.0}]
         self.assertTrue(s.generator_limited(stats, cpu_limit=800.0))
@@ -108,6 +129,18 @@ class RunAggregationTest(unittest.TestCase):
         self.assertEqual(usage["backend"]["cpu_mean"], 80.0)
         self.assertEqual(usage["backend"]["mem_peak_mib"], 650.0)
         self.assertEqual(usage["postgres"]["cpu_mean"], 150.0)
+
+    def test_both_gateways_count_as_one_service_and_pools_stay_apart(self):
+        self.assertEqual(s.service_of("busbooking-perf-gateway-1"), "gateway")
+        self.assertEqual(s.service_of("busbooking-perf-gateway-2-1"), "gateway")
+        self.assertEqual(s.service_of("busbooking-perf-backend-2"), "backend")
+        self.assertEqual(s.service_of("busbooking-perf-backend-read-1"), "backend-read")
+        self.assertEqual(s.service_of("busbooking-perf-edge-lb-1"), "edge-lb")
+        stats = [
+            {"t": 1, "name": "busbooking-perf-gateway-1", "cpu": 30.0, "mem_mib": 200.0},
+            {"t": 1, "name": "busbooking-perf-gateway-2-1", "cpu": 20.0, "mem_mib": 210.0},
+        ]
+        self.assertEqual(s.resources(stats)["gateway"]["cpu_mean"], 50.0)
 
     def test_memory_strings_are_converted_to_mib(self):
         self.assertEqual(s.to_mib("512MiB"), 512.0)

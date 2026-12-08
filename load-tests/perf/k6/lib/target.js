@@ -1,14 +1,14 @@
 // Differences between the two code bases that the load scripts must hide.
 //   init             GET /api/trips returns a bare JSON array with every match.
-//   current(-nocache) GET /api/trips returns a page object {content, page, size, ...}, at most 20 per page.
+//   current(-*)      GET /api/trips returns a page object {content, page, size, ...}, at most 20 per page.
 import http from 'k6/http';
 
 export const TARGET = __ENV.TARGET;
 export const BASE_URL = __ENV.BASE_URL;
 export const REQUEST_TIMEOUT = __ENV.REQUEST_TIMEOUT || '10s';
 
-if (!BASE_URL || !['init', 'current', 'current-nocache'].includes(TARGET)) {
-    throw new Error('BASE_URL and TARGET (init | current | current-nocache) are required');
+if (!BASE_URL || !['init', 'current', 'current-nocache', 'current-pooled'].includes(TARGET)) {
+    throw new Error('BASE_URL and TARGET (init | current | current-nocache | current-pooled) are required');
 }
 
 export function tripsOf(response) {

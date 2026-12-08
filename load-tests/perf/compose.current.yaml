@@ -1,17 +1,37 @@
 # Override for the repo's compose.yaml: resource limits and load-test switches only.
-# CPU budget: 4.0 in total, the same total as compose.init.yaml:
-#   postgres 2.0 | backend 2 x 0.55 | gateway 0.45 | redis-app 0.1 | redis-edge 0.05 | rabbitmq 0.2 | worker 0.1
-# RabbitMQ and the worker are not on any measured request path, but they do not start with less than this.
-# Backend heap totals 1 GiB (2 x 512 MiB), the same as the single init backend.
+#
+# CPU budget: 4.0 in total, the same total as compose.init.yaml, split by tier:
+#   postgres 1.0 | edge-lb 0.15 | gateways 1.0 | backends 1.4 | redis-app 0.1 | redis-edge 0.05 | rabbitmq 0.2 | worker 0.1
+# The two current topologies divide the gateway and backend tiers differently (stack.sh, measured_cpus):
+#   current, current-nocache  gateway 2 x 0.5 | backend 2 x 0.4 | backend-read 2 x 0.3
+#   current-pooled            gateway 1 x 1.0 | backend 2 x 0.7 (one pool serves every route; no gateway-2)
+#
+# The JVM services and RabbitMQ cannot reliably start within their health checks on such small limits, so
+# the limits written here for them are a start-up allowance (1.0). stack.sh lowers each to its measured value with
+# "docker update" as soon as the stack is healthy, and run.sh records the limits in force in the manifest.
+# RabbitMQ and the worker are not on any measured request path.
+x-jvm-startup: &jvm-startup
+  resources:
+    limits:
+      cpus: "1.0"
+      memory: 896m
+
 services:
   postgres:
     deploy:
       resources:
         limits:
-          cpus: "2.0"
+          cpus: "1.0"
           memory: 2g
 
-  backend:
+  edge-lb:
+    deploy:
+      resources:
+        limits:
+          cpus: "0.15"
+          memory: 128m
+
+  backend: &perf-backend
     environment:
       # All load comes from one address: the auth limiter would refuse the test itself.
       AUTH_RATE_LOGIN_LIMIT: "1000000"
@@ -19,20 +39,20 @@ services:
       AUTH_RATE_VERIFY_LIMIT: "1000000"
       AUTH_RATE_RESEND_LIMIT: "1000000"
       JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh -Xmx512m"
-    deploy:
-      resources:
-        limits:
-          cpus: "0.55"
-          memory: 896m
+    deploy: *jvm-startup
 
-  gateway:
+  backend-read: *perf-backend
+
+  gateway: &perf-gateway
     environment:
       GATEWAY_RATE_LIMIT_ENABLED: "false"
     deploy:
       resources:
         limits:
-          cpus: "0.45"
+          cpus: "1.0"
           memory: 512m
+
+  gateway-2: *perf-gateway
 
   redis-app:
     deploy:
@@ -52,7 +72,8 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "0.2"
+          # Start-up allowance, like the JVM services; measured with 0.2.
+          cpus: "1.0"
           memory: 640m
 
   worker:
@@ -61,7 +82,5 @@ services:
     deploy:
       resources:
         limits:
-          # Start-up allowance only: stack.sh lowers it to 0.1 once the worker is healthy (the JVM cannot
-          # start within its health check on 0.1 CPU). The measured budget counts 0.1.
           cpus: "1.0"
           memory: 384m

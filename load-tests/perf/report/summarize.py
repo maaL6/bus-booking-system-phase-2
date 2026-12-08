@@ -9,7 +9,9 @@ Rules that keep the comparison honest:
     reported next to them, so a fast failure cannot improve p95;
   * a load step that dropped iterations did not reach its offered rate and never counts towards capacity;
   * a run whose seat counters do not add up is invalid and is left out of the medians;
-  * a run where the k6 process itself used a lot of CPU is flagged generator-limited.
+  * a run where the k6 process itself used a lot of CPU is flagged generator-limited;
+  * a run during which other processes on the host used a lot of CPU is left out as well: they compete
+    with the containers for cores, so its numbers describe the machine's load, not the system under test.
 """
 import argparse
 import csv
@@ -18,14 +20,19 @@ import re
 import statistics
 from pathlib import Path
 
-TARGETS = ["init", "current", "current-nocache"]
-SCENARIOS = ["s0", "s1", "s1b", "s2", "s3"]
+TARGETS = ["init", "current", "current-nocache", "current-pooled"]
+SCENARIOS = ["s0", "s1", "s1b", "s2", "s3", "s4"]
 # p95 objective (ms) used for the capacity verdict; scenarios without one have no capacity line.
 SLO_P95_MS = {"s1": 300.0, "s2": 500.0}
 MAX_ERROR_RATE = 0.01
 # k6 CPU, in percent of one core, above which the generator is suspected of limiting the test.
 K6_CPU_LIMIT = 800.0
-SERVICES = ["postgres", "backend", "gateway", "redis-app", "redis-edge", "rabbitmq", "worker", "k6"]
+# CPU of everything on the host that is neither k6 nor the Docker VM, in percent of one core, above
+# which a run is discarded.
+HOST_NOISE_LIMIT = 300.0
+# "gateway" is the sum of every gateway instance; the two backend pools are reported apart.
+SERVICES = ["postgres", "backend", "backend-read", "gateway", "edge-lb", "redis-app", "redis-edge", "rabbitmq",
+            "worker", "k6"]
 
 
 def parse_metric_key(key):
@@ -109,7 +116,8 @@ def service_of(container):
     if container == "busbooking-db":
         return "postgres"
     match = re.fullmatch(r"busbooking-perf-(.+)-\d+", container)
-    return match.group(1) if match else container
+    service = match.group(1) if match else container
+    return "gateway" if service == "gateway-2" else service
 
 
 def resources(stats):
@@ -125,9 +133,33 @@ def resources(stats):
     return usage
 
 
+def step_cpu(stats, rates, step_seconds):
+    """Mean CPU per service during each load step. Steps are located from the end of the run (the last
+    sample that still has a k6 row), because setup delays the first step by an unknown time."""
+    k6_times = [row["t"] for row in stats if row["name"] == "k6"]
+    if not k6_times or not rates:
+        return {}
+    end = max(k6_times) + 1
+    start = end - len(rates) * step_seconds
+    samples = {}
+    for row in stats:
+        index = (row["t"] - start) // step_seconds
+        if row["t"] >= start and 0 <= index < len(rates):
+            samples.setdefault(rates[index], {}).setdefault(service_of(row["name"]), {}) \
+                .setdefault(row["t"], []).append(row["cpu"])
+    return {rate: {service: statistics.mean(sum(values) for values in by_time.values())
+                   for service, by_time in services.items()}
+            for rate, services in samples.items()}
+
+
 def generator_limited(stats, cpu_limit=K6_CPU_LIMIT):
     k6 = [row["cpu"] for row in stats if row["name"] == "k6"]
     return bool(k6) and statistics.mean(k6) >= cpu_limit
+
+
+def noisy_host(stats, cpu_limit=HOST_NOISE_LIMIT):
+    other = [row["cpu"] for row in stats if row["name"] == "host-other"]
+    return bool(other) and statistics.mean(other) >= cpu_limit
 
 
 def read_stats(path):
@@ -156,10 +188,13 @@ def load_runs(raw):
         summary = json.loads(summary_path.read_text())
         runs.append({
             "target": manifest["target"], "scenario": manifest["scenario"], "run": manifest["run"],
-            "manifest": manifest, "invalid": run_is_invalid(manifest),
+            "manifest": manifest, "noisy": noisy_host(stats),
+            "invalid": run_is_invalid(manifest) or noisy_host(stats),
             "generator_limited": generator_limited(stats),
             "rows": step_rows(summary, manifest.get("stepSeconds", 60)),
             "resources": resources(stats),
+            "step_cpu": step_cpu(stats, sorted({row["rate"] for row in step_rows(summary, 1) if row["rate"]}),
+                                 manifest.get("stepSeconds", 60)),
             "counters": {name: summary["metrics"].get(name, {}).get("values", {}).get("count")
                          for name in ("booking_created", "booking_conflict", "booking_busy", "booking_error")},
             "rejected": {name[len("rejected_status_"):]: metric["values"]["count"]
@@ -247,6 +282,20 @@ def write_report(lines, runs, path):
                          if sample[f"cpu_{svc}"] is not None else "–" for svc in SERVICES]
                 out.append(f"| {target} | " + " | ".join(cells) + " |")
         out.append("")
+        stepped = [r for r in runs if r["scenario"] == scenario and not r["invalid"] and r["step_cpu"]]
+        if stepped:
+            out += ["CPU trung bình theo nấc tải (% của một nhân, trung vị giữa các lần đo):", "",
+                    "| Nấc | Đích | " + " | ".join(SERVICES[:-1]) + " |", "|---|---|" + "---:|" * (len(SERVICES) - 1)]
+            for rate in sorted({rate for r in stepped for rate in r["step_cpu"]}):
+                for target in TARGETS:
+                    usage = [r["step_cpu"][rate] for r in stepped if r["target"] == target and rate in r["step_cpu"]]
+                    if usage:
+                        cells = []
+                        for svc in SERVICES[:-1]:
+                            value, _, _ = median_of_runs([u.get(svc) for u in usage])
+                            cells.append("–" if value is None else f"{value:.0f} %")
+                        out.append(f"| step_{rate} | {target} | " + " | ".join(cells) + " |")
+            out.append("")
         booking = [r for r in runs if r["scenario"] == scenario and r["counters"]["booking_created"] is not None]
         if booking:
             out += ["| Đích | Lần | Đặt thành công | Hết ghế (409) | Bận, thử lại | Lỗi | Lệch bộ đếm ghế |",
@@ -267,7 +316,9 @@ def write_report(lines, runs, path):
     invalid = [r for r in runs if r["invalid"]]
     if invalid:
         out += ["## Lần đo bị loại", ""]
-        out += [f"- `{r['target']}` {r['scenario']} lần {r['run']}: {r['manifest']['seatViolations']} chuyến lệch bộ đếm ghế"
+        out += [f"- `{r['target']}` {r['scenario']} lần {r['run']}: "
+                + ("máy đo bận việc khác trong lúc đo" if r["noisy"]
+                   else f"{r['manifest']['seatViolations']} chuyến lệch bộ đếm ghế")
                 for r in invalid]
         out.append("")
     path.write_text("\n".join(out))
