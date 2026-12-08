@@ -14,6 +14,7 @@ if [[ -n "$(ls -A "$output")" ]]; then
 fi
 
 assignment=21295e66615bb613d4ea23ffb3b0a3e89374baa5
+product_baseline=314b71c70e16f8c2a254fd98628fbe02159fbeee
 submission=$(git rev-parse HEAD)
 project=classroom-zap-$(openssl rand -hex 6)
 credentials=$(mktemp -d)
@@ -79,12 +80,13 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 2' INT TERM
 
-# Preserve the executable application and build inputs. The submission may extend Java test code.
+# Keep the assignment ancestry and lock application inputs to the location query fix.
+# The submission may extend Java test code.
 git merge-base --is-ancestor "$assignment" "$submission"
 baseline_paths=(pom.xml mvnw .mvn .dockerignore Dockerfile compose.yaml docs/openapi.json src gateway
     ':(exclude)src/test/java' ':(exclude)gateway/src/test/java')
-git diff --quiet "$assignment" -- "${baseline_paths[@]}"
-git diff --cached --quiet "$assignment" -- "${baseline_paths[@]}"
+git diff --quiet "$product_baseline" -- "${baseline_paths[@]}"
+git diff --cached --quiet "$product_baseline" -- "${baseline_paths[@]}"
 last_completed=revision
 phase=credentials
 component=fixture

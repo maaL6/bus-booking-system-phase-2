@@ -13,6 +13,7 @@ from role_policy import admin_role_policy
 from staging import staging_results
 
 ASSIGNMENT = "82c2d32a42cdb037eb8f2451c284e52fd4c8cf56"
+PRODUCT_BASELINE = "314b71c70e16f8c2a254fd98628fbe02159fbeee"
 SEMGREP_VERSION = "1.176.0"
 SUITE = Path("security/semgrep")
 RULES = SUITE / "rules"
@@ -210,8 +211,8 @@ def run(scenario, evidence):
     evidence["submission_sha"] = git("rev-parse", "HEAD")
     if git("status", "--porcelain", "--", *LOCKED_PATHS, str(SUITE)):
         raise InvalidEvidence("Required inputs include uncommitted changes")
-    if command("git", "diff", "--quiet", ASSIGNMENT, "HEAD", "--", *LOCKED_PATHS).returncode:
-        raise InvalidEvidence("Application inputs differ from the locked assignment")
+    if command("git", "diff", "--quiet", PRODUCT_BASELINE, "HEAD", "--", *LOCKED_PATHS).returncode:
+        raise InvalidEvidence("Application inputs differ from the locked product baseline")
     evidence["rule_hashes"] = {str(path): digest(path) for path in sorted(RULES.glob("*.yaml"))}
     version = command("semgrep", "--version", "--disable-version-check")
     evidence["semgrep_version"] = version.stdout.strip()
