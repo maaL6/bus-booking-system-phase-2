@@ -91,7 +91,6 @@ jobs:
           retention-days: 7
   active-scan:
     needs: revision
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.security_sha == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
