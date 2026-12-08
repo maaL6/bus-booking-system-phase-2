@@ -97,8 +97,8 @@ cleanup() {
     set +e
     if $STARTED; then
         if [[ $status -ne 0 || $FAILURES -ne 0 ]]; then
-            echo "---- last gateway, backend, worker, postgres, rabbitmq, redis-app and redis-edge log lines ----"
-            run_bounded 30 compose logs --no-color --tail 60 gateway backend worker postgres rabbitmq redis-app redis-edge \
+            echo "---- last edge-lb, gateway, backend, worker, postgres, rabbitmq, redis-app and redis-edge log lines ----"
+            run_bounded 30 compose logs --no-color --tail 60 edge-lb gateway gateway-2 backend backend-read worker postgres rabbitmq redis-app redis-edge \
                 >"$WORK_DIR/logs.txt" 2>&1
             redact <"$WORK_DIR/logs.txt"
         fi
@@ -152,7 +152,7 @@ cidrs_overlap() {
     (( start1 <= end2 && start2 <= end1 ))
 }
 
-# Queries an actuator endpoint inside a service container ("gateway" or "backend").
+# Queries an actuator endpoint inside the first container of a service ("gateway", "backend", ...).
 # Outputs "<http_code> <body>".
 service_actuator() {
     local service=$1 port=$2 path=$3 max_time=${4:-5}
@@ -190,15 +190,53 @@ assert_actuator_up() {
     return 0
 }
 
+# Counts the log lines of one or more services ($1, space-separated) that contain $2.
 service_log_count() {
-    local service=$1 pattern=$2 logs count
-    logs="$(run_bounded 30 compose logs --no-color "$service" 2>/dev/null)" || return 1
+    local services=$1 pattern=$2 logs count
+    # shellcheck disable=SC2086
+    logs="$(run_bounded 30 compose logs --no-color $services 2>/dev/null)" || return 1
     count="$(printf '%s\n' "$logs" | grep -c -- "$pattern" || true)"
     echo "${count:-0}"
 }
 
 gateway_log_count() {
-    service_log_count gateway "$1"
+    service_log_count "gateway gateway-2" "$1"
+}
+
+# Both gateways answer UP on the actuator path $1.
+assert_gateways_up() {
+    local ok=true
+    assert_actuator_up gateway 8081 "$1" || ok=false
+    assert_actuator_up gateway-2 8081 "$1" || ok=false
+    $ok
+}
+
+# Both backend pools answer UP on the actuator path $1.
+assert_backends_up() {
+    local ok=true
+    assert_actuator_up backend 8085 "$1" || ok=false
+    assert_actuator_up backend-read 8085 "$1" || ok=false
+    $ok
+}
+
+# Sends $1 GET /api/locations in a row and prints how many were answered 200.
+count_ok_reads() {
+    local n=$1 ok=0 i
+    for i in $(seq 1 "$n"); do
+        [[ "$(http_status "$GATEWAY_URL/api/locations")" == 200 ]] && ok=$((ok + 1))
+    done
+    echo "$ok"
+}
+
+# Waits until edge-lb's log has more than $2 lines saying that server $1 is UP.
+wait_for_lb_server_up() {
+    local server=$1 before=$2 i now
+    for i in $(seq 1 60); do
+        now="$(service_log_count edge-lb "Server http/$server is UP")" || now=""
+        [[ -n "$now" && "$now" -gt "$before" ]] && return 0
+        sleep 1
+    done
+    return 1
 }
 
 catalog_burst() {
@@ -209,10 +247,11 @@ catalog_burst() {
         | xargs -P 10 -n 10 curl -s --max-time 10 -o /dev/null -w '%{http_code}\n' || true
 }
 
+# Waits until the first container of the backend service $2 (default "backend") reports ready.
 wait_for_backend_readiness() {
-    local timeout_s=${1:-90} i result code body
+    local timeout_s=${1:-90} service=${2:-backend} i result code body
     for i in $(seq 1 "$timeout_s"); do
-        result="$(service_actuator backend 8085 /actuator/health/readiness 5)"
+        result="$(service_actuator "$service" 8085 /actuator/health/readiness 5)"
         code="${result%% *}"
         body="${result#* }"
         if [[ "$code" == 200 && "$body" == *'"status":"UP"'* ]]; then
@@ -328,8 +367,8 @@ EDGE_NETWORK="$(project_network edge)"
 # 2. Actuator liveness/readiness probes and edge exposure.
 probes_ok=true
 for path in /actuator/health /actuator/health/liveness /actuator/health/readiness; do
-    assert_actuator_up gateway 8081 "$path" || probes_ok=false
-    assert_actuator_up backend 8085 "$path" || probes_ok=false
+    assert_gateways_up "$path" || probes_ok=false
+    assert_backends_up "$path" || probes_ok=false
     edge_status="$(http_status "$GATEWAY_URL$path")"
     if [[ "$edge_status" != 404 ]]; then
         echo "      edge $GATEWAY_URL$path returned $edge_status, expected 404"
@@ -352,7 +391,7 @@ TEST_EMAIL="avail-$(openssl rand -hex 6 | tr -d '\r\n')@example.com"
 setup_ok=true
 status="$(edge_curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Content-Type: application/json' \
     --data "{\"fullName\":\"Availability Test\",\"email\":\"$TEST_EMAIL\",\"password\":\"$TEST_PASSWORD\",\"phone\":\"0912345678\"}" \
-    "http://gateway:8080/api/auth/register")" || status="000"
+    "http://edge-lb:8080/api/auth/register")" || status="000"
 [[ "$status" == 201 ]] || { echo "      fixture register: got $status, expected 201"; setup_ok=false; }
 
 otp=""
@@ -374,13 +413,13 @@ fi
 if $setup_ok; then
     status="$(edge_curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Content-Type: application/json' \
         --data "{\"email\":\"$TEST_EMAIL\",\"code\":\"$otp\"}" \
-        "http://gateway:8080/api/auth/verify-email")" || status="000"
+        "http://edge-lb:8080/api/auth/verify-email")" || status="000"
     [[ "$status" == 204 ]] || { echo "      fixture verify-email: got $status, expected 204"; setup_ok=false; }
 fi
 if $setup_ok; then
     login="$(edge_curl -s --max-time 10 -H 'Content-Type: application/json' \
         --data "{\"email\":\"$TEST_EMAIL\",\"password\":\"$TEST_PASSWORD\"}" \
-        "http://gateway:8080/api/auth/login" || true)"
+        "http://edge-lb:8080/api/auth/login" || true)"
     ACCESS_TOKEN="$(printf '%s' "$login" | grep -oE '"token":"[^"]+"' | head -n 1 | cut -d'"' -f4 || true)"
     [[ -n "$ACCESS_TOKEN" ]] || { echo "      fixture login: missing access token"; setup_ok=false; }
 fi
@@ -439,7 +478,7 @@ if run_bounded 60 compose stop mailpit >/dev/null 2>&1; then
     for path in /actuator/health /actuator/health/liveness /actuator/health/readiness; do
         assert_actuator_up backend 8085 "$path" || mail_ok=false
     done
-    assert_actuator_up gateway 8081 /actuator/health || mail_ok=false
+    assert_gateways_up /actuator/health || mail_ok=false
     [[ "$(http_status "$GATEWAY_URL/api/trips")" == 200 ]] || { echo "      GET /api/trips failed during mailpit outage"; mail_ok=false; }
     [[ "$(http_status "$GATEWAY_URL/api/locations")" == 200 ]] || { echo "      GET /api/locations failed during mailpit outage"; mail_ok=false; }
 
@@ -447,7 +486,7 @@ if run_bounded 60 compose stop mailpit >/dev/null 2>&1; then
     started=$(date +%s)
     reg_resp="$(edge_curl -s -i --max-time 10 -H 'Content-Type: application/json' \
         --data "{\"fullName\":\"Mail Down\",\"email\":\"$MAIL_DOWN_EMAIL\",\"password\":\"$TEST_PASSWORD\",\"phone\":\"0912345678\"}" \
-        "http://gateway:8080/api/auth/register" | tr -d '\r' || true)"
+        "http://edge-lb:8080/api/auth/register" | tr -d '\r' || true)"
     elapsed=$(( $(date +%s) - started ))
     reg_status="${reg_resp%%$'\n'*}"
     if [[ "$reg_status" != *" 201"* || $elapsed -gt 2 ]]; then
@@ -477,7 +516,7 @@ if run_bounded 60 compose start mailpit >/dev/null 2>&1 && $mail_ok; then
     else
         verify_st="$(edge_curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Content-Type: application/json' \
             --data "{\"email\":\"$MAIL_DOWN_EMAIL\",\"code\":\"$mail_recovered_otp\"}" \
-            "http://gateway:8080/api/auth/verify-email")" || verify_st="000"
+            "http://edge-lb:8080/api/auth/verify-email")" || verify_st="000"
         [[ "$verify_st" == 204 ]] || { echo "      verify delayed OTP: got HTTP $verify_st, expected 204"; mail_ok=false; }
     fi
 else
@@ -489,7 +528,7 @@ $mail_ok && pass "4 mailpit outage: register succeeds fast (201 <=2s via outbox)
 
 # 5. Redis edge outage & recovery: gateway stays UP, rate limiter fails open, recovers on restart.
 redis_ok=true
-recent_warnings="$(run_bounded 30 compose logs --no-color --since 15s gateway 2>/dev/null | grep -c 'fail-open' || true)"
+recent_warnings="$(run_bounded 30 compose logs --no-color --since 15s gateway gateway-2 2>/dev/null | grep -c 'fail-open' || true)"
 if [[ "${recent_warnings:-0}" -gt 0 ]]; then
     sleep 11
 fi
@@ -509,7 +548,7 @@ elif run_bounded 60 compose stop redis-edge >/dev/null 2>&1; then
         fi
     done
     for path in /actuator/health /actuator/health/liveness /actuator/health/readiness; do
-        assert_actuator_up gateway 8081 "$path" || redis_ok=false
+        assert_gateways_up "$path" || redis_ok=false
     done
     new_warning=false
     for i in 1 2 3 4 5; do
@@ -521,7 +560,7 @@ elif run_bounded 60 compose stop redis-edge >/dev/null 2>&1; then
         sleep 1
     done
     $new_warning || { echo "      no new fail-open warning logged"; redis_ok=false; }
-    if run_bounded 30 compose logs --no-color --tail 80 gateway 2>/dev/null | grep -qF "$REDIS_EDGE_PASSWORD"; then
+    if run_bounded 30 compose logs --no-color --tail 80 gateway gateway-2 2>/dev/null | grep -qF "$REDIS_EDGE_PASSWORD"; then
         echo "      REDIS_EDGE_PASSWORD leaked in gateway logs"
         redis_ok=false
     fi
@@ -551,87 +590,145 @@ $redis_ok && $redis_recovered \
     && pass "5 redis-edge outage: fail-open 200 <=2s, gateway probes UP; recovered -> rate limit active again" \
     || fail "5 redis-edge fail-open and recovery"
 
-# 6a. Single-replica backend outage: with 2 replicas, stopping 1 replica causes 0 failed reads.
+# Prints "<status line>|<Retry-After>|<Cache-Control>|<seconds>" and, on the next lines, the body of one
+# request sent with the given curl arguments.
+timed_response() {
+    local started resp elapsed
+    started=$(date +%s)
+    resp="$(curl -s -i --max-time 5 "$@" | tr -d '\r' || true)"
+    elapsed=$(( $(date +%s) - started ))
+    printf '%s|%s|%s|%s\n' "${resp%%$'\n'*}" \
+        "$(printf '%s\n' "$resp" | grep -i '^retry-after:' | head -n 1 | cut -d' ' -f2 || true)" \
+        "$(printf '%s\n' "$resp" | grep -i '^cache-control:' | head -n 1 | cut -d' ' -f2 || true)" \
+        "$elapsed"
+    printf '%s\n' "$resp" | sed '1,/^$/d'
+}
+
+# True when $1 (output of timed_response for the path $2) is the gateway's fast 503 for a pool that is
+# down: UPSTREAM_UNAVAILABLE, Retry-After: 1, no-store, within 4 s, and no internal detail in the body.
+assert_pool_down_response() {
+    local out=$1 path=$2 head body lower leak ok=true
+    head="${out%%$'\n'*}"
+    body="${out#*$'\n'}"
+    local status_line retry_after cache_ctrl elapsed
+    IFS='|' read -r status_line retry_after cache_ctrl elapsed <<< "$head"
+    if [[ "$status_line" != *" 503"* || "$retry_after" != "1" || "$cache_ctrl" != "no-store" || $elapsed -gt 4 ]]; then
+        echo "      $path with its pool down: status='$status_line' retry='$retry_after' cache='$cache_ctrl' elapsed=${elapsed}s"
+        ok=false
+    fi
+    if [[ "$body" != *'"error":"UPSTREAM_UNAVAILABLE"'* \
+            || "$body" != *'"message":"Service is temporarily unavailable"'* \
+            || "$body" != *"\"path\":\"$path\""* ]]; then
+        echo "      unexpected 503 body for $path: $body"
+        ok=false
+    fi
+    lower="$(printf '%s' "$body" | tr '[:upper:]' '[:lower:]')"
+    for leak in backend 8085 connectexception localhost 127.0.0.1; do
+        if [[ "$lower" == *"$leak"* ]]; then
+            echo "      503 body leaked internal detail '$leak': $body"
+            ok=false
+        fi
+    done
+    $ok
+}
+
+# 6a. Single-replica outage in each pool: with 2 replicas, stopping 1 replica causes 0 failed reads.
+#     Catalog reads exercise the read pool, GET /api/auth/me the default pool.
 single_failover_ok=true
-# Not mapfile: macOS ships bash 3.2, which does not have it.
-backend_ids=()
-while IFS= read -r backend_id; do
-    [[ -n "$backend_id" ]] && backend_ids+=("$backend_id")
-done < <(compose ps -q backend | tr -d '\r')
-if [[ "${#backend_ids[@]}" -lt 2 ]]; then
-    echo "      expected at least 2 backend replicas, found ${#backend_ids[@]}"
-    single_failover_ok=false
-else
+for pool_service in backend-read backend; do
+    # Not mapfile: macOS ships bash 3.2, which does not have it.
+    backend_ids=()
+    while IFS= read -r backend_id; do
+        [[ -n "$backend_id" ]] && backend_ids+=("$backend_id")
+    done < <(compose ps -q "$pool_service" | tr -d '\r')
+    if [[ "${#backend_ids[@]}" -lt 2 ]]; then
+        echo "      expected at least 2 $pool_service replicas, found ${#backend_ids[@]}"
+        single_failover_ok=false
+        continue
+    fi
     if run_bounded 40 docker stop -t 10 "${backend_ids[0]}" >/dev/null 2>&1; then
         for i in $(seq 1 10); do
-            st="$(http_status "$GATEWAY_URL/api/trips")"
+            if [[ "$pool_service" == backend-read ]]; then
+                st="$(http_status "$GATEWAY_URL/api/trips")"
+            else
+                st="$(http_status -H "Authorization: Bearer $ACCESS_TOKEN" "$GATEWAY_URL/api/auth/me")"
+            fi
             if [[ "$st" != 200 ]]; then
-                echo "      1/2 backend stopped, request $i: got HTTP $st, expected 200"
+                echo "      1/2 $pool_service stopped, request $i: got HTTP $st, expected 200"
                 single_failover_ok=false
                 break
             fi
         done
     else
-        echo "      could not stop backend replica ${backend_ids[0]}"
+        echo "      could not stop $pool_service replica ${backend_ids[0]}"
         single_failover_ok=false
     fi
     if ! (run_bounded 60 docker start "${backend_ids[0]}" >/dev/null 2>&1 \
-            && run_bounded 120 compose up -d --wait --wait-timeout 90 backend >/dev/null 2>&1); then
-        echo "      stopped backend replica did not recover"
+            && run_bounded 120 compose up -d --wait --wait-timeout 90 "$pool_service" >/dev/null 2>&1); then
+        echo "      stopped $pool_service replica did not recover"
         single_failover_ok=false
     fi
-    # Let gateway's refresh tick pick up the recovered replica again.
+    # Let the gateways' refresh tick pick up the recovered replica again.
     sleep 3
-fi
+done
 $single_failover_ok \
-    && pass "6a single backend replica outage: 10/10 GET -> 200 via failover to healthy replica" \
+    && pass "6a single replica outage in each pool: 10/10 GET -> 200 via failover to the healthy replica" \
     || fail "6a single backend replica failover"
 
-# 6b. Full backend outage & recovery: gateway fails fast with 503 UPSTREAM_UNAVAILABLE + Retry-After: 1, no leak.
-backend_down_ok=true
-backend_recovered=false
-if run_bounded 60 compose stop backend >/dev/null 2>&1; then
-    started=$(date +%s)
-    resp="$(curl -s -i --max-time 5 "$GATEWAY_URL/api/trips" | tr -d '\r' || true)"
-    elapsed=$(( $(date +%s) - started ))
-    status_line="${resp%%$'\n'*}"
-    retry_after="$(printf '%s\n' "$resp" | grep -i '^retry-after:' | head -n 1 | cut -d' ' -f2 || true)"
-    cache_ctrl="$(printf '%s\n' "$resp" | grep -i '^cache-control:' | head -n 1 | cut -d' ' -f2 || true)"
-    body="$(printf '%s\n' "$resp" | sed '1,/^$/d')"
-    if [[ "$status_line" != *" 503"* || "$retry_after" != "1" || "$cache_ctrl" != "no-store" || $elapsed -gt 4 ]]; then
-        echo "      backend down response: status='$status_line' retry='$retry_after' cache='$cache_ctrl' elapsed=${elapsed}s"
-        backend_down_ok=false
-    fi
-    if [[ "$body" != *'"error":"UPSTREAM_UNAVAILABLE"'* \
-            || "$body" != *'"message":"Service is temporarily unavailable"'* \
-            || "$body" != *'"path":"/api/trips"'* ]]; then
-        echo "      unexpected 503 body: $body"
-        backend_down_ok=false
-    fi
-    lower_body="$(printf '%s' "$body" | tr '[:upper:]' '[:lower:]')"
-    for leak in backend 8085 connectexception localhost 127.0.0.1; do
-        if [[ "$lower_body" == *"$leak"* ]]; then
-            echo "      503 body leaked internal detail '$leak': $body"
-            backend_down_ok=false
-        fi
+# 6b. Read pool down: catalog reads fail fast with 503 UPSTREAM_UNAVAILABLE + Retry-After: 1 and no
+#     leak, while the default pool keeps serving (GET /api/auth/me -> 200) and both gateways stay UP.
+read_down_ok=true
+read_recovered=false
+if run_bounded 60 compose stop backend-read >/dev/null 2>&1; then
+    assert_pool_down_response "$(timed_response "$GATEWAY_URL/api/trips")" /api/trips || read_down_ok=false
+    for i in 1 2 3 4 5; do
+        st="$(http_status -H "Authorization: Bearer $ACCESS_TOKEN" "$GATEWAY_URL/api/auth/me")"
+        [[ "$st" == 200 ]] || { echo "      read pool down, GET /api/auth/me $i: got $st, expected 200"; read_down_ok=false; }
     done
-    assert_actuator_up gateway 8081 /actuator/health/liveness || backend_down_ok=false
-    assert_actuator_up gateway 8081 /actuator/health/readiness || backend_down_ok=false
+    assert_gateways_up /actuator/health/liveness || read_down_ok=false
+    assert_gateways_up /actuator/health/readiness || read_down_ok=false
+else
+    echo "      could not stop backend-read"
+    read_down_ok=false
+fi
+if run_bounded 120 compose start backend-read >/dev/null 2>&1 \
+        && wait_for_backend_readiness 120 backend-read \
+        && sleep 3 \
+        && [[ "$(count_ok_reads 4)" == 4 ]]; then
+    read_recovered=true
+else
+    echo "      backend-read did not recover within 120 s"
+fi
+$read_down_ok && $read_recovered \
+    && pass "6b read pool down: catalog 503 UPSTREAM_UNAVAILABLE + Retry-After: 1 <=4s, no leak; default pool still 200; recovered -> 200" \
+    || fail "6b read pool outage, isolation and recovery"
+
+# 6c. Default pool down: its routes fail fast with the same 503, while the read pool keeps serving the
+#     catalog (10/10 -> 200).
+core_down_ok=true
+core_recovered=false
+if run_bounded 60 compose stop backend >/dev/null 2>&1; then
+    assert_pool_down_response \
+        "$(timed_response -H "Authorization: Bearer $ACCESS_TOKEN" "$GATEWAY_URL/api/auth/me")" /api/auth/me \
+        || core_down_ok=false
+    reads_ok="$(count_ok_reads 10)"
+    [[ "$reads_ok" == 10 ]] || { echo "      default pool down: only $reads_ok/10 catalog reads -> 200"; core_down_ok=false; }
+    assert_gateways_up /actuator/health/readiness || core_down_ok=false
 else
     echo "      could not stop backend"
-    backend_down_ok=false
+    core_down_ok=false
 fi
-
 if run_bounded 120 compose start backend >/dev/null 2>&1 \
-        && wait_for_backend_readiness 120 \
-        && [[ "$(http_status "$GATEWAY_URL/api/trips")" == 200 ]]; then
-    backend_recovered=true
+        && wait_for_backend_readiness 120 backend \
+        && sleep 3 \
+        && [[ "$(http_status -H "Authorization: Bearer $ACCESS_TOKEN" "$GATEWAY_URL/api/auth/me")" == 200 ]]; then
+    core_recovered=true
 else
     echo "      backend did not recover within 120 s"
 fi
-$backend_down_ok && $backend_recovered \
-    && pass "6b full backend outage: 503 UPSTREAM_UNAVAILABLE + Retry-After: 1 <=4s, no leak; recovered -> 200" \
-    || fail "6b full backend outage and recovery"
+$core_down_ok && $core_recovered \
+    && pass "6c default pool down: its routes 503 UPSTREAM_UNAVAILABLE <=4s; catalog 10/10 -> 200 from the read pool; recovered -> 200" \
+    || fail "6c default pool outage, isolation and recovery"
 
 # 7. PostgreSQL outage & recovery: liveness stays UP, readiness becomes 503 DOWN, uncached DB fails fast, warm cache stays UP, auto-recovers.
 pg_down_ok=true
@@ -679,6 +776,7 @@ fi
 if run_bounded 120 compose start postgres >/dev/null 2>&1 \
         && run_bounded 120 compose up -d --wait --wait-timeout 60 postgres >/dev/null 2>&1 \
         && wait_for_backend_readiness 30 \
+        && wait_for_backend_readiness 30 backend-read \
         && [[ "$(http_status "$GATEWAY_URL/api/trips")" == 200 ]]; then
     pg_recovered=true
 else
@@ -758,17 +856,58 @@ fi
 $lock_ok && pass "8 DB lock contention: fast 503 SERVICE_BUSY + Retry-After: 1; same Idempotency-Key succeeds (201) once released" \
     || fail "8 DB row-lock contention and idempotent retry"
 
-# 9. Gateway restart recovery time.
-gw_restart_ok=false
-restart_started=$(date +%s)
-if run_bounded 60 compose restart gateway >/dev/null 2>&1 \
-        && wait_for_gateway_up 60 \
-        && assert_actuator_up gateway 8081 /actuator/health/readiness; then
-    restart_elapsed=$(( $(date +%s) - restart_started ))
-    gw_restart_ok=true
+# 9. One gateway down at a time: edge-lb keeps serving through the other one with 0 failed requests,
+#    and a restarted gateway returns to rotation. Stopping gateway-2 second proves that the restarted
+#    first gateway really serves again.
+gw_failover_ok=true
+for pair in "gateway gateway-1" "gateway-2 gateway-2"; do
+    gw_service="${pair%% *}"
+    lb_server="${pair##* }"
+    ups_before="$(service_log_count edge-lb "Server http/$lb_server is UP")" || ups_before=""
+    if [[ -z "$ups_before" ]]; then
+        echo "      could not read the edge-lb log"
+        gw_failover_ok=false
+        continue
+    fi
+    if run_bounded 60 compose stop "$gw_service" >/dev/null 2>&1; then
+        reads_ok="$(count_ok_reads 15)"
+        [[ "$reads_ok" == 15 ]] || { echo "      $gw_service stopped: only $reads_ok/15 requests -> 200"; gw_failover_ok=false; }
+        st="$(http_status -H "Authorization: Bearer $ACCESS_TOKEN" "$GATEWAY_URL/api/auth/me")"
+        [[ "$st" == 200 ]] || { echo "      $gw_service stopped: GET /api/auth/me got $st"; gw_failover_ok=false; }
+    else
+        echo "      could not stop $gw_service"
+        gw_failover_ok=false
+    fi
+    restart_started=$(date +%s)
+    if run_bounded 120 compose start "$gw_service" >/dev/null 2>&1 \
+            && wait_for_lb_server_up "$lb_server" "$ups_before" \
+            && assert_actuator_up "$gw_service" 8081 /actuator/health/readiness; then
+        echo "      $gw_service back in rotation $(( $(date +%s) - restart_started ))s after start"
+    else
+        echo "      $gw_service did not return to rotation"
+        gw_failover_ok=false
+    fi
+done
+$gw_failover_ok && pass "9 one gateway down at a time: 15/15 + authenticated request -> 200 via the other; restarted gateway back in rotation" \
+    || fail "9 gateway failover behind edge-lb and recovery"
+
+# 9b. Both gateways down: edge-lb has nowhere to send the connection and closes it; when the gateways
+#     are back the API answers again without restarting edge-lb.
+all_gw_ok=true
+if run_bounded 90 compose stop gateway gateway-2 >/dev/null 2>&1; then
+    sleep 3
+    st="$(http_status "$GATEWAY_URL/api/locations")"
+    [[ "$st" == 000 ]] || { echo "      both gateways stopped: got HTTP $st, expected no response"; all_gw_ok=false; }
+else
+    echo "      could not stop the gateways"
+    all_gw_ok=false
 fi
-$gw_restart_ok && pass "9 gateway restart recovered to 200 and readiness UP in ${restart_elapsed}s" \
-    || fail "9 gateway restart recovery"
+if ! (run_bounded 120 compose start gateway gateway-2 >/dev/null 2>&1 && wait_for_gateway_up 90); then
+    echo "      API did not answer again after the gateways restarted"
+    all_gw_ok=false
+fi
+$all_gw_ok && pass "9b both gateways down: connection refused by edge-lb; gateways back -> 200 without touching edge-lb" \
+    || fail "9b total gateway outage and recovery"
 
 # 10. Redis app cache outage & recovery: reads + /api/auth/me stay 200 fail-open, readiness UP, recovers.
 app_redis_ok=true
@@ -785,14 +924,14 @@ if $setup_ok; then
         app_redis_ok=false
     fi
 
-    app_warn_before="$(service_log_count backend 'App cache unavailable')" || app_warn_before=""
-    app_rec_before="$(service_log_count backend 'App cache Redis recovered')" || app_rec_before=""
+    app_warn_before="$(service_log_count "backend backend-read" 'App cache unavailable')" || app_warn_before=""
+    app_rec_before="$(service_log_count "backend backend-read" 'App cache Redis recovered')" || app_rec_before=""
     if [[ -z "$app_warn_before" || -z "$app_rec_before" ]]; then
         echo "      could not read backend logs before stopping redis-app"
         app_redis_ok=false
     elif run_bounded 60 compose stop redis-app >/dev/null 2>&1; then
         for path in /actuator/health /actuator/health/liveness /actuator/health/readiness; do
-            assert_actuator_up backend 8085 "$path" || app_redis_ok=false
+            assert_backends_up "$path" || app_redis_ok=false
         done
         for pass in 1 2; do
             for req_url in "$GATEWAY_URL/api/trips" "$GATEWAY_URL/api/trips/$SEEDED_TRIP_ID" "$GATEWAY_URL/api/locations"; do
@@ -810,7 +949,7 @@ if $setup_ok; then
 
         new_app_warn=false
         for i in 1 2 3 4 5; do
-            app_warn_now="$(service_log_count backend 'App cache unavailable')" || app_warn_now=""
+            app_warn_now="$(service_log_count "backend backend-read" 'App cache unavailable')" || app_warn_now=""
             if [[ -n "$app_warn_now" && "$app_warn_now" -gt "$app_warn_before" ]]; then
                 new_app_warn=true
                 break
@@ -818,7 +957,7 @@ if $setup_ok; then
             sleep 1
         done
         $new_app_warn || { echo "      no fail-open warning logged by backend for redis-app outage"; app_redis_ok=false; }
-        if run_bounded 30 compose logs --no-color --tail 80 backend 2>/dev/null | grep -qF "$REDIS_APP_PASSWORD"; then
+        if run_bounded 30 compose logs --no-color --tail 80 backend backend-read 2>/dev/null | grep -qF "$REDIS_APP_PASSWORD"; then
             echo "      REDIS_APP_PASSWORD leaked in backend logs"
             app_redis_ok=false
         fi
@@ -834,7 +973,7 @@ if $setup_ok; then
         for i in $(seq 1 15); do
             [[ "$(http_status "$GATEWAY_URL/api/trips/$SEEDED_TRIP_ID")" == 200 ]] || true
             [[ "$(http_status "$GATEWAY_URL/api/locations")" == 200 ]] || true
-            app_rec_now="$(service_log_count backend 'App cache Redis recovered')" || app_rec_now=""
+            app_rec_now="$(service_log_count "backend backend-read" 'App cache Redis recovered')" || app_rec_now=""
             if [[ -n "$app_rec_now" && "$app_rec_now" -gt "$app_rec_before" ]]; then
                 app_redis_recovered=true
                 break
