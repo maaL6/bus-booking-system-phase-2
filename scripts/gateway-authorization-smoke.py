@@ -19,7 +19,7 @@ def call_gateway(compose, label, method, path, expected, *, token=None, body=Non
         config.append('header = "Content-Type: application/json"')
         config.append(f"data = {json.dumps(json.dumps(body))}")
     response = subprocess.run(
-        [*compose, "exec", "-T", "gateway", "curl", "-sS", "--max-time", "10",
+        [*compose, "exec", "-T", "gateway", "curl", "-sS", "--haproxy-protocol", "--max-time", "10",
          "--config", "-", "--request", method, "--write-out", "\n%{http_code}", f"http://127.0.0.1:8080{path}"],
         input="\n".join(config), text=True, stdout=subprocess.PIPE, check=True, timeout=30,
     )
