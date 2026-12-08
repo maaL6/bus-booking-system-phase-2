@@ -272,16 +272,21 @@ flowchart LR
 ```
 
 - **Chạy ứng dụng:** có thể thực thi Spring Boot trên máy hoặc trong container; chi tiết port, biến môi trường, health check và các service của Docker Compose phải lấy từ cấu hình triển khai thực tế.
-- **Docker/Compose:** phục vụ đóng gói và khởi chạy môi trường phát triển/đánh giá. Trong `compose.yaml`, API gateway đứng trước backend và là service **duy nhất** publish cổng ra máy (`8080`); backend, PostgreSQL và Mailpit chỉ nằm trên mạng `internal`, không truy cập được từ máy host:
+- **Docker/Compose:** phục vụ đóng gói và khởi chạy môi trường phát triển/đánh giá. Trong `compose.yaml`, load balancer `edge-lb` là service **duy nhất** publish cổng ra máy (`8080`). Sau nó là hai API gateway, rồi hai nhóm backend chạy cùng một image: `backend-read` phục vụ tra cứu công khai, `backend` phục vụ mọi việc còn lại. Gateway, backend, PostgreSQL và Mailpit chỉ nằm trên mạng `internal`, không truy cập được từ máy host:
 
   ```mermaid
   flowchart LR
-      C["HTTP Client"] -->|":8080 (edge)"| GW["API Gateway"]
-      GW -->|"app (internal), từ 172.28.10.10"| APP["Spring Boot Backend"]
-      APP -->|"JDBC, data (internal)"| PG[(PostgreSQL)]
-      APP -->|"SMTP, data (internal)"| MAIL["Mailpit"]
+      C["HTTP Client"] -->|":8080 (edge)"| LB["edge-lb (HAProxy, TCP)"]
+      LB -->|"gw (internal), PROXY protocol"| GW1["API Gateway 1"]
+      LB -->|"gw (internal), PROXY protocol"| GW2["API Gateway 2"]
+      GW1 & GW2 -->|"GET catalog"| READ["backend-read x2"]
+      GW1 & GW2 -->|"auth, đặt vé, quản trị"| CORE["backend x2"]
+      READ & CORE -->|"JDBC, data (internal)"| PG[(PostgreSQL)]
+      CORE -->|"SMTP qua outbox + worker"| MAIL["Mailpit"]
   ```
 
-  Gateway trả lời CORS, kiểm chữ ký access token RS256 trên các route bảo vệ bằng **khóa công khai** (`JWT_PUBLIC_KEY`) và trả `401` ngay ở biên cho token không thể xác thực (backend vẫn tự kiểm token và phân quyền), và ghi `X-Forwarded-For` bằng địa chỉ TCP thật của client; backend chỉ tin header này khi kết nối tới từ địa chỉ cố định của gateway, nên rate limit vẫn tính theo từng client. File `compose.dev.yaml` (chỉ dùng khi chỉ định bằng `-f`) mở lại PostgreSQL `5435`, Mailpit UI `8026` và backend `8086` cho phát triển local, đồng thời bỏ sự cô lập này. Chi tiết: [`09-api-gateway.md`](09-api-gateway.md) mục 9.10 và [`06-running-guide.md`](06-running-guide.md) mục 6.4.
+  Hai gateway có địa chỉ cố định `172.28.10.10` và `172.28.10.11` trên mạng `app`. Một gateway hỏng thì `edge-lb` chuyển kết nối sang gateway kia; một nhóm backend quá tải hoặc hỏng thì nhóm kia vẫn phục vụ route của nó.
+
+  Gateway trả lời CORS, kiểm chữ ký access token RS256 trên các route bảo vệ bằng **khóa công khai** (`JWT_PUBLIC_KEY`) và trả `401` ngay ở biên cho token không thể xác thực (backend vẫn tự kiểm token và phân quyền), và ghi `X-Forwarded-For` bằng địa chỉ client mà `edge-lb` báo qua PROXY protocol; backend chỉ tin header này khi kết nối tới từ địa chỉ cố định của một trong hai gateway, nên rate limit vẫn tính theo từng client. File `compose.dev.yaml` (chỉ dùng khi chỉ định bằng `-f`) mở lại PostgreSQL `5435`, Mailpit UI `8026` và backend `8086` cho phát triển local, đồng thời bỏ sự cô lập này. Chi tiết: [`09-api-gateway.md`](09-api-gateway.md) mục 9.10, 9.14 và [`06-running-guide.md`](06-running-guide.md) mục 6.4.
 - **Kaggle CPU:** bài kiểm thử tải Pha 1 chạy Java, PostgreSQL và Locust trong notebook, **không phải sơ đồ triển khai Docker production**. Xem [`../load-tests/README.md`](../load-tests/README.md) để biết baseline.
 

@@ -72,8 +72,14 @@ public class BackendRegistry implements DisposableBean {
     @Autowired
     public BackendRegistry(@Value("${gateway.backend-uri}") String primaryBackendUri,
                            BackendProperties properties, Clock clock) {
-        this(parseConfiguredUris(primaryBackendUri, properties), properties, clock,
-                BackendRegistry::defaultDnsLookup, createWebClientProbe(properties), true);
+        this(parseUris(properties.getUris().isEmpty() ? List.of(primaryBackendUri) : properties.getUris()),
+                properties, clock, BackendRegistry::defaultDnsLookup, createWebClientProbe(properties), true);
+    }
+
+    /** A registry for another pool of instances, with the same refresh, probe and cooldown settings. */
+    static BackendRegistry forUris(List<String> uris, BackendProperties properties, Clock clock) {
+        return new BackendRegistry(parseUris(uris), properties, clock, BackendRegistry::defaultDnsLookup,
+                createWebClientProbe(properties), true);
     }
 
     BackendRegistry(List<URI> seedUris, BackendProperties properties, Clock clock,
@@ -268,8 +274,7 @@ public class BackendRegistry implements DisposableBean {
         return List.copyOf(resolved);
     }
 
-    private static List<URI> parseConfiguredUris(String primaryBackendUri, BackendProperties properties) {
-        List<String> rawUris = properties.getUris().isEmpty() ? List.of(primaryBackendUri) : properties.getUris();
+    private static List<URI> parseUris(List<String> rawUris) {
         List<URI> parsed = new ArrayList<>(rawUris.size());
         for (String raw : rawUris) {
             if (raw == null || raw.isBlank()) {

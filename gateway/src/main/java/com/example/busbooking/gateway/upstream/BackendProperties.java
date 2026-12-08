@@ -12,6 +12,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public class BackendProperties {
 
     private List<String> uris = List.of();
+    private List<String> readUris = List.of();
     private Duration refreshInterval = Duration.ofSeconds(2);
     private boolean healthCheckEnabled = true;
     private Duration healthCheckTimeout = Duration.ofSeconds(1);
@@ -24,6 +25,19 @@ public class BackendProperties {
 
     public void setUris(List<String> uris) {
         this.uris = uris == null ? List.of() : List.copyOf(uris);
+    }
+
+    /**
+     * Instances of the read pool, which serves the routes marked {@code backend-pool: read}. Empty: those
+     * routes use the default pool, so a deployment with one backend service needs no extra setting.
+     */
+    public List<String> getReadUris() {
+        return readUris;
+    }
+
+    public void setReadUris(List<String> readUris) {
+        this.readUris = readUris == null ? List.of()
+                : readUris.stream().filter(uri -> uri != null && !uri.isBlank()).toList();
     }
 
     public Duration getRefreshInterval() {

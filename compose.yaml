@@ -1,53 +1,108 @@
-# Only the gateway publishes a port (8080). The backend, PostgreSQL and Mailpit sit on internal
-# networks and cannot be reached from the host; compose.dev.yaml opens them again for local work.
+# Only the edge load balancer publishes a port (8080). The gateways, the backend, PostgreSQL and Mailpit
+# sit on internal networks and cannot be reached from the host; compose.dev.yaml opens some again for
+# local work.
 #
-#   edge  - the gateway's public side (published port 8080) and redis-edge, the gateway's rate-limit
-#           store (no published port, password required; the backend cannot reach it)
-#   app   - internal: gateway -> backend; the gateway has the fixed address 172.28.10.10, which is
-#           the only proxy the backend trusts for X-Forwarded-For
+#   edge  - the public side: only edge-lb (published port 8080)
+#   gw    - internal: edge-lb -> the two gateways, and the gateways -> redis-edge, their rate-limit store
+#           (password required; the backend cannot reach it)
+#   app   - internal: gateways -> backend pools; the gateways have the fixed addresses 172.28.10.10 and
+#           172.28.10.11, the only proxies the backend trusts for X-Forwarded-For. Every other container
+#           gets an address from 172.28.10.128/25, so none can take a gateway's address
 #   data  - internal: backend -> PostgreSQL, redis-app, rabbitmq, worker and Mailpit
-services:
-  gateway:
-    build:
-      context: ./gateway
-      dockerfile: Dockerfile
+#
+# Two backend pools run the same image: "backend" serves logins, bookings, account and admin requests;
+# "backend-read" serves the public catalog (GET /api/trips, /api/trips/{id}, /api/locations). A surge
+# on one pool cannot take CPU, threads or database connections from the other.
 
+# One gateway instance; the services gateway and gateway-2 differ only in their address.
+x-gateway: &gateway
+  build:
+    context: ./gateway
+    dockerfile: Dockerfile
+
+  restart: unless-stopped
+
+  environment: &gateway-environment
+    BACKEND_URI: http://backend:8085
+    # The read pool. Set to an empty value (with BACKEND_READ_REPLICAS=0) to serve every route from "backend".
+    BACKEND_READ_URIS: ${BACKEND_READ_URIS-http://backend-read:8085}
+    # The edge port only accepts connections from edge-lb, which sends the client address in a PROXY header.
+    GATEWAY_PROXY_PROTOCOL: "true"
+    # Public half of the backend's JWT_PRIVATE_KEY (Base64 X.509 DER); the gateway never gets the private key.
+    JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?JWT_PUBLIC_KEY_required}
+    JWT_ISSUER: ${JWT_ISSUER:-busbooking}
+    # Comma-separated exact origins allowed to call /api/** from a browser; empty rejects all.
+    CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+    # Rate limiting at the edge (docs/09-api-gateway.md 9.6). If Redis fails, requests pass (fail-open).
+    # Both gateways count in the same Redis, so a client's quota does not double with two gateways.
+    GATEWAY_RATE_LIMIT_ENABLED: ${GATEWAY_RATE_LIMIT_ENABLED:-true}
+    REDIS_EDGE_HOST: redis-edge
+    REDIS_EDGE_PASSWORD: ${REDIS_EDGE_PASSWORD:?REDIS_EDGE_PASSWORD_required}
+    REDIS_EDGE_TIMEOUT_MS: ${REDIS_EDGE_TIMEOUT_MS:-50}
+
+  # Read-only root filesystem; the JVM and Netty only write temporary files under /tmp.
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777,noexec,nosuid
+
+  # Health comes from the image's HEALTHCHECK (management port 8081, not published).
+  depends_on:
+    backend:
+      condition: service_healthy
+    redis-edge:
+      condition: service_healthy
+
+services:
+  # TCP load balancer in front of the gateways (edge-lb/haproxy.cfg). Takes a failed gateway out of
+  # rotation within 2 s and keeps serving through the other one.
+  edge-lb:
+    image: haproxy:3.0-alpine
     restart: unless-stopped
 
     ports:
       - "8080:8080"
 
-    environment:
-      BACKEND_URI: http://backend:8085
-      # Public half of the backend's JWT_PRIVATE_KEY (Base64 X.509 DER); the gateway never gets the private key.
-      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?JWT_PUBLIC_KEY_required}
-      JWT_ISSUER: ${JWT_ISSUER:-busbooking}
-      # Comma-separated exact origins allowed to call /api/** from a browser; empty rejects all.
-      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
-      # Rate limiting at the edge (docs/09-api-gateway.md 9.6). If Redis fails, requests pass (fail-open).
-      GATEWAY_RATE_LIMIT_ENABLED: ${GATEWAY_RATE_LIMIT_ENABLED:-true}
-      REDIS_EDGE_HOST: redis-edge
-      REDIS_EDGE_PASSWORD: ${REDIS_EDGE_PASSWORD:?REDIS_EDGE_PASSWORD_required}
-      REDIS_EDGE_TIMEOUT_MS: ${REDIS_EDGE_TIMEOUT_MS:-50}
+    volumes:
+      - type: bind
+        source: ./edge-lb/haproxy.cfg
+        target: /usr/local/etc/haproxy/haproxy.cfg
+        read_only: true
 
-    # Read-only root filesystem; the JVM and Netty only write temporary files under /tmp.
     read_only: true
-    tmpfs:
-      - /tmp:size=64m,mode=1777,noexec,nosuid
 
-    # Health comes from the image's HEALTHCHECK (management port 8081, not published).
     networks:
-      edge: {}
+      - edge
+      - gw
+
+    # Healthy while at least one gateway is in rotation.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8404/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+    depends_on:
+      gateway:
+        condition: service_healthy
+
+  gateway:
+    <<: *gateway
+    networks:
+      gw: {}
       app:
         ipv4_address: 172.28.10.10
 
-    depends_on:
-      backend:
-        condition: service_healthy
-      redis-edge:
-        condition: service_healthy
+  gateway-2:
+    <<: *gateway
+    deploy:
+      # 0 runs a single gateway (edge-lb then sees gateway-2 as down).
+      replicas: ${GATEWAY_2_REPLICAS:-1}
+    networks:
+      gw: {}
+      app:
+        ipv4_address: 172.28.10.11
 
-  # Token buckets of the gateway's rate limit; only on the edge network, so the backend, PostgreSQL
+  # Token buckets of the gateways' rate limit; only on the gw network, so the backend, PostgreSQL
   # and Mailpit cannot reach it. Nothing worth keeping: no snapshot, no AOF. Under memory pressure it
   # evicts buckets (all keys have a TTL) instead of failing every script call with -OOM.
   redis-edge:
@@ -68,7 +123,7 @@ services:
         --maxmemory 64mb --maxmemory-policy volatile-ttl
 
     networks:
-      - edge
+      - gw
 
     healthcheck:
       test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
@@ -126,7 +181,7 @@ services:
       timeout: 5s
       retries: 10
 
-  backend:
+  backend: &backend
     build:
       context: .
       dockerfile: Dockerfile
@@ -185,10 +240,10 @@ services:
       BOOTSTRAP_SUPER_ADMIN_ENABLED: "false"
 
       # Behind the gateway: CORS is answered at the edge, and the client address is taken from
-      # X-Forwarded-For only when the connection comes from the gateway's fixed address.
+      # X-Forwarded-For only when the connection comes from one of the two gateways' fixed addresses.
       CORS_ENABLED: "false"
       FORWARD_HEADERS_STRATEGY: native
-      TRUSTED_PROXY_REGEX: '172\.28\.10\.10'
+      TRUSTED_PROXY_REGEX: '172\.28\.10\.1[01]'
 
       # On shutdown the replica reports not-ready but keeps serving for this long, so the gateway
       # stops routing to it before the graceful shutdown begins (must fit within stop_grace_period).
@@ -200,13 +255,24 @@ services:
       - app
       - data
 
-    depends_on:
+    depends_on: &backend-depends-on
       postgres:
         condition: service_healthy
       redis-app:
         condition: service_started
       mailpit:
         condition: service_started
+
+  # The read pool: same image and settings as "backend", reached only through the gateway route
+  # catalog-read. It starts after "backend", which applies the database migrations.
+  backend-read:
+    <<: *backend
+    deploy:
+      replicas: ${BACKEND_READ_REPLICAS:-2}
+    depends_on:
+      <<: *backend-depends-on
+      backend:
+        condition: service_healthy
 
   rabbitmq:
     image: rabbitmq:3.13
@@ -297,11 +363,15 @@ services:
 
 networks:
   edge: {}
+  gw:
+    internal: true
   app:
     internal: true
     ipam:
       config:
         - subnet: 172.28.10.0/24
+          # Addresses Docker hands out by itself; the gateways' fixed addresses lie outside this range.
+          ip_range: 172.28.10.128/25
   data:
     internal: true
 

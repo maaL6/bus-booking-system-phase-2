@@ -3,7 +3,7 @@
 
 ## 9.1. Vai trò
 
-Gateway là một project Maven riêng trong thư mục `gateway/`, dựng trên **Spring Cloud Gateway Server WebFlux 5.1** (Spring Boot 4.2, Spring Cloud 2026.0.0, Java 21). Nó đứng trước backend và là cổng duy nhất nên publish ra ngoài.
+Gateway là một project Maven riêng trong thư mục `gateway/`, dựng trên **Spring Cloud Gateway Server WebFlux 5.1** (Spring Boot 4.2, Spring Cloud 2026.0.0, Java 21). Nó đứng trước backend. Trong Compose có **hai** instance gateway chạy sau một load balancer TCP (`edge-lb`), và cổng của load balancer là cổng duy nhất publish ra ngoài (mục 9.14).
 
 Gateway làm các việc ở biên:
 
@@ -16,7 +16,7 @@ Gateway làm các việc ở biên:
 - **Phản hồi:** thêm header bảo mật, nén gzip JSON lớn, trả lỗi theo đúng dạng JSON của backend.
 - **Ghi nhận:** một dòng access log cho mỗi request.
 
-Gateway **không** giữ bí mật nào của backend (khóa bí mật JWT, mật khẩu database, SMTP; nó chỉ có khóa **công khai** để kiểm chữ ký, và mật khẩu của Redis riêng cho rate limit) và **không** quyết định phân quyền: backend vẫn kiểm token và kiểm tra quyền như cũ. Gateway cũng không retry, không có circuit breaker, không cân bằng tải và không kiểm hình dạng dữ liệu của request.
+Gateway **không** giữ bí mật nào của backend (khóa bí mật JWT, mật khẩu database, SMTP; nó chỉ có khóa **công khai** để kiểm chữ ký, và mật khẩu của Redis riêng cho rate limit) và **không** quyết định phân quyền: backend vẫn kiểm token và kiểm tra quyền như cũ. Gateway cũng không retry request ghi, không có circuit breaker và không kiểm hình dạng dữ liệu của request. Nó chia request cho các replica backend còn sẵn sàng theo vòng tròn, theo **nhóm backend** của từng route (mục 9.14), và chỉ thử lại `GET` sang replica khác khi kết nối hỏng trước khi có phản hồi.
 
 ## 9.2. Bảng định tuyến
 
@@ -42,6 +42,7 @@ ID route là hợp đồng: các bước sau (kiểm JWT, rate limit) gắn filt
 - Route `admin` chỉ nhận đúng các phương thức mà API quản trị dùng trong `docs/openapi.json` (`GET`, `POST`, `PUT`, `DELETE`). Mọi route đều có điều kiện phương thức, nên `HEAD`, `OPTIONS`, `TRACE`, `CONNECT` (và `PATCH`) trả `404` ở biên trên mọi đường dẫn.
 - Đường dẫn khớp chính xác: không khớp dấu `/` thừa ở cuối (`/api/trips/` trả `404`).
 - `/actuator/**` của backend không được định tuyến.
+- Route `catalog-read` mang `metadata.backend-pool: read`: khi có nhóm đọc (`BACKEND_READ_URIS`), nó được phục vụ bởi nhóm đó; mọi route khác dùng nhóm mặc định (mục 9.14).
 
 **Timeout và kết nối:**
 
@@ -296,7 +297,9 @@ WARN  ... AccessLogFilter : requestId=4c2a... method=POST path=/api/auth/login r
 
 | Biến | Thuộc tính | Mặc định | Ý nghĩa |
 |---|---|---|---|
-| `BACKEND_URI` | `gateway.backend-uri` | `http://localhost:8085` | Địa chỉ backend |
+| `BACKEND_URI` | `gateway.backend-uri` | `http://localhost:8085` | Địa chỉ nhóm backend mặc định; tên máy được phân giải thành một instance cho mỗi địa chỉ |
+| `BACKEND_READ_URIS` | `gateway.backend.read-uris` | rỗng | Nhóm backend đọc, phân tách bằng dấu phẩy, phục vụ route có `backend-pool: read`. Rỗng: một nhóm phục vụ mọi route (mục 9.14) |
+| `GATEWAY_PROXY_PROTOCOL` | `gateway.proxy-protocol` | `false` | `true`: cổng biên chỉ nhận kết nối mở đầu bằng header PROXY protocol (v1 hoặc v2) và lấy địa chỉ client từ đó. Chỉ bật khi gateway đứng sau load balancer TCP và không ai khác tới được cổng biên (mục 9.14) |
 | `CORS_ALLOWED_ORIGINS` | `gateway.cors.allowed-origins` | rỗng | Origin chính xác được gọi `/api/**` từ trình duyệt, phân tách bằng dấu phẩy, không wildcard |
 | `GATEWAY_DOCS_ENABLED` | `gateway.docs-enabled` | `false` | Bật route `docs` (chỉ dùng ở dev) |
 | `JWT_PUBLIC_KEY` | `gateway.jwt.public-key` | **bắt buộc** | Khóa công khai RSA (Base64 một dòng, X.509 DER) để kiểm chữ ký access token (mục 9.5) |
@@ -306,7 +309,7 @@ WARN  ... AccessLogFilter : requestId=4c2a... method=POST path=/api/auth/login r
 | `REDIS_EDGE_PORT` | `spring.data.redis.port` | `6379` | |
 | `REDIS_EDGE_PASSWORD` | `spring.data.redis.password` | rỗng (không `AUTH`) | Mật khẩu Redis; không bao giờ xuất hiện trong log hay body lỗi |
 | `REDIS_EDGE_TIMEOUT_MS` | `spring.data.redis.timeout` | `50` | Thời gian chờ Redis tối đa cho mỗi request (ms), quá thì fail-open |
-| `GATEWAY_PORT` | `server.port` | `8080` | Cổng biên, cổng duy nhất nên publish |
+| `GATEWAY_PORT` | `server.port` | `8080` | Cổng biên. Trong Compose nó không publish; `edge-lb` publish thay |
 | `GATEWAY_MANAGEMENT_PORT` | `management.server.port` | `8081` | Cổng actuator, chỉ mở `health` (`/actuator/health`, `/liveness`, `/readiness`); không publish |
 | `GATEWAY_TLS_PORT` | `server.port` | `8443` | Chỉ khi bật profile `tls` (mục 9.12): cổng biên HTTPS, thay cho `GATEWAY_PORT` |
 | `GATEWAY_TLS_KEYSTORE` | `server.ssl.key-store` | không có | Chỉ khi bật profile `tls`, bắt buộc: đường dẫn file keystore PKCS12 |
@@ -320,23 +323,24 @@ Trên cổng biên, `/actuator/**` trả `404` như mọi đường dẫn không
 
 ## 9.10. Mạng trong Docker Compose
 
-`compose.yaml` chạy gateway trước backend, và gateway là service **duy nhất** publish cổng ra máy (`8080:8080`; khi chạy kèm `compose.tls.yaml` là `8443:8443`, xem mục 9.12):
+`compose.yaml` chạy hai gateway sau `edge-lb` và trước hai nhóm backend. `edge-lb` là service **duy nhất** publish cổng ra máy (`8080:8080`; khi chạy kèm `compose.tls.yaml` là `8443:8443`, xem mục 9.12):
 
 | Mạng | Loại | Thành viên | Vai trò |
 |---|---|---|---|
-| `edge` | bridge thường | `gateway`, `redis-edge` | Phía công khai của gateway; cổng `8080` publish qua mạng này. Gateway gọi Redis của rate limit (`redis-edge:6379`, có mật khẩu, không publish) |
-| `app` | `internal`, subnet `172.28.10.0/24` | `gateway` (địa chỉ cố định `172.28.10.10`), `backend` | Gateway gọi backend (`BACKEND_URI=http://backend:8085`) |
-| `data` | `internal` | `backend`, `postgres`, `mailpit` | Backend gọi PostgreSQL và SMTP |
+| `edge` | bridge thường | `edge-lb` | Phía công khai; cổng `8080` publish qua mạng này |
+| `gw` | `internal` | `edge-lb`, `gateway`, `gateway-2`, `redis-edge` | `edge-lb` chuyển kết nối tới hai gateway; gateway gọi Redis của rate limit (`redis-edge:6379`, có mật khẩu, không publish) |
+| `app` | `internal`, subnet `172.28.10.0/24` | `gateway` (địa chỉ cố định `172.28.10.10`), `gateway-2` (`172.28.10.11`), `backend`, `backend-read` | Gateway gọi hai nhóm backend (`BACKEND_URI=http://backend:8085`, `BACKEND_READ_URIS=http://backend-read:8085`) |
+| `data` | `internal` | `backend`, `backend-read`, `worker`, `postgres`, `redis-app`, `rabbitmq`, `mailpit` | Backend gọi PostgreSQL, cache, hàng đợi và SMTP |
 
-- Backend, PostgreSQL và Mailpit không publish cổng nào; từ máy host và từ mạng `edge` đều không tới được chúng. Mạng `internal` cũng không có đường ra Internet.
-- `redis-edge` cũng không publish cổng, và vì chỉ ở mạng `edge` nên backend, PostgreSQL, Mailpit không tới được nó (mục 9.6). Gateway vẫn không ở mạng `data`.
-- Backend chạy với `FORWARD_HEADERS_STRATEGY=native` và `TRUSTED_PROXY_REGEX=172\.28\.10\.10`: Tomcat chỉ lấy địa chỉ client từ `X-Forwarded-For` khi kết nối tới từ đúng địa chỉ của gateway. Vì gateway luôn ghi `X-Forwarded-For` bằng địa chỉ TCP thật của client, rate limit đăng nhập của backend đếm theo từng client chứ không gộp mọi request vào địa chỉ của gateway, và client không đổi được khóa đếm bằng cách tự gửi `X-Forwarded-For`.
+- Gateway, backend, PostgreSQL và Mailpit không publish cổng nào; từ máy host và từ mạng `edge` đều không tới được chúng. Mạng `internal` cũng không có đường ra Internet.
+- `redis-edge` cũng không publish cổng, và vì chỉ ở mạng `gw` nên client ở mạng `edge`, backend, PostgreSQL, Mailpit đều không tới được nó (mục 9.6). Gateway vẫn không ở mạng `data`.
+- Backend chạy với `FORWARD_HEADERS_STRATEGY=native` và `TRUSTED_PROXY_REGEX=172\.28\.10\.1[01]`: Tomcat chỉ lấy địa chỉ client từ `X-Forwarded-For` khi kết nối tới từ đúng địa chỉ của một trong hai gateway. Mạng `app` chỉ tự cấp địa chỉ trong `172.28.10.128/25` (`ip_range`), nên không container nào khác nhận được địa chỉ của gateway. Vì gateway luôn ghi `X-Forwarded-For` bằng địa chỉ client mà `edge-lb` báo qua PROXY protocol, rate limit đăng nhập của backend đếm theo từng client chứ không gộp mọi request vào địa chỉ của gateway hay của load balancer, và client không đổi được khóa đếm bằng cách tự gửi `X-Forwarded-For`.
 - Khóa JWT: Compose cấp `JWT_PUBLIC_KEY` (bắt buộc, `docker compose` dừng ngay nếu thiếu) **chỉ** cho `gateway` và `JWT_PRIVATE_KEY` **chỉ** cho `backend`; cả hai nhận cùng `JWT_ISSUER` (mặc định `busbooking`). Hai khóa phải từ cùng một cặp (mục 9.5).
 - Backend nhận `SPRING_MAIL_HOST=mailpit` (profile `dev` cố định `spring.mail.host=localhost`, biến môi trường này ghi đè), nên email OTP tới Mailpit trong mạng `data`.
 - Container gateway chạy UID `10001`, `read_only: true` với `tmpfs` tại `/tmp` (`size=64m,mode=1777,noexec,nosuid`; JVM và Netty chỉ ghi file tạm ở đó). Healthcheck lấy từ `HEALTHCHECK` của image (cổng quản trị `8081`, không publish); gateway khởi động sau khi backend và `redis-edge` `healthy`.
 - `compose.dev.yaml` (chỉ dùng khi chỉ định rõ bằng `-f`) mở lại `5435`, `8026`, `8086` trên `127.0.0.1` cho phát triển local và bỏ sự cô lập này; xem mục 6.4.
 
-`scripts/compose-smoke.sh` dựng toàn bộ stack trong một project Compose riêng với secret sinh ngẫu nhiên rồi kiểm: API qua gateway trả `200`; chỉ gateway publish cổng; `/actuator/health` qua gateway trả `404`; từ mạng `edge` không tới được `backend:8085` và `postgres:5432`; 10 lần đăng nhập sai từ host trả `401`, lần thứ 11 trả `429` dù mỗi lần gửi một `X-Forwarded-For` khác; ngay sau đó một client khác trên mạng `edge` vẫn đăng nhập được (không `429`); gateway chạy UID `10001` với hệ thống tệp gốc chỉ đọc. Phần rate limit (thêm một mật khẩu Redis ngẫu nhiên, nằm trong danh sách che khi in log): 200 `GET /api/trips` gửi **đồng thời** từ host (để kết quả không phụ thuộc tốc độ máy chạy: catalog nạp lại 20 request mỗi giây) có ít nhất 40 lần `200` và ít nhất một `429` `RATE_LIMITED` kèm `Retry-After`; dừng `redis-edge` thì `GET /api/trips` vẫn `200` trong vòng 2 s, gateway vẫn `UP` và log gateway có thêm một dòng WARN fail-open **mới** (so với số dòng đếm ngay trước khi dừng, nên dòng cũ, ví dụ của kết nối nguội lúc khởi động, không tính; nếu 15 s trước đó đã có WARN thì script chờ hết khoảng chặn 10 s); khởi động lại thì phải có thêm một dòng `Rate limiter Redis recovered` mới **và** 100 request đồng thời phải nhận ít nhất một `429`, tức là limiter thật sự hoạt động lại; `redis-edge` chỉ ở mạng `edge`, không publish cổng, từ chối lệnh khi thiếu mật khẩu, và backend không phân giải được tên cũng không kết nối được tới địa chỉ của nó. Lần đăng nhập thứ 11 từ host bây giờ thường bị **gateway** trả `429` (`Retry-After: 6`, request không tới backend), vì hai tầng cùng cho 10 lần mỗi phút và gateway thấy trước; script ghi rõ tầng nào trả lời (đọc access log của gateway). Script sinh một cặp khóa RSA (khóa bí mật chỉ cho backend, khóa công khai chỉ cho gateway) và kiểm cả hành trình có xác thực qua gateway, chạy trước các bước đăng nhập sai để không bị quota đăng nhập chặn: đăng ký tài khoản mới, đọc OTP từ API của Mailpit bằng `docker compose exec` (Mailpit chỉ ở mạng `data`; image có `wget` của busybox), xác minh email, đăng nhập, `GET /api/users/me` với token trả `200`; cùng token sửa một ký tự ở giữa chữ ký trả `401`; không token trả `401`. Với hai `401` này, script kiểm body là lỗi chuẩn của gateway và access log gateway có dòng `reason=UNAUTHORIZED` của đúng `X-Request-Id`, tức là request bị chặn ở biên. Script luôn gỡ project của nó (`down -v`) khi kết thúc. CI chạy script này trong job `compose-smoke`.
+`scripts/compose-smoke.sh` dựng toàn bộ stack trong một project Compose riêng với secret sinh ngẫu nhiên rồi kiểm: API qua `edge-lb` và gateway trả `200`; chỉ `edge-lb` publish cổng; `/actuator/health` qua cổng biên trả `404`; từ mạng `edge` chỉ tới được `edge-lb`, không tới được hai gateway, hai nhóm backend và `postgres:5432`; gateway từ chối HTTP thường không có header PROXY (mục 9.14); 10 lần đăng nhập sai từ host trả `401`, lần thứ 11 trả `429` dù mỗi lần gửi một `X-Forwarded-For` khác; ngay sau đó một client khác trên mạng `edge` vẫn đăng nhập được (không `429`); cả hai gateway chạy UID `10001` với hệ thống tệp gốc chỉ đọc. Phần rate limit (thêm một mật khẩu Redis ngẫu nhiên, nằm trong danh sách che khi in log): 200 `GET /api/trips` gửi **đồng thời** từ host (để kết quả không phụ thuộc tốc độ máy chạy: catalog nạp lại 20 request mỗi giây) có ít nhất 40 lần `200` và ít nhất một `429` `RATE_LIMITED` kèm `Retry-After`; dừng `redis-edge` thì `GET /api/trips` vẫn `200` trong vòng 2 s, gateway vẫn `UP` và log gateway có thêm một dòng WARN fail-open **mới** (so với số dòng đếm ngay trước khi dừng, nên dòng cũ, ví dụ của kết nối nguội lúc khởi động, không tính; nếu 15 s trước đó đã có WARN thì script chờ hết khoảng chặn 10 s); khởi động lại thì phải có thêm một dòng `Rate limiter Redis recovered` mới **và** 100 request đồng thời phải nhận ít nhất một `429`, tức là limiter thật sự hoạt động lại; `redis-edge` chỉ ở mạng `gw`, không publish cổng, từ chối lệnh khi thiếu mật khẩu, và backend không phân giải được tên cũng không kết nối được tới địa chỉ của nó. Lần đăng nhập thứ 11 từ host bây giờ thường bị **gateway** trả `429` (`Retry-After: 6`, request không tới backend), vì hai tầng cùng cho 10 lần mỗi phút và gateway thấy trước; script ghi rõ tầng nào trả lời (đọc access log của gateway). Script sinh một cặp khóa RSA (khóa bí mật chỉ cho backend, khóa công khai chỉ cho gateway) và kiểm cả hành trình có xác thực qua gateway, chạy trước các bước đăng nhập sai để không bị quota đăng nhập chặn: đăng ký tài khoản mới, đọc OTP từ API của Mailpit bằng `docker compose exec` (Mailpit chỉ ở mạng `data`; image có `wget` của busybox), xác minh email, đăng nhập, `GET /api/users/me` với token trả `200`; cùng token sửa một ký tự ở giữa chữ ký trả `401`; không token trả `401`. Với hai `401` này, script kiểm body là lỗi chuẩn của gateway và access log gateway có dòng `reason=UNAUTHORIZED` của đúng `X-Request-Id`, tức là request bị chặn ở biên. Script luôn gỡ project của nó (`down -v`) khi kết thúc. CI chạy script này trong job `compose-smoke`.
 
 ```bash
 ./scripts/compose-smoke.sh                                   # project mặc định busbooking-smoke
@@ -459,7 +463,7 @@ Test `TlsProfileIntegrationTest` sinh keystore tạm bằng `keytool` của JDK 
 
 ## 9.13. Những gì chưa có
 
-Mọi hạng mục của đợt 2 đã có (danh sách trắng route, làm sạch request, CORS, kiểm JWT ở biên, cô lập mạng, rate limit trên Redis, profile TLS tùy chọn). Ngoài phạm vi đợt 2 (chưa làm): retry và circuit breaker ở gateway; `kid`/JWKS và xoay khóa; refresh token; header HMAC chống đi vòng; giới hạn route `admin` theo mạng; kiểm hình dạng body ở biên; Gateway Aggregation; rate limit tầng L2 (theo tài khoản, cần Redis của ứng dụng) và L3 (throttle toàn cục); giới hạn số request đồng thời; danh sách IP chặn; nhiều instance backend; đo tải S0/S6.
+Mọi hạng mục của đợt 2 đã có (danh sách trắng route, làm sạch request, CORS, kiểm JWT ở biên, cô lập mạng, rate limit trên Redis, profile TLS tùy chọn). Ngoài phạm vi đợt 2 (chưa làm): retry và circuit breaker ở gateway; `kid`/JWKS và xoay khóa; refresh token; header HMAC chống đi vòng; giới hạn route `admin` theo mạng; kiểm hình dạng body ở biên; Gateway Aggregation; rate limit tầng L2 (theo tài khoản, cần Redis của ứng dụng) và L3 (throttle toàn cục); giới hạn số request đồng thời; danh sách IP chặn.
 
 **Giới hạn đã biết** (hành vi hiện tại, kèm hướng xử lý dự kiến):
 
@@ -467,5 +471,41 @@ Mọi hạng mục của đợt 2 đã có (danh sách trắng route, làm sạc
 - **Không có hạn chót tổng cho việc nhận request.** Body gửi nhỏ giọt hoặc header gửi từng chút không bị cắt miễn là không im lặng quá 30 s (`server.netty.idle-timeout` chỉ đo khoảng im lặng). Dự kiến: timeout đọc request/tổng thời gian request ở server Netty.
 - **Body phản hồi sai định dạng từ backend.** Backend gửi header hợp lệ rồi body sai khung (ví dụ chunk sai) bị báo `500 INTERNAL_ERROR` thay vì `502 UPSTREAM_ERROR`. Dự kiến: đánh dấu cả lỗi đọc body phản hồi là lỗi upstream.
 - **Client reset giữa body.** Trong một khoảng race hẹp, client reset khi đang gửi body có thể được ghi access log là `UPSTREAM_ERROR` thay vì `CLIENT_ABORT`. Dự kiến: phân loại theo trạng thái kênh client tại thời điểm lỗi.
-- **Khóa `ip` giả định client kết nối thẳng tới gateway** (mục 9.6). Có proxy hoặc load balancer đứng trước thì mọi client chung một bucket. Dự kiến: hỗ trợ đọc địa chỉ client từ proxy tin cậy khi triển khai sau load balancer.
+- **Khóa `ip` cần địa chỉ client thật** (mục 9.6). Sau một load balancer TCP nói PROXY protocol (như `edge-lb`, mục 9.14) gateway lấy được địa chỉ đó. Sau một proxy HTTP chỉ gửi `X-Forwarded-For` thì chưa: mọi client chung một bucket. Dự kiến: đọc địa chỉ client từ header của proxy tin cậy.
+- **`edge-lb` là một instance.** Nó loại bỏ điểm lỗi đơn ở tầng gateway nhưng chính nó vẫn là một điểm lỗi đơn trên một máy; trên hạ tầng thật vai trò này thuộc về load balancer của nền tảng (hoặc hai HAProxy với một địa chỉ ảo).
 - **Khóa IPv6 khác nhau giữa hai lớp limiter.** Khi Redis lỗi (fail-open), chỉ còn limiter của backend cho 4 endpoint auth; limiter này khóa IPv6 theo **cả địa chỉ**, trong khi gateway khóa theo **/64**, nên trong lúc Redis lỗi một client IPv6 đổi địa chỉ trong /64 của mình sẽ né được lớp backend. Dự kiến: thống nhất khóa /64 ở backend.
+
+## 9.14. Load balancer biên và hai nhóm backend
+
+Hai thay đổi này nhằm vào hai điểm yếu mà phép đo hiệu năng Pha 2 chỉ ra ([`phase2Results/performance.md`](phase2Results/performance.md)): gateway là điểm duy nhất mọi request đi qua, và tìm chuyến dùng chung replica với đặt vé.
+
+### Load balancer biên (`edge-lb`)
+
+`edge-lb` là HAProxy 3.0 chạy ở chế độ TCP (`edge-lb/haproxy.cfg`). Nó chỉ chuyển kết nối: không giải mã TLS, không đọc HTTP, không định tuyến. Mọi quy tắc ở biên (route, JWT, rate limit, CORS, giới hạn body, dạng lỗi) vẫn nằm ở gateway và giống hệt nhau trên cả hai instance.
+
+- **Chọn gateway:** kết nối mới tới gateway đang có ít kết nối nhất (`leastconn`).
+- **Kiểm tra sức khỏe:** mỗi giây gọi `GET /actuator/health/readiness` trên cổng quản trị `8081` của từng gateway; hai lần hỏng liên tiếp thì loại khỏi vòng, hai lần đạt thì đưa lại.
+- **Gateway vừa chết:** kết nối không mở được tới gateway đã chọn được mở lại tới gateway kia sau tối đa 1 s (`timeout connect 1s`, `option redispatch 1`). Request đang chạy dở trên gateway chết thì mất; client phải gửi lại.
+- **Địa chỉ client:** `edge-lb` gửi địa chỉ client trong header PROXY protocol v2 (`send-proxy-v2`). Gateway chạy với `GATEWAY_PROXY_PROTOCOL=true`: cổng biên **chỉ** nhận kết nối có header này và đóng mọi kết nối khác, nên địa chỉ client mà gateway dùng (khóa `ip` của rate limit, access log, `X-Forwarded-For` gửi backend) luôn là địa chỉ `edge-lb` báo. Cổng quản trị `8081` không dùng PROXY protocol.
+- **Rate limit không nhân đôi:** hai gateway đếm trên cùng `redis-edge`, nên hạn mức của một client vẫn như khi có một gateway.
+- **TLS:** với `compose.tls.yaml`, `edge-lb` publish `8443` và chuyển nguyên kết nối TLS; gateway vẫn là nơi kết thúc TLS (mục 9.12).
+- **Sức khỏe của chính nó:** container `edge-lb` báo `healthy` khi còn ít nhất một gateway trong vòng.
+
+Chạy một gateway: `GATEWAY_2_REPLICAS=0` (khi đó `edge-lb` coi `gateway-2` là hỏng).
+
+### Hai nhóm backend
+
+`backend` và `backend-read` chạy cùng một image với cùng cấu hình, mỗi nhóm mặc định hai replica (`BACKEND_REPLICAS`, `BACKEND_READ_REPLICAS`).
+
+| Nhóm | Service | Route |
+|---|---|---|
+| đọc (`read`) | `backend-read` | `catalog-read`: `GET /api/trips`, `/api/trips/{id}`, `/api/locations` |
+| mặc định | `backend` | mọi route còn lại: đăng ký, đăng nhập, tài khoản, đặt và hủy vé, quản trị |
+
+- Mỗi nhóm có danh sách instance, trạng thái sức khỏe và vòng tròn riêng (`BackendPools`, `BackendRegistry`). Failover `GET` chỉ diễn ra **trong** một nhóm.
+- **Không mượn nhóm kia.** Khi cả nhóm đọc hỏng, route catalog trả `503 UPSTREAM_UNAVAILABLE` còn đặt vé vẫn chạy; khi nhóm mặc định hỏng thì ngược lại. Đây là chủ ý: nếu cho mượn, một đợt tìm kiếm làm sập nhóm đọc sẽ tràn sang và kéo theo đặt vé.
+- Hai nhóm tách CPU, thread và pool kết nối database của nhau. Chúng **vẫn dùng chung** PostgreSQL, `redis-app` và hai gateway.
+- Chạy một nhóm cho mọi route: `BACKEND_READ_URIS=` (rỗng) cùng `BACKEND_READ_REPLICAS=0`.
+- `backend-read` khởi động sau `backend`, service áp dụng migration Flyway.
+
+`scripts/compose-availability.sh` kiểm các hành vi này trên stack thật: dừng một replica của từng nhóm (10/10 request vẫn `200`), dừng cả nhóm đọc (catalog `503` trong 4 s, `/api/auth/me` vẫn `200`), dừng cả nhóm mặc định (ngược lại), dừng lần lượt từng gateway (15/15 request vẫn `200`, gateway khởi động lại quay về vòng), và dừng cả hai gateway.

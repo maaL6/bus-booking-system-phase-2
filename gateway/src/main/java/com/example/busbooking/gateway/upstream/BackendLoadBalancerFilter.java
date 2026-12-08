@@ -19,8 +19,8 @@ import reactor.core.publisher.Mono;
 import reactor.netty.http.client.PrematureCloseException;
 
 /**
- * Distributes matched requests across healthy backend instances from {@link BackendRegistry} and
- * transparently retries safe {@code GET} requests on another instance when a transport-level
+ * Distributes matched requests across the healthy backend instances of the route's pool (see
+ * {@link BackendPools}) and transparently retries safe {@code GET} requests on another instance when a transport-level
  * connection error occurs before any response headers are received.
  *
  * <p>HTTP responses returned by a backend (including 4xx/5xx such as 503 {@code SERVICE_BUSY}),
@@ -31,10 +31,10 @@ public class BackendLoadBalancerFilter implements GlobalFilter, Ordered {
 
     private static final Logger log = LoggerFactory.getLogger(BackendLoadBalancerFilter.class);
 
-    private final BackendRegistry registry;
+    private final BackendPools pools;
 
-    public BackendLoadBalancerFilter(BackendRegistry registry) {
-        this.registry = registry;
+    public BackendLoadBalancerFilter(BackendPools pools) {
+        this.pools = pools;
     }
 
     @Override
@@ -51,15 +51,16 @@ public class BackendLoadBalancerFilter implements GlobalFilter, Ordered {
             return chain.filter(exchange);
         }
         boolean allowRetry = HttpMethod.GET.equals(exchange.getRequest().getMethod());
+        BackendRegistry registry = pools.forRoute(exchange.getAttribute(ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR));
         List<URI> candidates = registry.selectCandidates(allowRetry);
         if (candidates.isEmpty()) {
             return chain.filter(exchange);
         }
-        return attempt(exchange, chain, originalUrl, candidates, 0, allowRetry);
+        return attempt(exchange, chain, registry, originalUrl, candidates, 0, allowRetry);
     }
 
-    private Mono<Void> attempt(ServerWebExchange exchange, GatewayFilterChain chain, URI originalUrl,
-                               List<URI> candidates, int index, boolean allowRetry) {
+    private Mono<Void> attempt(ServerWebExchange exchange, GatewayFilterChain chain, BackendRegistry registry,
+                               URI originalUrl, List<URI> candidates, int index, boolean allowRetry) {
         URI targetBase = candidates.get(index);
         URI targetUrl = replaceBase(originalUrl, targetBase);
         if (index > 0) {
@@ -73,7 +74,7 @@ public class BackendLoadBalancerFilter implements GlobalFilter, Ordered {
                         if (allowRetry && index + 1 < candidates.size() && !exchange.getResponse().isCommitted()) {
                             log.debug("GET failover after transport failure on {} (attempt {}/{}): {}",
                                     targetBase, index + 1, candidates.size(), ex.getClass().getSimpleName());
-                            return attempt(exchange, chain, originalUrl, candidates, index + 1, allowRetry);
+                            return attempt(exchange, chain, registry, originalUrl, candidates, index + 1, allowRetry);
                         }
                     }
                     return Mono.error(ex);
