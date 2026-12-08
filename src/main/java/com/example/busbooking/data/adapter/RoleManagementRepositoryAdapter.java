@@ -1,9 +1,11 @@
 package com.example.busbooking.data.adapter;
 
 import com.example.busbooking.business.port.repository.*;
+import com.example.busbooking.cache.AppCacheClient;
 import com.example.busbooking.domain.enums.RoleName;
 import com.example.busbooking.domain.exception.*;
 import com.example.busbooking.domain.model.User;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -13,8 +15,17 @@ import java.util.List;
 public class RoleManagementRepositoryAdapter implements RoleManagementRepository {
     private final JdbcTemplate jdbc;
     private final UserRepository users;
+    private final AppCacheClient cache;
+
     public RoleManagementRepositoryAdapter(JdbcTemplate jdbc, UserRepository users) {
-        this.jdbc = jdbc; this.users = users;
+        this(jdbc, users, AppCacheClient.noop());
+    }
+
+    @Autowired
+    public RoleManagementRepositoryAdapter(JdbcTemplate jdbc, UserRepository users, AppCacheClient cache) {
+        this.jdbc = jdbc;
+        this.users = users;
+        this.cache = cache;
     }
 
     @Override
@@ -33,6 +44,7 @@ public class RoleManagementRepositoryAdapter implements RoleManagementRepository
             var roleIds = jdbc.queryForList("SELECT id FROM roles WHERE name = ?", Long.class, role.name());
             if (roleIds.isEmpty()) { throw new IllegalStateException("Required managed role is missing"); }
             jdbc.update("UPDATE users SET role_id = ? WHERE id = ?", roleIds.getFirst(), targetId);
+            cache.afterCommitInvalidatePrincipal(targetId);
         }
         return users.findById(targetId).orElseThrow(ResourceNotFoundException::new);
     }

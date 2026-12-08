@@ -4,6 +4,8 @@ import com.example.busbooking.gateway.edge.GatewayTlsProperties;
 import com.example.busbooking.gateway.edge.MaxBodySizeGatewayFilterFactory;
 import com.example.busbooking.gateway.jwt.EdgeJwtProperties;
 import com.example.busbooking.gateway.ratelimit.EdgeRateLimitGatewayFilterFactory;
+import com.example.busbooking.gateway.upstream.BackendProperties;
+import java.security.Security;
 import java.time.Clock;
 import java.time.Duration;
 import org.springframework.beans.factory.annotation.Value;
@@ -20,8 +22,17 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.http.HttpMethod;
 
 @SpringBootApplication
-@EnableConfigurationProperties({EdgeJwtProperties.class, GatewayTlsProperties.class})
+@EnableConfigurationProperties({EdgeJwtProperties.class, GatewayTlsProperties.class, BackendProperties.class})
 public class GatewayApplication {
+
+    /** Response timeout of the optional docs route; RouteTimeoutBudgetTest checks it like the YAML routes. */
+    public static final int DOCS_RESPONSE_TIMEOUT_MS = 5000;
+
+    static {
+        // Keep JVM DNS cache short so multi-replica backend IP changes in Docker DNS are picked up quickly.
+        Security.setProperty("networkaddress.cache.ttl", "1");
+        Security.setProperty("networkaddress.cache.negative.ttl", "1");
+    }
 
     public static void main(String[] args) {
         SpringApplication.run(GatewayApplication.class, args);
@@ -70,7 +81,7 @@ public class GatewayApplication {
                 .route("docs", route -> route.method(HttpMethod.GET)
                         .and().path(false, "/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs", "/v3/api-docs/**")
                         .filters(filters -> filters.filter(noBody, 1).filter(limit, 2))
-                        .metadata(RouteMetadataUtils.RESPONSE_TIMEOUT_ATTR, 5000)
+                        .metadata(RouteMetadataUtils.RESPONSE_TIMEOUT_ATTR, DOCS_RESPONSE_TIMEOUT_MS)
                         .uri(backendUri))
                 .build();
     }

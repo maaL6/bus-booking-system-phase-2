@@ -17,10 +17,10 @@ public final class AuthRateLimitFilter extends OncePerRequestFilter {
                 String path = "/api/auth/" + name;
                 return new Endpoint(path, PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, path));
             }).toList();
-    private final AuthRequestRateLimiter limiter;
+    private final AuthRateLimiter limiter;
     private final ApiErrorWriter errors;
 
-    public AuthRateLimitFilter(AuthRequestRateLimiter limiter, ApiErrorWriter errors) {
+    public AuthRateLimitFilter(AuthRateLimiter limiter, ApiErrorWriter errors) {
         this.limiter = limiter;
         this.errors = errors;
     }

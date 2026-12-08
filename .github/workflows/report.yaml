@@ -38,14 +38,15 @@ jobs:
       - name: Validate commit on security
         id: resolve
         env:
-          REQUESTED_SHA: ${{ inputs.security_sha || github.sha }}
+          REQUESTED_SHA: ${{ inputs.security_sha || (github.ref == 'refs/heads/security' && github.sha) || '' }}
         run: |
-          if [[ ! "$REQUESTED_SHA" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+          requested_sha=${REQUESTED_SHA:-$(git rev-parse HEAD)}
+          if [[ ! "$requested_sha" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
             echo "::error::Nhập commit SHA gồm từ 7 đến 40 ký tự hex."
             exit 1
           fi
 
-          requested_sha=$(printf '%s' "$REQUESTED_SHA" | tr 'A-F' 'a-f')
+          requested_sha=$(printf '%s' "$requested_sha" | tr 'A-F' 'a-f')
           if ! sha=$(git rev-parse --verify --end-of-options "${requested_sha}^{commit}") ||
              ! git merge-base --is-ancestor "$sha" HEAD; then
             echo "::error::Không tìm thấy commit duy nhất thuộc lịch sử nhánh security."
@@ -95,7 +96,7 @@ jobs:
           retention-days: 7
   active-scan:
     needs: revision
-    if: ${{ !inputs.defensive_only }}
+    if: ${{ github.ref == 'refs/heads/security' && !inputs.defensive_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -484,6 +485,8 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
+      - name: Test report generator
+        run: python3 -B -m unittest discover -s security/report
       - name: Generate report from this run
         run: |
           args=()

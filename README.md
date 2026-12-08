@@ -64,8 +64,9 @@ src/main/java/com/example/busbooking/
 | Thành phần | Công nghệ và cách sử dụng |
 |---|---|
 | Backend | **Java 21, Spring Boot**, build/chạy bằng Maven Wrapper |
-| Database | **PostgreSQL + Spring Data JPA**; **Flyway V1–V16** quản lý phiên bản schema |
-| Bảo mật | **Spring Security, JWT, BCrypt**, email OTP; phân quyền theo vai trò |
+| Database | **PostgreSQL + Spring Data JPA**; **Flyway V1–V19** quản lý phiên bản schema |
+| Cache & Hàng đợi | **Redis** (`redis-edge` rate limit ở gateway, `redis-app` cache-aside fail-open ở backend), **RabbitMQ + Worker** (transactional outbox gửi OTP bất đồng bộ) |
+| Bảo mật | **Spring Security, JWT (RS256), BCrypt** (có bulkhead), email OTP (niêm phong `AES-256-GCM` trong outbox); phân quyền theo vai trò |
 | Tích hợp | **SMTP** gửi OTP; **Mailpit** hỗ trợ kiểm tra email khi phát triển |
 | API và kiểm thử | REST/JSON, Springdoc OpenAPI/Swagger, JUnit, Mockito, Locust |
 | Môi trường | Có thể dùng Docker cho PostgreSQL/Mailpit; cách chạy container phụ thuộc cấu hình repository |
@@ -83,7 +84,7 @@ src/main/java/com/example/busbooking/
    .\mvnw.cmd spring-boot:run
    ```
 
-Khi kết nối database thành công, **Flyway kiểm tra/áp dụng các migration** khi ứng dụng khởi động. Với cấu hình local cổng `8085`, mở [Swagger UI](http://localhost:8085/swagger-ui/index.html) để thử API. Repository có `compose.yaml` với các service `gateway` (API gateway), `redis-edge` (Redis của rate limit ở gateway, chỉ gateway kết nối được), `backend`, `postgres` và `mailpit`; biến môi trường cho Compose lấy từ `.env.docker.example` (`.env.example` dành cho chạy bằng Maven). Chỉ gateway publish cổng `8080` (API tại `http://localhost:8080/api`); `redis-edge`, backend, PostgreSQL và Mailpit không truy cập được từ máy host. Khi cần truy cập trực tiếp cho phát triển local, chạy kèm `compose.dev.yaml` (`docker compose -f compose.yaml -f compose.dev.yaml up -d`) để mở lại backend `8086`, PostgreSQL `5435` và Mailpit UI `8026`; overlay này bỏ sự cô lập mạng, chỉ dùng ở máy phát triển. Xem cổng, bootstrap và hạn chế SMTP của profile `dev` tại [Running Guide](docs/06-running-guide.md), gateway và mạng Compose tại [API Gateway](docs/09-api-gateway.md).
+Khi kết nối database thành công, **Flyway kiểm tra/áp dụng các migration** khi ứng dụng khởi động. Với cấu hình local cổng `8085`, mở [Swagger UI](http://localhost:8085/swagger-ui/index.html) để thử API. Repository có `compose.yaml` với các service `edge-lb` (load balancer TCP trước hai gateway), `gateway` và `gateway-2` (API gateway), `redis-edge` (Redis của rate limit ở gateway, chỉ gateway kết nối được), `redis-app` (Redis cache-aside fail-open cho đường đọc và principal JWT), `backend` và `backend-read` (hai nhóm backend cùng image: `backend-read` phục vụ tra cứu công khai, `backend` phục vụ phần còn lại; mỗi nhóm mặc định `2` replicas, failover `GET` qua gateway), `postgres`, `rabbitmq`, `worker` (relay outbox + gửi OTP bất đồng bộ) và `mailpit`; biến môi trường cho Compose lấy từ `.env.docker.example` (`.env.example` dành cho chạy bằng Maven). Chỉ `edge-lb` publish cổng `8080` (API tại `http://localhost:8080/api`); hai gateway, `redis-edge`, `redis-app`, hai nhóm backend, `postgres`, `rabbitmq`, `worker` và `mailpit` không truy cập được từ máy host. Khi cần truy cập trực tiếp cho phát triển local, chạy kèm `compose.dev.yaml` (`docker compose -f compose.yaml -f compose.dev.yaml up -d`) để mở lại backend `8086` (`replicas: 1`), PostgreSQL `5435` và Mailpit UI `8026`; overlay này bỏ sự cô lập mạng, chỉ dùng ở máy phát triển. Xem cổng, bootstrap và hạn chế SMTP của profile `dev` tại [Running Guide](docs/06-running-guide.md), gateway và mạng Compose tại [API Gateway](docs/09-api-gateway.md), báo cáo nâng cấp Availability tại [Kết quả đo Availability Pha 2](docs/phase2Results/availability.md), và kết quả đo tải so với commit init tại [Kết quả đo hiệu năng Pha 2](docs/phase2Results/performance.md).
 
 ## 5. API và kiểm thử
 
@@ -105,6 +106,10 @@ Khi kết nối database thành công, **Flyway kiểm tra/áp dụng các migra
 | [6 Hướng dẫn chạy](docs/06-running-guide.md) | Cấu hình, khởi chạy, kiểm tra và xử lý lỗi |
 | [7 Kết quả kiểm thử tải](load-tests/README.md) | Kết quả baseline Locust, CSV và console |
 | [8 Hướng dẫn kiểm thử tải](load-tests/scripts/load_testing.md) | Hướng dẫn chạy Locust, tạo fixture và phân tích kết quả |
+| [9 Kiến trúc mục tiêu Pha 2](docs/08-phase2-target-architecture.md) | Sơ đồ kiến trúc Pha 2 và trạng thái triển khai |
+| [10 API Gateway](docs/09-api-gateway.md) | Thiết kế biên mạng, JWT RS256, rate limit và TLS |
+| [11 Kết quả Availability Pha 2](docs/phase2Results/availability.md) | Báo cáo nâng cấp 4 giai đoạn Availability và kết quả đo `A0`–`A3` |
+| [12 Kết quả hiệu năng Pha 2](docs/phase2Results/performance.md) | Đo tải trước/sau so với commit init: tìm chuyến, đặt vé, tranh ghế, cùng ngân sách 4 CPU |
 
 > **Lưu ý:** Không commit `.env`, mật khẩu, JWT/OTP secret hay dữ liệu cá nhân thật. Khi thay đổi database, tạo migration Flyway mới thay vì sửa migration đã áp dụng.
 
@@ -114,5 +119,5 @@ Khi kết nối database thành công, **Flyway kiểm tra/áp dụng các migra
 - **Booking đồng thời:** Pha 1 đã có transaction, khóa bi quan và cập nhật ghế có điều kiện; khi tải lớn, cần đo thời gian chờ khóa để tối ưu thời gian giữ khóa, timeout và connection pool. Cân nhắc cơ chế idempotency để tránh tạo booking lặp khi client gửi lại yêu cầu.
 - **Redis Cache cho API đọc:** Các lượt đọc lặp lại có thể làm tăng tải PostgreSQL; cân nhắc cache địa điểm và kết quả tìm chuyến với TTL, cơ chế vô hiệu hóa khi dữ liệu thay đổi. Số ghế khi đặt vé vẫn phải được kiểm tra và cập nhật tại database trong transaction.
 - **Monitoring và logging:** Bổ sung metric độ trễ API, lỗi, connection pool và thời gian chờ khóa để hỗ trợ phát hiện điểm nghẽn. Chuẩn hóa log có mã liên kết request và cảnh báo, đồng thời che thông tin nhạy cảm.
-- **Mở rộng, Docker và CI/CD:** Trên nền Dockerfile/Compose hiện có, chuẩn hóa cấu hình triển khai, bổ sung health check cho backend và pipeline kiểm thử, build image, triển khai. Trước khi chạy nhiều backend instance, cần đưa bộ đếm rate limit đang lưu trong bộ nhớ sang cơ chế dùng chung.
+- **Mở rộng, Docker và CI/CD:** Trên nền Dockerfile/Compose hiện có, chuẩn hóa cấu hình triển khai, bổ sung health check cho backend và pipeline kiểm thử, build image, triển khai. Bộ đếm rate limit auth của backend đã nằm trong `redis-app`, dùng chung cho mọi instance (trong bộ nhớ từng instance khi tắt cache hoặc Redis lỗi).
 - **Kiểm thử tải và bảo mật:** Mở rộng baseline Locust bằng dữ liệu lớn hơn, nhiều tài khoản, tải hỗn hợp đọc/ghi và tranh chấp trên cùng chuyến, kết hợp kiểm tra tính nhất quán ghế. Bổ sung kiểm thử bảo mật tự động và quét dependency để mở rộng độ bao phủ cho JWT, OTP, phân quyền và rate limit đã có.

@@ -74,7 +74,7 @@ signal_fields = {
     ('BookingIdempotencyIntegrationTest', 'sameKeyDifferentPayloadIs422'):
         ('replay_conflict', ('seats_after_conflict', 'bookings_after_conflict')),
     ('DatabaseTimeoutIntegrationTest', 'connectionsCarryConfiguredTimeouts'):
-        ('database_budget', ('lock_is_two_seconds', 'statement_is_three_seconds')),
+        ('database_budget', ('lock_is_1500_ms', 'statement_is_two_seconds')),
     ('TripBookingIntegrationTest', 'bookingLifecyclePersistsValuesProtectsOwnershipAndRestoresSeats'):
         ('cancellation', ('is_cancelled', 'seats_after_repeat', 'denial_status',
                           'booking_status_unchanged', 'seats_before_denial', 'seats_after_denial')),

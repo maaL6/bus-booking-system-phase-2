@@ -43,6 +43,13 @@
             <artifactId>spring-cloud-starter-gateway-server-webflux</artifactId>
         </dependency>
 
+        <!-- Decoder for the PROXY protocol header a TCP load balancer sends (gateway.proxy-protocol);
+             Reactor Netty needs it on the classpath for HttpServer.proxyProtocol -->
+        <dependency>
+            <groupId>io.netty</groupId>
+            <artifactId>netty-codec-haproxy</artifactId>
+        </dependency>
+
         <!-- Health endpoints on the management port only (see application.yaml) -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

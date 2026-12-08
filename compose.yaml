@@ -1,53 +1,108 @@
-# Only the gateway publishes a port (8080). The backend, PostgreSQL and Mailpit sit on internal
-# networks and cannot be reached from the host; compose.dev.yaml opens them again for local work.
+# Only the edge load balancer publishes a port (8080). The gateways, the backend, PostgreSQL and Mailpit
+# sit on internal networks and cannot be reached from the host; compose.dev.yaml opens some again for
+# local work.
 #
-#   edge  - the gateway's public side (published port 8080) and redis-edge, the gateway's rate-limit
-#           store (no published port, password required; the backend cannot reach it)
-#   app   - internal: gateway -> backend; the gateway has the fixed address 172.28.10.10, which is
-#           the only proxy the backend trusts for X-Forwarded-For
-#   data  - internal: backend -> PostgreSQL and Mailpit
-services:
-  gateway:
-    build:
-      context: ./gateway
-      dockerfile: Dockerfile
+#   edge  - the public side: only edge-lb (published port 8080)
+#   gw    - internal: edge-lb -> the two gateways, and the gateways -> redis-edge, their rate-limit store
+#           (password required; the backend cannot reach it)
+#   app   - internal: gateways -> backend pools; the gateways have the fixed addresses 172.28.10.10 and
+#           172.28.10.11, the only proxies the backend trusts for X-Forwarded-For. Every other container
+#           gets an address from 172.28.10.128/25, so none can take a gateway's address
+#   data  - internal: backend -> PostgreSQL, redis-app, rabbitmq, worker and Mailpit
+#
+# Two backend pools run the same image: "backend" serves logins, bookings, account and admin requests;
+# "backend-read" serves the public catalog (GET /api/trips, /api/trips/{id}, /api/locations). A surge
+# on one pool cannot take CPU, threads or database connections from the other.
 
+# One gateway instance; the services gateway and gateway-2 differ only in their address.
+x-gateway: &gateway
+  build:
+    context: ./gateway
+    dockerfile: Dockerfile
+
+  restart: unless-stopped
+
+  environment: &gateway-environment
+    BACKEND_URI: http://backend:8085
+    # The read pool. Set to an empty value (with BACKEND_READ_REPLICAS=0) to serve every route from "backend".
+    BACKEND_READ_URIS: ${BACKEND_READ_URIS-http://backend-read:8085}
+    # The edge port only accepts connections from edge-lb, which sends the client address in a PROXY header.
+    GATEWAY_PROXY_PROTOCOL: "true"
+    # Public half of the backend's JWT_PRIVATE_KEY (Base64 X.509 DER); the gateway never gets the private key.
+    JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?JWT_PUBLIC_KEY_required}
+    JWT_ISSUER: ${JWT_ISSUER:-busbooking}
+    # Comma-separated exact origins allowed to call /api/** from a browser; empty rejects all.
+    CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+    # Rate limiting at the edge (docs/09-api-gateway.md 9.6). If Redis fails, requests pass (fail-open).
+    # Both gateways count in the same Redis, so a client's quota does not double with two gateways.
+    GATEWAY_RATE_LIMIT_ENABLED: ${GATEWAY_RATE_LIMIT_ENABLED:-true}
+    REDIS_EDGE_HOST: redis-edge
+    REDIS_EDGE_PASSWORD: ${REDIS_EDGE_PASSWORD:?REDIS_EDGE_PASSWORD_required}
+    REDIS_EDGE_TIMEOUT_MS: ${REDIS_EDGE_TIMEOUT_MS:-50}
+
+  # Read-only root filesystem; the JVM and Netty only write temporary files under /tmp.
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777,noexec,nosuid
+
+  # Health comes from the image's HEALTHCHECK (management port 8081, not published).
+  depends_on:
+    backend:
+      condition: service_healthy
+    redis-edge:
+      condition: service_healthy
+
+services:
+  # TCP load balancer in front of the gateways (edge-lb/haproxy.cfg). Takes a failed gateway out of
+  # rotation within 2 s and keeps serving through the other one.
+  edge-lb:
+    image: haproxy:3.0-alpine
     restart: unless-stopped
 
     ports:
       - "8080:8080"
 
-    environment:
-      BACKEND_URI: http://backend:8085
-      # Public half of the backend's JWT_PRIVATE_KEY (Base64 X.509 DER); the gateway never gets the private key.
-      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?JWT_PUBLIC_KEY_required}
-      JWT_ISSUER: ${JWT_ISSUER:-busbooking}
-      # Comma-separated exact origins allowed to call /api/** from a browser; empty rejects all.
-      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
-      # Rate limiting at the edge (docs/09-api-gateway.md 9.6). If Redis fails, requests pass (fail-open).
-      GATEWAY_RATE_LIMIT_ENABLED: ${GATEWAY_RATE_LIMIT_ENABLED:-true}
-      REDIS_EDGE_HOST: redis-edge
-      REDIS_EDGE_PASSWORD: ${REDIS_EDGE_PASSWORD:?REDIS_EDGE_PASSWORD_required}
-      REDIS_EDGE_TIMEOUT_MS: ${REDIS_EDGE_TIMEOUT_MS:-50}
+    volumes:
+      - type: bind
+        source: ./edge-lb/haproxy.cfg
+        target: /usr/local/etc/haproxy/haproxy.cfg
+        read_only: true
 
-    # Read-only root filesystem; the JVM and Netty only write temporary files under /tmp.
     read_only: true
-    tmpfs:
-      - /tmp:size=64m,mode=1777,noexec,nosuid
 
-    # Health comes from the image's HEALTHCHECK (management port 8081, not published).
     networks:
-      edge: {}
+      - edge
+      - gw
+
+    # Healthy while at least one gateway is in rotation.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8404/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+    depends_on:
+      gateway:
+        condition: service_healthy
+
+  gateway:
+    <<: *gateway
+    networks:
+      gw: {}
       app:
         ipv4_address: 172.28.10.10
 
-    depends_on:
-      backend:
-        condition: service_healthy
-      redis-edge:
-        condition: service_healthy
+  gateway-2:
+    <<: *gateway
+    deploy:
+      # 0 runs a single gateway (edge-lb then sees gateway-2 as down).
+      replicas: ${GATEWAY_2_REPLICAS:-1}
+    networks:
+      gw: {}
+      app:
+        ipv4_address: 172.28.10.11
 
-  # Token buckets of the gateway's rate limit; only on the edge network, so the backend, PostgreSQL
+  # Token buckets of the gateways' rate limit; only on the gw network, so the backend, PostgreSQL
   # and Mailpit cannot reach it. Nothing worth keeping: no snapshot, no AOF. Under memory pressure it
   # evicts buckets (all keys have a TTL) instead of failing every script call with -OOM.
   redis-edge:
@@ -68,7 +123,35 @@ services:
         --maxmemory 64mb --maxmemory-policy volatile-ttl
 
     networks:
-      - edge
+      - gw
+
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Application read/principal cache; only on the data network (isolated from redis-edge).
+  # Pure cache-aside: no persistence; evicts LRU/TTL keys cleanly instead of returning -OOM.
+  # Also holds the backend's shared auth rate-limit counters (ratelimit:auth:*); allkeys-lru may evict
+  # one early, giving that client a fresh window (accepted: the gateway limit is the first layer).
+  redis-app:
+    image: redis:7.4
+    restart: unless-stopped
+
+    environment:
+      REDIS_APP_PASSWORD: ${REDIS_APP_PASSWORD:?REDIS_APP_PASSWORD_required}
+      REDISCLI_AUTH: ${REDIS_APP_PASSWORD:?REDIS_APP_PASSWORD_required}
+
+    command:
+      - sh
+      - -c
+      - >-
+        exec redis-server --requirepass "$$REDIS_APP_PASSWORD" --save '' --appendonly no
+        --maxmemory 128mb --maxmemory-policy allkeys-lru
+
+    networks:
+      - data
 
     healthcheck:
       test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
@@ -98,13 +181,16 @@ services:
       timeout: 5s
       retries: 10
 
-  backend:
+  backend: &backend
     build:
       context: .
       dockerfile: Dockerfile
 
-    container_name: busbooking-backend
     restart: unless-stopped
+    deploy:
+      replicas: ${BACKEND_REPLICAS:-2}
+    # 4 s pre-stop delay (SHUTDOWN_PRESTOP_DELAY_MS) + 20 s graceful shutdown + margin.
+    stop_grace_period: 30s
 
     environment:
       SPRING_PROFILES_ACTIVE: dev
@@ -118,9 +204,30 @@ services:
       JWT_ISSUER: ${JWT_ISSUER:-busbooking}
       EMAIL_OTP_SECRET: ${EMAIL_OTP_SECRET:?EMAIL_OTP_SECRET_required}
 
-      DB_LOCK_TIMEOUT_MS: ${DB_LOCK_TIMEOUT_MS:-2000}
-      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-3000}
-      DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-3000}
+      # Part of the gateway's per-route timeout budget (docs/09-api-gateway.md 9.2): raising one of these
+      # needs larger gateway response timeouts, or overloaded requests turn into 504 instead of 503.
+      DB_LOCK_TIMEOUT_MS: ${DB_LOCK_TIMEOUT_MS:-1500}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-2000}
+      DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-1000}
+
+      AUTH_BCRYPT_BULKHEAD_ENABLED: ${AUTH_BCRYPT_BULKHEAD_ENABLED:-true}
+      AUTH_BCRYPT_MAX_CONCURRENT: ${AUTH_BCRYPT_MAX_CONCURRENT:-4}
+      AUTH_BCRYPT_ACQUIRE_TIMEOUT_MS: ${AUTH_BCRYPT_ACQUIRE_TIMEOUT_MS:-100}
+
+      # Also selects where the auth rate limit counts: redis-app (shared by all replicas) when true,
+      # in memory per replica when false; a redis-app outage falls back to in memory per replica.
+      APP_CACHE_ENABLED: ${APP_CACHE_ENABLED:-true}
+      REDIS_APP_HOST: redis-app
+      REDIS_APP_PORT: 6379
+      REDIS_APP_PASSWORD: ${REDIS_APP_PASSWORD:?REDIS_APP_PASSWORD_required}
+      REDIS_APP_CONNECT_TIMEOUT_MS: ${REDIS_APP_CONNECT_TIMEOUT_MS:-100}
+      REDIS_APP_TIMEOUT_MS: ${REDIS_APP_TIMEOUT_MS:-100}
+
+      AUTH_VERIFICATION_ASYNC_OUTBOX: ${AUTH_VERIFICATION_ASYNC_OUTBOX:-true}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: ${RABBITMQ_USER:-busbooking}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD_required}
 
       SMTP_HOST: mailpit
       # The dev profile pins spring.mail.host=localhost; this environment variable takes precedence.
@@ -133,10 +240,14 @@ services:
       BOOTSTRAP_SUPER_ADMIN_ENABLED: "false"
 
       # Behind the gateway: CORS is answered at the edge, and the client address is taken from
-      # X-Forwarded-For only when the connection comes from the gateway's fixed address.
+      # X-Forwarded-For only when the connection comes from one of the two gateways' fixed addresses.
       CORS_ENABLED: "false"
       FORWARD_HEADERS_STRATEGY: native
-      TRUSTED_PROXY_REGEX: '172\.28\.10\.10'
+      TRUSTED_PROXY_REGEX: '172\.28\.10\.1[01]'
+
+      # On shutdown the replica reports not-ready but keeps serving for this long, so the gateway
+      # stops routing to it before the graceful shutdown begins (must fit within stop_grace_period).
+      SHUTDOWN_PRESTOP_DELAY_MS: ${SHUTDOWN_PRESTOP_DELAY_MS:-4000}
 
       JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh"
 
@@ -144,8 +255,101 @@ services:
       - app
       - data
 
+    depends_on: &backend-depends-on
+      postgres:
+        condition: service_healthy
+      redis-app:
+        condition: service_started
+      mailpit:
+        condition: service_started
+
+  # The read pool: same image and settings as "backend", reached only through the gateway route
+  # catalog-read. It starts after "backend", which applies the database migrations.
+  backend-read:
+    <<: *backend
+    deploy:
+      replicas: ${BACKEND_READ_REPLICAS:-2}
+    depends_on:
+      <<: *backend-depends-on
+      backend:
+        condition: service_healthy
+
+  rabbitmq:
+    image: rabbitmq:3.13
+    restart: unless-stopped
+
+    # RabbitMQ keeps its data in a directory named after the node name (rabbit@<hostname>); a fixed
+    # hostname plus a named volume keeps queues and messages across container recreation.
+    hostname: busbooking-rabbitmq
+
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-busbooking}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD_required}
+
+    volumes:
+      - busbooking_rabbitmq_data:/var/lib/rabbitmq
+
+    networks:
+      - data
+
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    restart: unless-stopped
+    deploy:
+      replicas: ${WORKER_REPLICAS:-1}
+    stop_grace_period: 25s
+
+    environment:
+      SPRING_PROFILES_ACTIVE: dev,worker
+
+      DB_URL: jdbc:postgresql://postgres:5432/busbooking_dev_fresh
+      DB_USERNAME: busbooking_user
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD_required}
+
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?JWT_PRIVATE_KEY_required}
+      JWT_ISSUER: ${JWT_ISSUER:-busbooking}
+      EMAIL_OTP_SECRET: ${EMAIL_OTP_SECRET:?EMAIL_OTP_SECRET_required}
+
+      DB_LOCK_TIMEOUT_MS: ${DB_LOCK_TIMEOUT_MS:-1500}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-2000}
+      DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-1000}
+
+      APP_CACHE_ENABLED: "false"
+
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: ${RABBITMQ_USER:-busbooking}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD_required}
+
+      SMTP_HOST: mailpit
+      SPRING_MAIL_HOST: mailpit
+      SMTP_PORT: 1025
+      SMTP_AUTH: "false"
+      SMTP_STARTTLS: "false"
+      SMTP_FROM: no-reply@busbooking.local
+
+      BOOTSTRAP_SUPER_ADMIN_ENABLED: "false"
+      CORS_ENABLED: "false"
+      JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh"
+
+    networks:
+      - data
+
     depends_on:
       postgres:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
       mailpit:
         condition: service_started
@@ -159,13 +363,18 @@ services:
 
 networks:
   edge: {}
+  gw:
+    internal: true
   app:
     internal: true
     ipam:
       config:
         - subnet: 172.28.10.0/24
+          # Addresses Docker hands out by itself; the gateways' fixed addresses lie outside this range.
+          ip_range: 172.28.10.128/25
   data:
     internal: true
 
 volumes:
   busbooking_data:
+  busbooking_rabbitmq_data:

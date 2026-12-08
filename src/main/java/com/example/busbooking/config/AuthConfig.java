@@ -6,6 +6,7 @@ import com.example.busbooking.business.port.security.PasswordHasher;
 import com.example.busbooking.business.port.security.TokenProvider;
 import com.example.busbooking.business.service.AuthService;
 import com.example.busbooking.business.service.EmailVerificationService;
+import com.example.busbooking.cache.AppCacheClient;
 import com.example.busbooking.security.CurrentUserLoader;
 import com.example.busbooking.security.JwtProperties;
 import com.example.busbooking.security.JwtService;
@@ -23,7 +24,9 @@ public class AuthConfig {
     }
 
     @Bean
-    public CurrentUserLoader currentUserLoader(UserRepository users) { return new CurrentUserLoader(users); }
+    public CurrentUserLoader currentUserLoader(UserRepository users, AppCacheClient cache) {
+        return new CurrentUserLoader(users, cache);
+    }
 
     @Bean
     public AuthService authService(UserRepository users, RoleRepository roles, PasswordHasher passwords,

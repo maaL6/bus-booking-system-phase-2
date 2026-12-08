@@ -1,5 +1,8 @@
 # Test defaults, layered over src/main/resources/application.yaml (classpath:/config/ wins).
 gateway:
+  backend:
+    # Off by default so single-stub tests never receive /actuator/health/readiness probes.
+    health-check-enabled: false
   rate-limit:
     # Off for every test class that needs no Redis; the rate-limit test classes switch it on.
     enabled: false

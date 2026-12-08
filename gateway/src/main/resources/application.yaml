@@ -1,5 +1,6 @@
 server:
   port: ${GATEWAY_PORT:8080}
+  shutdown: graceful
   # Client addresses come from the TCP connection only; never trust forwarding headers sent by
   # clients. Set explicitly because Boot would switch to NATIVE when it detects a cloud platform.
   forward-headers-strategy: none
@@ -15,6 +16,8 @@ server:
 spring:
   application:
     name: busbooking-gateway
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
   data:
     redis:
       # Redis for the edge rate limit only (docs/09-api-gateway.md). The password is never logged.
@@ -51,6 +54,12 @@ spring:
           # Allow-list: anything not matched here is a 404 that never reaches the backend.
           # Route IDs are a contract (JWT and rate-limit filters attach by ID). Response timeouts
           # are per route (metadata.response-timeout, milliseconds). No retries, no circuit breaker.
+          # Each response timeout must exceed the backend's worst case for that route plus 1 s, so an
+          # overloaded backend's own 503 SERVICE_BUSY reaches the client instead of a gateway 504. The
+          # worst case comes from the backend's DB pool/statement timeouts, Redis timeouts, BCrypt bulkhead
+          # and booking retry window (src/main/resources/application.properties); RouteTimeoutBudgetTest
+          # computes it and fails when a value here or there drifts (docs/09-api-gateway.md, section 9.2).
+          # A GET failover attempt gets a fresh timeout of its own.
           # The "docs" route is defined in GatewayApplication and exists only when gateway.docs-enabled=true.
           # RequireJwt (protected routes) comes after them so 413 and 415 are decided before the token.
           # EdgeRateLimit=<key>, <replenishRate>, <burstCapacity>, <requestedTokens> comes last: only
@@ -66,7 +75,9 @@ spring:
                 - MaxBodySize=0
                 - EdgeRateLimit=ip, 20, 40, 1
               metadata:
-                response-timeout: 3000
+                response-timeout: 6000
+                # Served by the read pool when gateway.backend.read-uris is set (see BackendPools).
+                backend-pool: read
             - id: auth-register
               uri: ${gateway.backend-uri}
               predicates:
@@ -122,7 +133,7 @@ spring:
                 - RequireJwt
                 - EdgeRateLimit=user, 10, 20, 1
               metadata:
-                response-timeout: 3000
+                response-timeout: 6000
             - id: self-update
               uri: ${gateway.backend-uri}
               predicates:
@@ -134,7 +145,7 @@ spring:
                 - RequireJwt
                 - EdgeRateLimit=user, 10, 20, 1
               metadata:
-                response-timeout: 3000
+                response-timeout: 7000
             - id: booking-create
               uri: ${gateway.backend-uri}
               predicates:
@@ -146,7 +157,7 @@ spring:
                 - RequireJwt
                 - EdgeRateLimit=user, 1, 10, 2
               metadata:
-                response-timeout: 5000
+                response-timeout: 8000
             - id: booking-read-cancel
               uri: ${gateway.backend-uri}
               predicates:
@@ -158,7 +169,7 @@ spring:
                 - RequireJwt
                 - EdgeRateLimit=user, 10, 20, 1
               metadata:
-                response-timeout: 5000
+                response-timeout: 8000
             - id: admin
               uri: ${gateway.backend-uri}
               predicates:
@@ -173,13 +184,25 @@ spring:
                 - RequireJwt
                 - EdgeRateLimit=user, 20, 40, 1
               metadata:
-                response-timeout: 5000
+                response-timeout: 8000
 
 gateway:
   # Longest silence allowed while reading a backend response, headers or body (a stalled body is cut).
   upstream-read-idle-timeout: 30s
   backend-uri: ${BACKEND_URI:http://localhost:8085}
+  backend:
+    # Comma-separated instances of the read pool (routes with metadata backend-pool: read). Empty: one
+    # pool serves every route.
+    read-uris: ${BACKEND_READ_URIS:}
+    refresh-interval: ${BACKEND_REFRESH_INTERVAL:2s}
+    health-check-enabled: ${BACKEND_HEALTH_CHECK_ENABLED:true}
+    health-check-timeout: ${BACKEND_HEALTH_CHECK_TIMEOUT:1s}
+    unhealthy-cooldown: ${BACKEND_UNHEALTHY_COOLDOWN:5s}
+    max-get-attempts: ${BACKEND_MAX_GET_ATTEMPTS:3}
   docs-enabled: ${GATEWAY_DOCS_ENABLED:false}
+  # true: the edge port accepts only connections that start with a PROXY protocol header and takes the
+  # client address from it. For a gateway behind a TCP load balancer that nothing else can bypass.
+  proxy-protocol: ${GATEWAY_PROXY_PROTOCOL:false}
   rate-limit:
     # Off: EdgeRateLimit lets every request through and Redis is never contacted.
     enabled: ${GATEWAY_RATE_LIMIT_ENABLED:true}

@@ -1,6 +1,7 @@
 package com.example.busbooking.data.adapter;
 
 import com.example.busbooking.business.port.repository.TripRepository;
+import com.example.busbooking.cache.AppCacheClient;
 import com.example.busbooking.data.entity.TripEntity;
 import com.example.busbooking.data.mapper.TripPersistenceMapper;
 import com.example.busbooking.data.repository.SpringDataTripRepository;
@@ -8,6 +9,7 @@ import com.example.busbooking.data.repository.TripSearchRow;
 import com.example.busbooking.domain.model.Trip;
 import com.example.busbooking.business.paging.PageQuery;
 import com.example.busbooking.business.paging.PageResult;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
@@ -27,12 +29,22 @@ public class TripRepositoryAdapter implements TripRepository {
 
     private final SpringDataTripRepository springDataTripRepository;
     private final TripPersistenceMapper tripPersistenceMapper;
+    private final AppCacheClient cache;
 
     public TripRepositoryAdapter(
             SpringDataTripRepository springDataTripRepository,
             TripPersistenceMapper tripPersistenceMapper) {
+        this(springDataTripRepository, tripPersistenceMapper, AppCacheClient.noop());
+    }
+
+    @Autowired
+    public TripRepositoryAdapter(
+            SpringDataTripRepository springDataTripRepository,
+            TripPersistenceMapper tripPersistenceMapper,
+            AppCacheClient cache) {
         this.springDataTripRepository = springDataTripRepository;
         this.tripPersistenceMapper = tripPersistenceMapper;
+        this.cache = cache;
     }
 
     @Override
@@ -54,7 +66,9 @@ public class TripRepositoryAdapter implements TripRepository {
         // Scalar foreign keys own these columns. Refresh only this trip after flushing so read-only
         // route/vehicle associations reflect changed IDs, without clearing other pending work.
         entityManager.refresh(entity);
-        return tripPersistenceMapper.toDomain(entity);
+        Trip saved = tripPersistenceMapper.toDomain(entity);
+        cache.afterCommitInvalidateTrip(saved.getId());
+        return saved;
     }
 
     @Override
@@ -120,7 +134,11 @@ public class TripRepositoryAdapter implements TripRepository {
                 .setParameter("tripId", tripId)
                 .setParameter("departsAfter", departsAfter)
                 .getResultList();
-        return prices.stream().findFirst().map(BigDecimal.class::cast);
+        Optional<BigDecimal> price = prices.stream().findFirst().map(BigDecimal.class::cast);
+        if (price.isPresent()) {
+            cache.afterCommitInvalidateTripSeats(tripId);
+        }
+        return price;
     }
 
     // Correlated subquery, not UPDATE ... FROM vehicles: if an admin changes the trip's vehicle while this
@@ -128,7 +146,7 @@ public class TripRepositoryAdapter implements TripRepository {
     // vehicle row; the subquery is evaluated against the rechecked trip row instead.
     @Override
     public boolean releaseSeats(Long tripId, int quantity) {
-        return entityManager.createNativeQuery("""
+        boolean released = entityManager.createNativeQuery("""
                 UPDATE trips t
                    SET available_seats = t.available_seats + :qty
                  WHERE t.id = :tripId
@@ -137,5 +155,9 @@ public class TripRepositoryAdapter implements TripRepository {
                 .setParameter("qty", quantity)
                 .setParameter("tripId", tripId)
                 .executeUpdate() == 1;
+        if (released) {
+            cache.afterCommitInvalidateTripSeats(tripId);
+        }
+        return released;
     }
 }
