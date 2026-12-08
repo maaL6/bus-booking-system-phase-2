@@ -12,6 +12,10 @@ on:
         description: Commit SHA trên nhánh security (để trống để dùng đầu nhánh)
         required: false
         type: string
+      defensive_only:
+        description: Chỉ chạy regression, Passive DAST và SAST
+        type: boolean
+        default: false
   push:
     branches: [security]
 
@@ -91,6 +95,7 @@ jobs:
           retention-days: 7
   active-scan:
     needs: revision
+    if: ${{ !inputs.defensive_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
