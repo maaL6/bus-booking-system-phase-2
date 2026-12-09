@@ -95,6 +95,10 @@ final class RedisAppCacheClient implements AppCacheClient, AutoCloseable {
     }
 
     /** Called by Spring when the bean is destroyed (the bean is {@link AutoCloseable}). */
+    final AppCacheCircuitBreaker.State circuitState() {
+        return circuitBreaker.state();
+    }
+
     @Override
     public void close() {
         backgroundInvalidations.close();

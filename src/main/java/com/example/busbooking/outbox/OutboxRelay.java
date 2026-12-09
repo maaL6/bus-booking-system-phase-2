@@ -48,8 +48,20 @@ public class OutboxRelay {
     private final int batchSize;
     private final int leaseSeconds;
     private final int maxAttempts;
+    private final String routingKey;
     /** Upper bound for one row: the send (connect) plus the confirm wait, each up to the confirm timeout. */
     private final long rowBudgetMs;
+
+    public OutboxRelay(
+            JdbcTemplate jdbc,
+            PlatformTransactionManager transactionManager,
+            ConfirmedRabbitPublisher publisher,
+            ObjectMapper json,
+            int batchSize,
+            int leaseSeconds,
+            int maxAttempts) {
+        this(jdbc, transactionManager, publisher, json, batchSize, leaseSeconds, maxAttempts, false);
+    }
 
     @Autowired
     public OutboxRelay(
@@ -59,7 +71,8 @@ public class OutboxRelay {
             ObjectMapper json,
             @Value("${app.outbox.relay.batch-size:20}") int batchSize,
             @Value("${app.outbox.relay.lease-seconds:30}") int leaseSeconds,
-            @Value("${app.outbox.relay.max-attempts:20}") int maxAttempts) {
+            @Value("${app.outbox.relay.max-attempts:20}") int maxAttempts,
+            @Value("${app.rabbitmq.quorum-queues:false}") boolean quorumQueues) {
         this.jdbc = Objects.requireNonNull(jdbc, "jdbc");
         this.transactionTemplate = new TransactionTemplate(Objects.requireNonNull(transactionManager, "transactionManager"));
         this.publisher = Objects.requireNonNull(publisher, "publisher");
@@ -67,6 +80,7 @@ public class OutboxRelay {
         this.batchSize = Math.max(1, batchSize);
         this.leaseSeconds = Math.max(5, leaseSeconds);
         this.maxAttempts = Math.max(1, maxAttempts);
+        this.routingKey = quorumQueues ? RabbitOutboxConfig.QUORUM_ROUTING_KEY : RabbitOutboxConfig.ROUTING_KEY;
         this.rowBudgetMs = 2 * publisher.confirmTimeout().toMillis();
         if (rowBudgetMs + LEASE_SAFETY_MS > this.leaseSeconds * 1000L) {
             throw new IllegalArgumentException("app.outbox.relay.lease-seconds (" + this.leaseSeconds
@@ -142,7 +156,7 @@ public class OutboxRelay {
                 .setMessageId("outbox-" + row.id())
                 .build();
         try {
-            publisher.publish(RabbitOutboxConfig.EXCHANGE, RabbitOutboxConfig.ROUTING_KEY, amqpMessage);
+            publisher.publish(RabbitOutboxConfig.EXCHANGE, routingKey, amqpMessage);
         } catch (RuntimeException publishError) {
             recordPublishFailure(row.id(), publishError);
             return false;

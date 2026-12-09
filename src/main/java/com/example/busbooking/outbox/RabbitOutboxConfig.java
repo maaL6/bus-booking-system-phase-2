@@ -43,6 +43,15 @@ public class RabbitOutboxConfig {
     public static final String DLQ_QUEUE = "busbooking.verification.dlq";
     public static final String DLQ_ROUTING_KEY = "verification.dlq";
 
+    public static final String QUORUM_QUEUE = "busbooking.verification.quorum.queue";
+    public static final String QUORUM_ROUTING_KEY = "verification.email.quorum";
+    public static final String QUORUM_RETRY_QUEUE = "busbooking.verification.quorum.retry.queue";
+    public static final String QUORUM_RETRY_ROUTING_KEY = "verification.retry.quorum";
+    public static final String QUORUM_SLOW_RETRY_QUEUE = "busbooking.verification.quorum.retry.slow.queue";
+    public static final String QUORUM_SLOW_RETRY_ROUTING_KEY = "verification.retry.slow.quorum";
+    public static final String QUORUM_DLQ_QUEUE = "busbooking.verification.quorum.dlq";
+    public static final String QUORUM_DLQ_ROUTING_KEY = "verification.dlq.quorum";
+
     static final String RELAY_OR_WORKER = "${app.outbox.relay.enabled:false} or ${app.worker.enabled:false}";
 
     @Bean
@@ -56,9 +65,41 @@ public class RabbitOutboxConfig {
 
     @Bean
     @ConditionalOnExpression(RELAY_OR_WORKER)
-    public Declarables verificationRabbitDeclarables() {
+    public Declarables verificationRabbitDeclarables(
+            @Value("${app.rabbitmq.quorum-queues:false}") boolean quorumQueues) {
         DirectExchange exchange = new DirectExchange(EXCHANGE, true, false);
         DirectExchange dlx = new DirectExchange(DLX_EXCHANGE, true, false);
+
+        if (quorumQueues) {
+            // Raft-replicated quorum queues on new queue names so existing classic queues never hit PRECONDITION_FAILED.
+            Queue mainQueue = QueueBuilder.durable(QUORUM_QUEUE)
+                    .quorum()
+                    .deadLetterExchange(DLX_EXCHANGE)
+                    .deadLetterRoutingKey(QUORUM_DLQ_ROUTING_KEY)
+                    .withArgument("x-dead-letter-strategy", "at-least-once")
+                    .build();
+            Queue retryQueue = QueueBuilder.durable(QUORUM_RETRY_QUEUE)
+                    .quorum()
+                    .deadLetterExchange(EXCHANGE)
+                    .deadLetterRoutingKey(QUORUM_ROUTING_KEY)
+                    .withArgument("x-dead-letter-strategy", "at-least-once")
+                    .build();
+            Queue slowRetryQueue = QueueBuilder.durable(QUORUM_SLOW_RETRY_QUEUE)
+                    .quorum()
+                    .deadLetterExchange(EXCHANGE)
+                    .deadLetterRoutingKey(QUORUM_ROUTING_KEY)
+                    .withArgument("x-dead-letter-strategy", "at-least-once")
+                    .build();
+            Queue dlq = QueueBuilder.durable(QUORUM_DLQ_QUEUE)
+                    .quorum()
+                    .build();
+
+            return new Declarables(exchange, dlx, mainQueue, retryQueue, slowRetryQueue, dlq,
+                    BindingBuilder.bind(mainQueue).to(exchange).with(QUORUM_ROUTING_KEY),
+                    BindingBuilder.bind(retryQueue).to(exchange).with(QUORUM_RETRY_ROUTING_KEY),
+                    BindingBuilder.bind(slowRetryQueue).to(exchange).with(QUORUM_SLOW_RETRY_ROUTING_KEY),
+                    BindingBuilder.bind(dlq).to(dlx).with(QUORUM_DLQ_ROUTING_KEY));
+        }
 
         Queue mainQueue = QueueBuilder.durable(QUEUE)
                 .deadLetterExchange(DLX_EXCHANGE)

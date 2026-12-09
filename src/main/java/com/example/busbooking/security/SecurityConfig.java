@@ -6,6 +6,7 @@ import com.example.busbooking.security.ratelimit.*;
 import jakarta.servlet.DispatcherType;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.*;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -42,6 +43,7 @@ public class SecurityConfig {
     }
 
     @Bean
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
     public SecurityFilterChain apiSecurity(HttpSecurity http, JwtService jwt, CurrentUserLoader users,
             ApiErrorWriter errors, AuthRateLimiter limiter,
             @Value("${springdoc.api-docs.enabled:false}") boolean docsEnabled,
@@ -95,6 +97,9 @@ public class SecurityConfig {
                     access.requestMatchers("/api/admin/**").hasAnyRole("ADMIN", "SUPER_ADMIN");
                     // Only health is exposed (management.endpoints.web.exposure.include); the rest stays denied.
                     access.requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll();
+                    // Exists only when MANAGEMENT_EXPOSURE includes prometheus (internal networks only:
+                    // the gateway's allow-list never routes /actuator/**). Aggregate counters, no PII.
+                    access.requestMatchers(HttpMethod.GET, "/actuator/prometheus").permitAll();
                     if (docsEnabled) {
                         access.requestMatchers(HttpMethod.GET, "/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs", "/v3/api-docs/**").permitAll();
                     }

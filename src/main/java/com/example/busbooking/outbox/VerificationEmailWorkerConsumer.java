@@ -57,6 +57,21 @@ public class VerificationEmailWorkerConsumer {
     private final int fastRetries;
     private final long retryDelayMs;
     private final long slowRetryDelayMs;
+    private final String retryRoutingKey;
+    private final String slowRetryRoutingKey;
+
+    public VerificationEmailWorkerConsumer(
+            OutboxOtpSealer sealer,
+            EmailVerificationSender sender,
+            ConfirmedRabbitPublisher publisher,
+            ObjectMapper json,
+            Clock clock,
+            int maxDeliveryRetries,
+            int fastRetries,
+            long retryDelayMs,
+            long slowRetryDelayMs) {
+        this(sealer, sender, publisher, json, clock, maxDeliveryRetries, fastRetries, retryDelayMs, slowRetryDelayMs, false);
+    }
 
     @Autowired
     public VerificationEmailWorkerConsumer(
@@ -68,7 +83,8 @@ public class VerificationEmailWorkerConsumer {
             @Value("${app.worker.max-delivery-retries:60}") int maxDeliveryRetries,
             @Value("${app.worker.fast-retries:5}") int fastRetries,
             @Value("${app.worker.retry-delay-ms:2000}") long retryDelayMs,
-            @Value("${app.worker.slow-retry-delay-ms:15000}") long slowRetryDelayMs) {
+            @Value("${app.worker.slow-retry-delay-ms:15000}") long slowRetryDelayMs,
+            @Value("${app.rabbitmq.quorum-queues:false}") boolean quorumQueues) {
         this.sealer = Objects.requireNonNull(sealer, "sealer");
         this.sender = Objects.requireNonNull(sender, "sender");
         this.publisher = Objects.requireNonNull(publisher, "publisher");
@@ -78,9 +94,14 @@ public class VerificationEmailWorkerConsumer {
         this.fastRetries = Math.max(0, fastRetries);
         this.retryDelayMs = Math.max(100L, retryDelayMs);
         this.slowRetryDelayMs = Math.max(this.retryDelayMs, slowRetryDelayMs);
+        this.retryRoutingKey = quorumQueues
+                ? RabbitOutboxConfig.QUORUM_RETRY_ROUTING_KEY : RabbitOutboxConfig.RETRY_ROUTING_KEY;
+        this.slowRetryRoutingKey = quorumQueues
+                ? RabbitOutboxConfig.QUORUM_SLOW_RETRY_ROUTING_KEY : RabbitOutboxConfig.SLOW_RETRY_ROUTING_KEY;
     }
 
-    @RabbitListener(queues = RabbitOutboxConfig.QUEUE)
+    @RabbitListener(queues = "#{${app.rabbitmq.quorum-queues:false} ? '"
+            + RabbitOutboxConfig.QUORUM_QUEUE + "' : '" + RabbitOutboxConfig.QUEUE + "'}")
     public void handle(Message message) {
         VerificationEmailMessage event;
         String code;
@@ -130,7 +151,7 @@ public class VerificationEmailWorkerConsumer {
         int nextRetry = retryCount + 1;
         boolean slow = retryCount >= fastRetries && remainingMs > slowRetryDelayMs;
         long delayMs = slow ? slowRetryDelayMs : retryDelayMs;
-        String routingKey = slow ? RabbitOutboxConfig.SLOW_RETRY_ROUTING_KEY : RabbitOutboxConfig.RETRY_ROUTING_KEY;
+        String routingKey = slow ? slowRetryRoutingKey : retryRoutingKey;
         log.warn("SMTP unavailable for verification email, scheduling retry: outboxId={} retry={}/{} tier={} delayMs={}",
                 event.outboxId(), nextRetry, maxDeliveryRetries, slow ? "slow" : "fast", delayMs);
         Message retryMessage = MessageBuilder.withBody(message.getBody())

@@ -36,6 +36,7 @@ x-gateway: &gateway
     # Rate limiting at the edge (docs/09-api-gateway.md 9.6). If Redis fails, requests pass (fail-open).
     # Both gateways count in the same Redis, so a client's quota does not double with two gateways.
     GATEWAY_RATE_LIMIT_ENABLED: ${GATEWAY_RATE_LIMIT_ENABLED:-true}
+    GATEWAY_MANAGEMENT_EXPOSURE: ${GATEWAY_MANAGEMENT_EXPOSURE:-health,prometheus}
     REDIS_EDGE_HOST: redis-edge
     REDIS_EDGE_PASSWORD: ${REDIS_EDGE_PASSWORD:?REDIS_EDGE_PASSWORD_required}
     REDIS_EDGE_TIMEOUT_MS: ${REDIS_EDGE_TIMEOUT_MS:-50}
@@ -181,6 +182,31 @@ services:
       timeout: 5s
       retries: 10
 
+  # Dedicated one-shot Flyway migration job. Runs before backend/backend-read/worker start so
+  # horizontally scaled replicas never contend on Flyway locks or slow down readiness.
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: "no"
+    environment:
+      SPRING_PROFILES_ACTIVE: dev,migrate
+      DB_URL: jdbc:postgresql://postgres:5432/busbooking_dev_fresh
+      DB_USERNAME: busbooking_user
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD_required}
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?JWT_PRIVATE_KEY_required}
+      JWT_ISSUER: ${JWT_ISSUER:-busbooking}
+      EMAIL_OTP_SECRET: ${EMAIL_OTP_SECRET:?EMAIL_OTP_SECRET_required}
+      BOOTSTRAP_SUPER_ADMIN_ENABLED: "false"
+      APP_CACHE_ENABLED: "false"
+      MANAGEMENT_EXPOSURE: health
+      JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh"
+    networks:
+      - data
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   backend: &backend
     build:
       context: .
@@ -194,6 +220,7 @@ services:
 
     environment:
       SPRING_PROFILES_ACTIVE: dev
+      FLYWAY_ENABLED: ${FLYWAY_ENABLED:-false}
 
       DB_URL: jdbc:postgresql://postgres:5432/busbooking_dev_fresh
       DB_USERNAME: busbooking_user
@@ -248,6 +275,7 @@ services:
       # On shutdown the replica reports not-ready but keeps serving for this long, so the gateway
       # stops routing to it before the graceful shutdown begins (must fit within stop_grace_period).
       SHUTDOWN_PRESTOP_DELAY_MS: ${SHUTDOWN_PRESTOP_DELAY_MS:-4000}
+      MANAGEMENT_EXPOSURE: ${MANAGEMENT_EXPOSURE:-health,prometheus}
 
       JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh"
 
@@ -258,21 +286,21 @@ services:
     depends_on: &backend-depends-on
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis-app:
         condition: service_started
       mailpit:
         condition: service_started
 
   # The read pool: same image and settings as "backend", reached only through the gateway route
-  # catalog-read. It starts after "backend", which applies the database migrations.
+  # catalog-read. Starts in parallel with "backend" once "migrate" has applied the schema.
   backend-read:
     <<: *backend
     deploy:
       replicas: ${BACKEND_READ_REPLICAS:-2}
     depends_on:
       <<: *backend-depends-on
-      backend:
-        condition: service_healthy
 
   rabbitmq:
     image: rabbitmq:3.13
@@ -339,6 +367,7 @@ services:
 
       BOOTSTRAP_SUPER_ADMIN_ENABLED: "false"
       CORS_ENABLED: "false"
+      MANAGEMENT_EXPOSURE: ${MANAGEMENT_EXPOSURE:-health,prometheus}
       JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Ho_Chi_Minh"
 
     networks:
@@ -347,8 +376,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      backend:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       rabbitmq:
         condition: service_healthy
       mailpit:

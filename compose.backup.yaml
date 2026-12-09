@@ -1,0 +1,43 @@
+# Optional scheduled PostgreSQL backup sidecar (RPO <= BACKUP_INTERVAL_SECONDS, default 3600s):
+#   docker compose -f compose.yaml -f compose.backup.yaml up -d
+
+services:
+  postgres-backup:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGUSER: busbooking_user
+      PGDATABASE: busbooking_dev_fresh
+      PGPASSWORD: ${DB_PASSWORD:?DB_PASSWORD_required}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-3600}
+      BACKUP_KEEP_COUNT: ${BACKUP_KEEP_COUNT:-24}
+    volumes:
+      - busbooking_backups:/backups
+    networks:
+      - data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /backups
+        while true; do
+          stamp=$$(date -u +%Y%m%dT%H%M%SZ)
+          tmp="/backups/$${PGDATABASE}-$${stamp}.dump.tmp"
+          out="/backups/$${PGDATABASE}-$${stamp}.dump"
+          if pg_dump -Fc --no-owner --no-acl -f "$$tmp" && pg_restore --list "$$tmp" >/dev/null; then
+            mv "$$tmp" "$$out"
+            sha256sum "$$out" > "$${out}.sha256"
+            ls -1t /backups/$${PGDATABASE}-*.dump 2>/dev/null | tail -n +$$((BACKUP_KEEP_COUNT + 1)) | xargs -r -I{} rm -f "{}" "{}.sha256"
+          else
+            rm -f "$$tmp"
+          fi
+          sleep "$$BACKUP_INTERVAL_SECONDS"
+        done
+
+volumes:
+  busbooking_backups:

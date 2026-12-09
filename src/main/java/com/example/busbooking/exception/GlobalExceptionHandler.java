@@ -162,6 +162,8 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         var servletRequest = ((ServletWebRequest) request).getRequest();
         log.warn("{}: {} {} rejected by {} bulkhead", DatabaseBusy.CODE,
                 servletRequest.getMethod(), servletRequest.getRequestURI(), error.getBulkhead());
+        io.micrometer.core.instrument.Metrics.counter("busbooking.service.busy", "reason", error.getBulkhead())
+                .increment();
         HttpHeaders headers = new HttpHeaders();
         headers.set(HttpHeaders.RETRY_AFTER, DatabaseBusy.RETRY_AFTER_SECONDS);
         return reply(request, DatabaseBusy.STATUS, DatabaseBusy.CODE, DatabaseBusy.MESSAGE, Map.of(), headers);
@@ -173,6 +175,8 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             // lock_timeout, statement_timeout or an exhausted pool: fail fast and let the client retry.
             var servletRequest = ((ServletWebRequest) request).getRequest();
             DatabaseBusy.warn(log, servletRequest.getMethod(), servletRequest.getRequestURI(), error);
+            io.micrometer.core.instrument.Metrics.counter("busbooking.service.busy", "reason", "database")
+                    .increment();
             HttpHeaders headers = new HttpHeaders();
             headers.set(HttpHeaders.RETRY_AFTER, DatabaseBusy.RETRY_AFTER_SECONDS);
             return reply(request, DatabaseBusy.STATUS, DatabaseBusy.CODE, DatabaseBusy.MESSAGE, Map.of(), headers);

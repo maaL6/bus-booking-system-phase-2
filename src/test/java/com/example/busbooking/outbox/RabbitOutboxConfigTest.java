@@ -91,6 +91,25 @@ class RabbitOutboxConfigTest {
         runner.run(context -> assertThat(context).doesNotHaveBean(ConfirmedRabbitPublisher.class));
     }
 
+    @Test
+    void declaresQuorumQueuesWhenQuorumModeIsEnabled() {
+        runner.withPropertyValues("app.worker.enabled=true", "app.rabbitmq.quorum-queues=true").run(context -> {
+            Map<String, Queue> queues = queues(context.getBean(Declarables.class));
+            assertThat(queues.keySet()).containsExactlyInAnyOrder(
+                    RabbitOutboxConfig.QUORUM_QUEUE,
+                    RabbitOutboxConfig.QUORUM_RETRY_QUEUE,
+                    RabbitOutboxConfig.QUORUM_SLOW_RETRY_QUEUE,
+                    RabbitOutboxConfig.QUORUM_DLQ_QUEUE);
+            assertThat(queues.get(RabbitOutboxConfig.QUORUM_QUEUE).getArguments()).containsAllEntriesOf(Map.of(
+                    "x-queue-type", "quorum",
+                    "x-dead-letter-exchange", RabbitOutboxConfig.DLX_EXCHANGE,
+                    "x-dead-letter-routing-key", RabbitOutboxConfig.QUORUM_DLQ_ROUTING_KEY,
+                    "x-dead-letter-strategy", "at-least-once"));
+            assertThat(queues.get(RabbitOutboxConfig.QUORUM_DLQ_QUEUE).getArguments())
+                    .containsEntry("x-queue-type", "quorum");
+        });
+    }
+
     private static Map<String, Queue> queues(Declarables declarables) {
         return declarables.getDeclarablesByType(Queue.class).stream()
                 .collect(java.util.stream.Collectors.toMap(Queue::getName, q -> q));
