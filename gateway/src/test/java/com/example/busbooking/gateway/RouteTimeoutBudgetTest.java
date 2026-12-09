@@ -58,29 +58,29 @@ class RouteTimeoutBudgetTest {
     static final long BCRYPT_WORK_MS = 1_000;
 
     /** How much of the model each route can use. Every gateway route must be listed here. */
-    record RouteCost(int connectionCheckouts, boolean bcrypt, boolean bookingRetry) { }
+    record RouteCost(int connectionCheckouts, boolean bcrypt, boolean bookingRetry, boolean bookingAdmission) { }
 
     static final Map<String, RouteCost> ROUTE_COSTS = Map.ofEntries(
             // JWT user lookup + one read (trip by id, trip search or locations).
-            Map.entry("catalog-read", new RouteCost(2, false, false)),
+            Map.entry("catalog-read", new RouteCost(2, false, false, false)),
             // JWT lookup + existsByEmail + role lookup + the account/outbox transaction.
-            Map.entry("auth-register", new RouteCost(4, true, false)),
+            Map.entry("auth-register", new RouteCost(4, true, false, false)),
             // JWT lookup + findByEmail.
-            Map.entry("auth-login", new RouteCost(2, true, false)),
-            Map.entry("auth-verify-email", new RouteCost(2, false, false)),
-            Map.entry("auth-resend-verification", new RouteCost(2, false, false)),
+            Map.entry("auth-login", new RouteCost(2, true, false, false)),
+            Map.entry("auth-verify-email", new RouteCost(2, false, false, false)),
+            Map.entry("auth-resend-verification", new RouteCost(2, false, false, false)),
             // JWT lookup + the profile read or the booking history.
-            Map.entry("self-read", new RouteCost(2, false, false)),
+            Map.entry("self-read", new RouteCost(2, false, false, false)),
             // JWT lookup + profile read + profile update.
-            Map.entry("self-update", new RouteCost(3, false, false)),
-            // JWT lookup + the last booking transaction (earlier attempts are inside the retry window).
-            Map.entry("booking-create", new RouteCost(2, false, true)),
+            Map.entry("self-update", new RouteCost(3, false, false, false)),
+            // JWT lookup + per-trip admission wait + the last booking transaction.
+            Map.entry("booking-create", new RouteCost(2, false, true, true)),
             // GET: JWT lookup + read; DELETE (cancel) is retried like create.
-            Map.entry("booking-read-cancel", new RouteCost(2, false, true)),
+            Map.entry("booking-read-cancel", new RouteCost(2, false, true, false)),
             // Role change: JWT lookup + actor + target + the role transaction; other admin calls use fewer.
-            Map.entry("admin", new RouteCost(4, false, false)),
+            Map.entry("admin", new RouteCost(4, false, false, false)),
             // springdoc does not touch the database; only the JWT lookup when a token is sent.
-            Map.entry("docs", new RouteCost(1, false, false)));
+            Map.entry("docs", new RouteCost(1, false, false, false)));
 
     static Map<String, Long> routeTimeouts;
     static Properties backend;
@@ -145,6 +145,9 @@ class RouteTimeoutBudgetTest {
         }
         if (cost.bookingRetry()) {
             total += backendLong("booking.transient-retry.max-elapsed-ms");
+        }
+        if (cost.bookingAdmission()) {
+            total += backendLong("booking.admission.acquire-timeout-ms");
         }
         return total;
     }
