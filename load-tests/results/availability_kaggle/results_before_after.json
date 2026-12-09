@@ -1,0 +1,160 @@
+{
+  "manifest": {
+    "cpu_logical": 4,
+    "lscpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           46 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  4\nOn-line CPU(s) list:                     0-3\nVendor ID:                               GenuineIntel\nModel name:                              Intel(R) Xeon(R) CPU @ 2.20GHz\nCPU family:                              6\nModel:                                   79\nThread(s) per core:                      2\nCore(s) per socket:                      2\nSocket(s):                               1\nStepping:                                0\nBogoMIPS:                                4399.99\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch pti ssbd ibrs ibpb stibp fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat md_clear arch_capabilities\nHypervisor vendor:                       KVM\nVirtualization type:                     full\nL1d cache:                               64 KiB (2 instances)\nL1i cache:                               64 KiB (2 instances)\nL2 cache:                                512 KiB (2 instances)\nL3 cache:                                55 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-3\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Mitigation; Aligned branch/return thunks\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Mitigation; PTE Inversion\nVulnerability Mds:                       Mitigation; Clear CPU buffers; SMT Host state unknown\nVulnerability Meltdown:                  Mitigation; PTI\nVulnerability Mmio stale data:           Vulnerable: Clear CPU buffers attempted, no microcode; SMT Host state unknown\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Not affected\nVulnerability Retbleed:                  Mitigation; IBRS\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; IBRS; IBPB conditional; STIBP conditional; RSB filling; PBRSB-eIBRS Not affected; BHI SW loop, KVM SW loop\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Mitigation; Clear CPU buffers; SMT Host state unknown\nVulnerability Vmscape:                   Not affected",
+    "memory": "total        used        free      shared  buff/cache   available\nMem:           32098        1440       23835           1        7278       30657\nSwap:              0           0           0",
+    "java": "openjdk version \"21.0.13.1\" 2026-11-17 LTS",
+    "k6": "k6 v0.54.0 (commit/baba871c8a, go1.23.1, linux/amd64)",
+    "timestamp_utc": "2026-12-09T17:44:09Z"
+  },
+  "baseline": {
+    "A0": {
+      "total": 301,
+      "2xx": 301,
+      "4xx": 0,
+      "5xx": 0,
+      "conn_err": 0,
+      "availability_pct": 100.0,
+      "p50_ms": 15.07,
+      "p95_ms": 68.19,
+      "p99_ms": 79.47,
+      "max_ms": 86.7
+    },
+    "A1": {
+      "total": 301,
+      "2xx": 132,
+      "4xx": 0,
+      "5xx": 169,
+      "conn_err": 0,
+      "availability_pct": 43.85,
+      "p50_ms": 19.91,
+      "p95_ms": 484.99,
+      "p99_ms": 1006.57,
+      "max_ms": 1121.88,
+      "fault": null
+    },
+    "A2": {
+      "total": 301,
+      "2xx": 199,
+      "4xx": 0,
+      "5xx": 0,
+      "conn_err": 102,
+      "availability_pct": 66.11,
+      "p50_ms": 17.15,
+      "p95_ms": 301.05,
+      "p99_ms": 982.99,
+      "max_ms": 1213.79,
+      "fault": null
+    },
+    "A3": {
+      "status": 503,
+      "latency_ms": 434.6
+    },
+    "S3": {
+      "book_201": 210,
+      "book_409": 390,
+      "book_503": 0,
+      "book_failed_after_retries": 0,
+      "p95_ms": 4175.79
+    }
+  },
+  "upgraded": {
+    "A0": {
+      "total": 301,
+      "2xx": 301,
+      "4xx": 0,
+      "5xx": 0,
+      "conn_err": 0,
+      "availability_pct": 100.0,
+      "p50_ms": 12.21,
+      "p95_ms": 22.73,
+      "p99_ms": 55.17,
+      "max_ms": 68.08
+    },
+    "A1": {
+      "total": 301,
+      "2xx": 301,
+      "4xx": 0,
+      "5xx": 0,
+      "conn_err": 0,
+      "availability_pct": 100.0,
+      "p50_ms": 16.68,
+      "p95_ms": 78.26,
+      "p99_ms": 149.42,
+      "max_ms": 227.08,
+      "fault": null
+    },
+    "A1_Rolling": {
+      "total": 451,
+      "2xx": 451,
+      "4xx": 0,
+      "5xx": 0,
+      "conn_err": 0,
+      "availability_pct": 100.0,
+      "p50_ms": 16.39,
+      "p95_ms": 54.67,
+      "p99_ms": 768.0,
+      "max_ms": 1211.3,
+      "fault": null
+    },
+    "A2": {
+      "total": 300,
+      "2xx": 300,
+      "4xx": 0,
+      "5xx": 0,
+      "conn_err": 0,
+      "availability_pct": 100.0,
+      "p50_ms": 14.57,
+      "p95_ms": 41.35,
+      "p99_ms": 633.4,
+      "max_ms": 1128.82,
+      "fault": null
+    },
+    "A3": {
+      "status": 201,
+      "latency_ms": 1699.6,
+      "otp_delivered_after_recovery": true
+    },
+    "A4_RedisOutage": {
+      "total": 251,
+      "2xx": 251,
+      "4xx": 0,
+      "5xx": 0,
+      "conn_err": 0,
+      "availability_pct": 100.0,
+      "p50_ms": 13.9,
+      "p95_ms": 62.94,
+      "p99_ms": 156.29,
+      "max_ms": 282.55,
+      "fault": {
+        "prom_cb_observed": true
+      }
+    },
+    "A6_BackupRestore": {
+      "verify_restore_seconds": 26.87
+    },
+    "S3": {
+      "book_201": 210,
+      "book_409": 390,
+      "book_503": 546,
+      "book_failed_after_retries": 0,
+      "p95_ms": 3367.04
+    },
+    "A5_PGFailover": {
+      "total": 301,
+      "2xx": 301,
+      "4xx": 0,
+      "5xx": 0,
+      "conn_err": 0,
+      "availability_pct": 100.0,
+      "p50_ms": 8.91,
+      "p95_ms": 28.0,
+      "p99_ms": 45.51,
+      "max_ms": 73.74,
+      "fault": {
+        "promote_ms": 1513.6
+      },
+      "write_after_failover_status": 201
+    }
+  }
+}

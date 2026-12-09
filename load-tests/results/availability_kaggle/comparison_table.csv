@@ -1,0 +1,8 @@
+Metric,Baseline (f75202b),Upgraded (availability)
+A0 Steady Read Availability (%),100.0,100.0
+A0 p95 Latency (ms),68.19,22.73
+A1 Backend Restart Availability (%),43.85,100.0
+A2 Gateway Restart Availability (%),66.11,100.0
+A3 SMTP Down Register HTTP Status,503.0,201.0
+S3 Contention Failed After Retries,0.0,0.0
+S3 Contention 503 Count,0.0,546.0
