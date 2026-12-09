@@ -21,4 +21,4 @@ if [[ ! -s "$PGDATA/PG_VERSION" ]]; then
     chmod 0700 "$PGDATA"
 fi
 
-exec docker-entrypoint.sh postgres -c hot_standby=on
+exec docker-entrypoint.sh postgres -c hot_standby=on -c max_connections="${PG_MAX_CONNECTIONS:-300}"

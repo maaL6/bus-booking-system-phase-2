@@ -54,6 +54,7 @@ services:
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=7d
     networks:
+      - edge
       - gw
       - app
       - data
@@ -78,6 +79,7 @@ services:
         read_only: true
       - busbooking_grafana_data:/var/lib/grafana
     networks:
+      - edge
       - data
     depends_on:
       - prometheus
