@@ -134,6 +134,7 @@ public class TripService {
         );
     }
 
+    @Transactional(readOnly = true)
     public Trip getTripById(Long tripId) {
         return tripRepository.findById(tripId)
                 .orElseThrow(() ->
