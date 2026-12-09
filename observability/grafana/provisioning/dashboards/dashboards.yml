@@ -1,0 +1,10 @@
+apiVersion: 1
+providers:
+  - name: busbooking
+    orgId: 1
+    folder: BusBooking
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /var/lib/grafana/dashboards

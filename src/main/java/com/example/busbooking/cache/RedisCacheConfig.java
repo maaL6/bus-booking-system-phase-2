@@ -1,6 +1,8 @@
 package com.example.busbooking.cache;
 
 import io.lettuce.core.ClientOptions.DisconnectedBehavior;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.binder.MeterBinder;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.data.redis.autoconfigure.LettuceClientOptionsBuilderCustomizer;
@@ -34,5 +36,17 @@ public class RedisCacheConfig {
                 redisProvider.getObject(),
                 objectMapperProvider.getObject(),
                 properties);
+    }
+
+    @Bean
+    public MeterBinder appCacheMetrics(AppCacheClient client) {
+        return registry -> Gauge.builder("busbooking.cache.circuit.state", client,
+                        c -> c instanceof RedisAppCacheClient redisClient ? switch (redisClient.circuitState()) {
+                            case CLOSED -> 0;
+                            case HALF_OPEN -> 1;
+                            case OPEN -> 2;
+                        } : 0)
+                .description("redis-app circuit breaker state: 0 closed, 1 half-open, 2 open")
+                .register(registry);
     }
 }

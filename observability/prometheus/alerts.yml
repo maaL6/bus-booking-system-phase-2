@@ -1,0 +1,115 @@
+groups:
+  - name: busbooking_slo
+    rules:
+      # Availability SLO: 99.9% of gateway-handled requests must not return 5xx (excluding 503 rate-limited? no, 5xx is server error).
+      # Error budget over 30d = 0.1%. Fast burn (14.4x) over 5m/1h; slow burn (3x) over 30m/6h.
+      - record: job:gateway_http_5xx_ratio:rate5m
+        expr: |
+          sum(rate(http_server_requests_seconds_count{application="busbooking-gateway",status=~"5.."}[5m]))
+          /
+          clamp_min(sum(rate(http_server_requests_seconds_count{application="busbooking-gateway"}[5m])), 1e-9)
+
+      - record: job:gateway_http_5xx_ratio:rate1h
+        expr: |
+          sum(rate(http_server_requests_seconds_count{application="busbooking-gateway",status=~"5.."}[1h]))
+          /
+          clamp_min(sum(rate(http_server_requests_seconds_count{application="busbooking-gateway"}[1h])), 1e-9)
+
+      - alert: AvailabilitySLOFastBurn
+        expr: |
+          job:gateway_http_5xx_ratio:rate5m > 0.0144
+          and
+          job:gateway_http_5xx_ratio:rate1h > 0.0144
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Gateway 5xx rate burning >14.4x of 99.9% availability budget"
+          description: "5m error ratio={{ $value | humanizePercentage }}."
+
+      - alert: AvailabilitySLOSlowBurn
+        expr: |
+          sum(rate(http_server_requests_seconds_count{application="busbooking-gateway",status=~"5.."}[30m]))
+          / clamp_min(sum(rate(http_server_requests_seconds_count{application="busbooking-gateway"}[30m])), 1e-9) > 0.003
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gateway 5xx rate burning >3x of 99.9% availability budget"
+
+      - alert: GatewayLatencySLOBreach
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(http_server_requests_seconds_bucket{application="busbooking-gateway"}[5m]))
+          ) > 0.300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gateway p95 latency exceeds 300 ms SLO"
+
+  - name: busbooking_resilience
+    rules:
+      - alert: GatewayUpstreamPoolEmpty
+        expr: gateway_upstream_pool_healthy == 0
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Gateway upstream pool {{ $labels.pool }} has 0 healthy instances"
+
+      - alert: GatewayUpstreamPoolDegraded
+        expr: gateway_upstream_pool_healthy < gateway_upstream_pool_total
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gateway upstream pool {{ $labels.pool }} has unhealthy replicas"
+
+      - alert: OutboxDeadEventsDetected
+        expr: max(busbooking_outbox_dead) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Outbox relay gave up on {{ $value }} events (status=DEAD)"
+
+      - alert: OutboxPendingOldestAgeHigh
+        expr: max(busbooking_outbox_oldest_pending_age_seconds) > 30
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Oldest PENDING outbox row has waited {{ $value }}s (>30s)"
+
+      - alert: AppCacheCircuitBreakerOpen
+        expr: max by (instance) (busbooking_cache_circuit_state) == 2
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "redis-app circuit breaker is OPEN on {{ $labels.instance }} (failing open to PostgreSQL)"
+
+      - alert: HikariConnectionsPending
+        expr: max by (instance) (hikaricp_connections_pending) > 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Threads waiting for PostgreSQL connections on {{ $labels.instance }}"
+
+      - alert: ServiceBusySpike
+        expr: sum by (reason) (rate(busbooking_service_busy_total[1m])) > 1
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Fast-fail 503 SERVICE_BUSY spike (reason={{ $labels.reason }})"
+
+      - alert: EdgeLoadBalancerDownGateways
+        expr: sum(haproxy_backend_active_servers{proxy="http"}) < 2
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "HAProxy edge-lb sees fewer than 2 active gateway instances"

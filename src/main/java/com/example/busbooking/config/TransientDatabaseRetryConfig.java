@@ -82,6 +82,11 @@ public class TransientDatabaseRetryConfig {
                         throw error;
                     }
                     attempt++;
+                    io.micrometer.core.instrument.Metrics.counter(
+                                    "busbooking.db.transient.retry",
+                                    "method", invocation.getMethod().getName(),
+                                    "sqlstate", reason)
+                            .increment();
                     log.warn("Transient database conflict on BookingService.{} (attempt {}/{}), retrying in {} ms: {}",
                             invocation.getMethod().getName(), attempt, maxRetries, delayMs, reason);
                     if (delayMs > 0) {

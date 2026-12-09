@@ -1,0 +1,87 @@
+# Optional observability stack:
+#   docker compose -f compose.yaml -f compose.observability.yaml up -d
+# Publishes Prometheus (:9090) and Grafana (:3000) locally without altering compose.yaml's single-port edge contract.
+
+services:
+  rabbitmq:
+    command:
+      - sh
+      - -c
+      - rabbitmq-plugins enable --offline rabbitmq_prometheus && exec docker-entrypoint.sh rabbitmq-server
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.16.0
+    restart: unless-stopped
+    environment:
+      DATA_SOURCE_URI: postgres:5432/busbooking_dev_fresh?sslmode=disable
+      DATA_SOURCE_USER: busbooking_user
+      DATA_SOURCE_PASS: ${DB_PASSWORD:?DB_PASSWORD_required}
+    networks:
+      - data
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.66.0-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_ADDR: redis://redis-app:6379
+      REDIS_PASSWORD: ${REDIS_APP_PASSWORD:?REDIS_APP_PASSWORD_required}
+    networks:
+      - data
+    depends_on:
+      redis-app:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - type: bind
+        source: ./observability/prometheus/prometheus.yml
+        target: /etc/prometheus/prometheus.yml
+        read_only: true
+      - type: bind
+        source: ./observability/prometheus/alerts.yml
+        target: /etc/prometheus/alerts.yml
+        read_only: true
+      - busbooking_prometheus_data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    networks:
+      - gw
+      - app
+      - data
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - type: bind
+        source: ./observability/grafana/provisioning
+        target: /etc/grafana/provisioning
+        read_only: true
+      - type: bind
+        source: ./observability/grafana/dashboards
+        target: /var/lib/grafana/dashboards
+        read_only: true
+      - busbooking_grafana_data:/var/lib/grafana
+    networks:
+      - data
+    depends_on:
+      - prometheus
+
+volumes:
+  busbooking_prometheus_data:
+  busbooking_grafana_data:
