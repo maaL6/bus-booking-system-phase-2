@@ -50,6 +50,18 @@ public class BackendRegistry implements DisposableBean {
     private static final Logger log = LoggerFactory.getLogger(BackendRegistry.class);
     private static final String READINESS_PATH = "/actuator/health/readiness";
 
+    public enum CircuitState {
+        CLOSED,
+        OPEN,
+        HALF_OPEN
+    }
+
+    private enum CandidateDecision {
+        ALLOWED,
+        UNAVAILABLE,
+        CIRCUIT_BLOCKED
+    }
+
     private final List<URI> seedUris;
     private final BackendProperties properties;
     private final Clock clock;
@@ -114,47 +126,105 @@ public class BackendRegistry implements DisposableBean {
         if (current.isEmpty()) {
             return List.of();
         }
+        Instant now = clock.instant();
         if (current.size() == 1) {
-            return current;
+            URI sole = current.getFirst();
+            InstanceState state = states.get(sole);
+            if (state == null) {
+                return current;
+            }
+            CandidateDecision decision = state.tryAcquire(now, properties.isCircuitBreakerEnabled(), true);
+            return decision == CandidateDecision.CIRCUIT_BLOCKED ? List.of() : current;
         }
         int size = current.size();
         int start = Math.floorMod(roundRobin.getAndIncrement(), size);
-        Instant now = clock.instant();
         List<URI> available = new ArrayList<>(size);
         List<URI> rotatedAll = new ArrayList<>(size);
+        boolean anyCircuitBlocked = false;
         for (int i = 0; i < size; i++) {
             URI candidate = current.get((start + i) % size);
             rotatedAll.add(candidate);
             InstanceState state = states.get(candidate);
-            if (state == null || state.isAvailable(now)) {
+            if (state == null) {
                 available.add(candidate);
+                continue;
+            }
+            // Only grant a HALF_OPEN probe as the very first candidate so it is always attempted immediately.
+            boolean mayProbe = available.isEmpty();
+            CandidateDecision decision = state.tryAcquire(now, properties.isCircuitBreakerEnabled(), mayProbe);
+            if (decision == CandidateDecision.ALLOWED) {
+                available.add(candidate);
+            } else if (decision == CandidateDecision.CIRCUIT_BLOCKED) {
+                anyCircuitBlocked = true;
             }
         }
-        List<URI> ordered = available.isEmpty() ? rotatedAll : available;
-        if (!allowRetry) {
-            return List.of(ordered.getFirst());
+        if (available.isEmpty()) {
+            if (anyCircuitBlocked) {
+                return List.of();
+            }
+            if (!allowRetry) {
+                return List.of(rotatedAll.getFirst());
+            }
+            int limit = Math.min(rotatedAll.size(), properties.getMaxGetAttempts());
+            return List.copyOf(rotatedAll.subList(0, limit));
         }
-        int limit = Math.min(ordered.size(), properties.getMaxGetAttempts());
-        return List.copyOf(ordered.subList(0, limit));
+        if (!allowRetry) {
+            return List.of(available.getFirst());
+        }
+        int limit = Math.min(available.size(), properties.getMaxGetAttempts());
+        return List.copyOf(available.subList(0, limit));
     }
 
-    /** Marks a backend instance temporarily unhealthy after a transport-level failure. */
+    /** Records a successful upstream exchange (response headers received), closing any HALF_OPEN probe. */
+    public void recordSuccess(URI baseUri) {
+        InstanceState state = states.get(baseUri);
+        if (state != null) {
+            state.onSuccess(baseUri);
+        }
+    }
+
+    /** Marks a backend instance temporarily unhealthy after a transport-level failure and feeds its circuit breaker. */
     public void markUnhealthy(URI baseUri) {
+        Instant now = clock.instant();
         InstanceState state = states.computeIfAbsent(baseUri, ignored -> new InstanceState(true));
-        state.cooldownUntil = clock.instant().plus(properties.getUnhealthyCooldown());
+        state.onTransportFailure(baseUri, now, properties);
     }
 
-    /** Resets health and cooldown state for all instances (intended for test isolation). */
+    /** Records an upstream timeout failure against the instance's circuit breaker without marking readiness down. */
+    public void recordTimeoutFailure(URI baseUri) {
+        Instant now = clock.instant();
+        InstanceState state = states.computeIfAbsent(baseUri, ignored -> new InstanceState(true));
+        state.onCircuitFailure(baseUri, now, properties);
+    }
+
+    /** Returns the current circuit state for an instance (CLOSED if unknown). */
+    public CircuitState circuitState(URI baseUri) {
+        InstanceState state = states.get(baseUri);
+        return state == null ? CircuitState.CLOSED : state.circuitState;
+    }
+
+    /** Resets health, cooldown and circuit-breaker state for all instances (intended for test isolation). */
     public void resetStates() {
-        states.values().forEach(state -> {
-            state.probeHealthy = true;
-            state.cooldownUntil = Instant.MIN;
-        });
+        states.values().forEach(InstanceState::reset);
     }
 
     /** Current resolved backend instances (snapshot). */
     public List<URI> instances() {
         return instances;
+    }
+
+    /** Count of resolved instances currently eligible for routing (readiness UP and not in cooldown). */
+    public long healthyInstanceCount() {
+        List<URI> current = this.instances;
+        Instant now = clock.instant();
+        long healthy = 0;
+        for (URI uri : current) {
+            InstanceState state = states.get(uri);
+            if (state == null || state.isAvailable(now)) {
+                healthy++;
+            }
+        }
+        return healthy;
     }
 
     /** Refreshes the instance list from DNS (package-private for tests). */
@@ -347,13 +417,95 @@ public class BackendRegistry implements DisposableBean {
     private static final class InstanceState {
         volatile boolean probeHealthy;
         volatile Instant cooldownUntil = Instant.MIN;
+        volatile CircuitState circuitState = CircuitState.CLOSED;
+        int consecutiveFailures;
+        Instant circuitOpenUntil = Instant.MIN;
+        boolean halfOpenProbeInFlight;
 
         InstanceState(boolean probeHealthy) {
             this.probeHealthy = probeHealthy;
         }
 
-        boolean isAvailable(Instant now) {
-            return probeHealthy && !now.isBefore(cooldownUntil);
+        synchronized boolean isAvailable(Instant now) {
+            if (!probeHealthy || now.isBefore(cooldownUntil)) {
+                return false;
+            }
+            return circuitState == CircuitState.CLOSED
+                    || (circuitState == CircuitState.OPEN && !now.isBefore(circuitOpenUntil));
+        }
+
+        synchronized CandidateDecision tryAcquire(Instant now, boolean cbEnabled, boolean mayProbe) {
+            if (cbEnabled) {
+                if (circuitState == CircuitState.OPEN) {
+                    if (probeHealthy && !now.isBefore(cooldownUntil) && !now.isBefore(circuitOpenUntil)
+                            && !halfOpenProbeInFlight && mayProbe) {
+                        circuitState = CircuitState.HALF_OPEN;
+                        halfOpenProbeInFlight = true;
+                        return CandidateDecision.ALLOWED;
+                    }
+                    return CandidateDecision.CIRCUIT_BLOCKED;
+                }
+                if (circuitState == CircuitState.HALF_OPEN) {
+                    if (probeHealthy && !now.isBefore(cooldownUntil) && !halfOpenProbeInFlight && mayProbe) {
+                        halfOpenProbeInFlight = true;
+                        return CandidateDecision.ALLOWED;
+                    }
+                    return CandidateDecision.CIRCUIT_BLOCKED;
+                }
+            }
+            if (!probeHealthy || now.isBefore(cooldownUntil)) {
+                return CandidateDecision.UNAVAILABLE;
+            }
+            return CandidateDecision.ALLOWED;
+        }
+
+        synchronized void onSuccess(URI uri) {
+            boolean wasHalfOpen = circuitState == CircuitState.HALF_OPEN;
+            circuitState = CircuitState.CLOSED;
+            consecutiveFailures = 0;
+            halfOpenProbeInFlight = false;
+            cooldownUntil = Instant.MIN;
+            if (wasHalfOpen) {
+                log.info("Gateway upstream circuit CLOSED after probe succeeded: {}", uri);
+            }
+        }
+
+        synchronized void onTransportFailure(URI uri, Instant now, BackendProperties properties) {
+            cooldownUntil = now.plus(properties.getUnhealthyCooldown());
+            onCircuitFailure(uri, now, properties);
+        }
+
+        synchronized void onCircuitFailure(URI uri, Instant now, BackendProperties properties) {
+            if (!properties.isCircuitBreakerEnabled()) {
+                return;
+            }
+            if (circuitState == CircuitState.HALF_OPEN) {
+                circuitState = CircuitState.OPEN;
+                circuitOpenUntil = now.plus(properties.getCircuitOpenDuration());
+                halfOpenProbeInFlight = false;
+                consecutiveFailures = 0;
+                log.warn("Gateway upstream circuit re-OPENED after probe failure: {}", uri);
+                return;
+            }
+            if (circuitState == CircuitState.CLOSED) {
+                consecutiveFailures++;
+                if (consecutiveFailures >= properties.getCircuitFailureThreshold()) {
+                    circuitState = CircuitState.OPEN;
+                    circuitOpenUntil = now.plus(properties.getCircuitOpenDuration());
+                    consecutiveFailures = 0;
+                    log.warn("Gateway upstream circuit OPENED after {} consecutive failures: {}",
+                            properties.getCircuitFailureThreshold(), uri);
+                }
+            }
+        }
+
+        synchronized void reset() {
+            probeHealthy = true;
+            cooldownUntil = Instant.MIN;
+            circuitState = CircuitState.CLOSED;
+            consecutiveFailures = 0;
+            circuitOpenUntil = Instant.MIN;
+            halfOpenProbeInFlight = false;
         }
     }
 }

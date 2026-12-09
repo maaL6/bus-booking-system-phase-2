@@ -18,6 +18,9 @@ public class BackendProperties {
     private Duration healthCheckTimeout = Duration.ofSeconds(1);
     private Duration unhealthyCooldown = Duration.ofSeconds(5);
     private int maxGetAttempts = 3;
+    private boolean circuitBreakerEnabled = true;
+    private int circuitFailureThreshold = 3;
+    private Duration circuitOpenDuration = Duration.ofSeconds(10);
 
     public List<String> getUris() {
         return uris;
@@ -90,5 +93,35 @@ public class BackendProperties {
             throw new IllegalArgumentException("gateway.backend.max-get-attempts must be at least 1");
         }
         this.maxGetAttempts = maxGetAttempts;
+    }
+
+    public boolean isCircuitBreakerEnabled() {
+        return circuitBreakerEnabled;
+    }
+
+    public void setCircuitBreakerEnabled(boolean circuitBreakerEnabled) {
+        this.circuitBreakerEnabled = circuitBreakerEnabled;
+    }
+
+    public int getCircuitFailureThreshold() {
+        return circuitFailureThreshold;
+    }
+
+    public void setCircuitFailureThreshold(int circuitFailureThreshold) {
+        if (circuitFailureThreshold < 1) {
+            throw new IllegalArgumentException("gateway.backend.circuit-failure-threshold must be at least 1");
+        }
+        this.circuitFailureThreshold = circuitFailureThreshold;
+    }
+
+    public Duration getCircuitOpenDuration() {
+        return circuitOpenDuration;
+    }
+
+    public void setCircuitOpenDuration(Duration circuitOpenDuration) {
+        if (circuitOpenDuration == null || circuitOpenDuration.isNegative()) {
+            throw new IllegalArgumentException("gateway.backend.circuit-open-duration must not be negative");
+        }
+        this.circuitOpenDuration = circuitOpenDuration;
     }
 }

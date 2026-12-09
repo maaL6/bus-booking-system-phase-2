@@ -524,6 +524,56 @@ class BackendRegistryTest {
         assertThat(lookups.get()).isEqualTo(afterDestroy);
     }
 
+    @Test
+    void circuitBreakerTripsOpenAfterThresholdLimitsHalfOpenToOneProbeAndClosesOnSuccess() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-02T00:00:00Z"));
+        BackendProperties properties = new BackendProperties();
+        properties.setUnhealthyCooldown(Duration.ZERO);
+        properties.setCircuitFailureThreshold(3);
+        properties.setCircuitOpenDuration(Duration.ofSeconds(10));
+        URI b1 = URI.create("http://127.0.0.1:8085");
+
+        BackendRegistry registry = new BackendRegistry(
+                List.of(b1), properties, clock, host -> List.of(), uri -> Mono.just(true), false);
+
+        assertThat(registry.circuitState(b1)).isEqualTo(BackendRegistry.CircuitState.CLOSED);
+        assertThat(registry.selectCandidates(true)).containsExactly(b1);
+
+        registry.recordTimeoutFailure(b1);
+        registry.recordTimeoutFailure(b1);
+        assertThat(registry.circuitState(b1)).isEqualTo(BackendRegistry.CircuitState.CLOSED);
+        assertThat(registry.selectCandidates(true)).containsExactly(b1);
+
+        // 3rd consecutive failure opens the circuit -> empty candidates for fast-fail 503.
+        registry.recordTimeoutFailure(b1);
+        assertThat(registry.circuitState(b1)).isEqualTo(BackendRegistry.CircuitState.OPEN);
+        assertThat(registry.selectCandidates(true)).isEmpty();
+        assertThat(registry.healthyInstanceCount()).isZero();
+
+        // Still open at 9 s.
+        clock.advance(Duration.ofSeconds(9));
+        assertThat(registry.selectCandidates(true)).isEmpty();
+
+        // At 10 s, exactly ONE HALF_OPEN probe is permitted; concurrent calls are blocked.
+        clock.advance(Duration.ofSeconds(2));
+        assertThat(registry.selectCandidates(true)).containsExactly(b1);
+        assertThat(registry.circuitState(b1)).isEqualTo(BackendRegistry.CircuitState.HALF_OPEN);
+        assertThat(registry.selectCandidates(true)).isEmpty();
+
+        // Probe failure re-opens the circuit.
+        registry.recordTimeoutFailure(b1);
+        assertThat(registry.circuitState(b1)).isEqualTo(BackendRegistry.CircuitState.OPEN);
+        assertThat(registry.selectCandidates(true)).isEmpty();
+
+        // After another 10 s, probe succeeds and closes the circuit.
+        clock.advance(Duration.ofSeconds(11));
+        assertThat(registry.selectCandidates(true)).containsExactly(b1);
+        registry.recordSuccess(b1);
+        assertThat(registry.circuitState(b1)).isEqualTo(BackendRegistry.CircuitState.CLOSED);
+        assertThat(registry.selectCandidates(true)).containsExactly(b1);
+        assertThat(registry.healthyInstanceCount()).isEqualTo(1);
+    }
+
     private static final class MutableClock extends Clock {
         private Instant now;
 

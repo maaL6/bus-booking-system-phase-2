@@ -156,6 +156,28 @@ class BackendFailoverIntegrationTest {
         assertThat(stub1.requests().size() + stub2.requests().size()).isEqualTo(1);
     }
 
+    @Test
+    void openCircuitFailsFastWith503WithoutWaitingForBackendTimeout() {
+        stub1.respond("GET", "/api/trips", StubResponse.dropConnection());
+        stub2.respond("GET", "/api/trips", StubResponse.dropConnection());
+
+        // Each GET attempts both instances once; 3 GETs record 3 transport failures per instance,
+        // tripping both circuits OPEN.
+        for (int i = 0; i < 3; i++) {
+            HttpResponse<String> response = http.get("/api/trips");
+            assertThat(response.statusCode()).isEqualTo(502);
+        }
+        int requestsBeforeOpen = stub1.requests().size() + stub2.requests().size();
+        assertThat(registry.healthyInstanceCount()).isZero();
+
+        // Subsequent calls fail fast immediately without contacting either backend.
+        HttpResponse<String> fastFail = http.get("/api/trips");
+        assertGatewayError(fastFail.statusCode(), headers(fastFail), fastFail.body(),
+                503, "UPSTREAM_UNAVAILABLE", "Service is temporarily unavailable", "/api/trips");
+        assertThat(fastFail.headers().allValues("Retry-After")).containsExactly("1");
+        assertThat(stub1.requests().size() + stub2.requests().size()).isEqualTo(requestsBeforeOpen);
+    }
+
     @Nested
     @NestedTestConfiguration(NestedTestConfiguration.EnclosingConfiguration.OVERRIDE)
     @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "management.server.port=0")

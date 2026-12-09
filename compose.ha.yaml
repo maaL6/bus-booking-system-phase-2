@@ -1,0 +1,202 @@
+# High-Availability PostgreSQL overlay (Primary + Hot Standby + Automatic Failover + Read/Write Split):
+#   docker compose -f compose.yaml -f compose.ha.yaml up -d --build
+#
+# Uses PostgreSQL JDBC targetServerType=primary for write transactions / migrate / worker and
+# targetServerType=preferSecondary for @Transactional(readOnly=true) queries on backend & backend-read.
+
+x-ha-db-primary-url: &ha-db-primary-url
+  DB_URL: jdbc:postgresql://postgres:5432,postgres-standby:5432/busbooking_dev_fresh?targetServerType=primary&connectTimeout=2&socketTimeout=5
+
+x-ha-db-rw-urls: &ha-db-rw-urls
+  <<: *ha-db-primary-url
+  DB_READ_URL: jdbc:postgresql://postgres-standby:5432,postgres:5432/busbooking_dev_fresh?targetServerType=preferSecondary&connectTimeout=2&socketTimeout=5
+
+services:
+  edge-lb-2:
+    image: haproxy:3.0-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8082:8080"
+    volumes:
+      - type: bind
+        source: ./edge-lb/haproxy.cfg
+        target: /usr/local/etc/haproxy/haproxy.cfg
+        read_only: true
+    read_only: true
+    networks:
+      - edge
+      - gw
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8404/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    depends_on:
+      gateway:
+        condition: service_healthy
+
+  postgres:
+    environment:
+      PG_REPLICATOR_USER: replicator
+      PG_REPLICATOR_PASSWORD: ${PG_REPLICATOR_PASSWORD:-${DB_PASSWORD}}
+    volumes:
+      - busbooking_data:/var/lib/postgresql/data
+      - type: bind
+        source: ./db-ha/init-primary-repl.sh
+        target: /docker-entrypoint-initdb.d/01-init-primary-repl.sh
+        read_only: true
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - max_wal_senders=10
+      - -c
+      - max_replication_slots=10
+      - -c
+      - hot_standby=on
+
+  postgres-standby:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: busbooking_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD_required}
+      POSTGRES_DB: busbooking_dev_fresh
+      PG_PRIMARY_HOST: postgres
+      PG_REPLICATOR_USER: replicator
+      PG_REPLICATOR_PASSWORD: ${PG_REPLICATOR_PASSWORD:-${DB_PASSWORD}}
+    volumes:
+      - busbooking_standby_data:/var/lib/postgresql/data
+      - type: bind
+        source: ./db-ha/standby-entrypoint.sh
+        target: /usr/local/bin/standby-entrypoint.sh
+        read_only: true
+    entrypoint: ["bash", "/usr/local/bin/standby-entrypoint.sh"]
+    networks:
+      - data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U busbooking_user -d busbooking_dev_fresh"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  pg-failover-watcher:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      PG_PRIMARY_HOST: postgres
+      PG_STANDBY_HOST: postgres-standby
+      POSTGRES_USER: busbooking_user
+      POSTGRES_DB: busbooking_dev_fresh
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD_required}
+      PG_FAILOVER_FAILURES: 3
+      PG_FAILOVER_POLL_SECONDS: 2
+    volumes:
+      - type: bind
+        source: ./db-ha/failover-watcher.sh
+        target: /usr/local/bin/failover-watcher.sh
+        read_only: true
+    entrypoint: ["bash", "/usr/local/bin/failover-watcher.sh"]
+    networks:
+      - data
+    depends_on:
+      postgres-standby:
+        condition: service_healthy
+
+  migrate:
+    environment:
+      <<: *ha-db-primary-url
+
+  backend:
+    environment:
+      <<: *ha-db-rw-urls
+
+  backend-read:
+    environment:
+      <<: *ha-db-rw-urls
+
+  worker:
+    deploy:
+      replicas: ${WORKER_REPLICAS:-2}
+    environment:
+      <<: *ha-db-primary-url
+      APP_RABBITMQ_QUORUM_QUEUES: "true"
+      SPRING_RABBITMQ_ADDRESSES: busbooking-rabbitmq:5672,busbooking-rabbitmq-2:5672,busbooking-rabbitmq-3:5672
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+      rabbitmq-2:
+        condition: service_healthy
+      rabbitmq-3:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+
+  rabbitmq:
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-busbooking}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD_required}
+      RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_ERLANG_COOKIE:-busbooking_ha_cluster_cookie_change_me}
+    volumes:
+      - busbooking_rabbitmq_data:/var/lib/rabbitmq
+      - type: bind
+        source: ./rabbitmq-ha/rabbitmq.conf
+        target: /etc/rabbitmq/conf.d/20-cluster.conf
+        read_only: true
+
+  rabbitmq-2:
+    image: rabbitmq:3.13
+    restart: unless-stopped
+    hostname: busbooking-rabbitmq-2
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-busbooking}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD_required}
+      RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_ERLANG_COOKIE:-busbooking_ha_cluster_cookie_change_me}
+    volumes:
+      - busbooking_rabbitmq_2_data:/var/lib/rabbitmq
+      - type: bind
+        source: ./rabbitmq-ha/rabbitmq.conf
+        target: /etc/rabbitmq/conf.d/20-cluster.conf
+        read_only: true
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  rabbitmq-3:
+    image: rabbitmq:3.13
+    restart: unless-stopped
+    hostname: busbooking-rabbitmq-3
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-busbooking}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD_required}
+      RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_ERLANG_COOKIE:-busbooking_ha_cluster_cookie_change_me}
+    volumes:
+      - busbooking_rabbitmq_3_data:/var/lib/rabbitmq
+      - type: bind
+        source: ./rabbitmq-ha/rabbitmq.conf
+        target: /etc/rabbitmq/conf.d/20-cluster.conf
+        read_only: true
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  busbooking_standby_data:
+  busbooking_rabbitmq_2_data:
+  busbooking_rabbitmq_3_data:

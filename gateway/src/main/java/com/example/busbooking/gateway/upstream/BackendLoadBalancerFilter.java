@@ -1,6 +1,8 @@
 package com.example.busbooking.gateway.upstream;
 
 import com.example.busbooking.gateway.error.UpstreamFailureMarker;
+import io.micrometer.core.instrument.Metrics;
+import io.netty.handler.timeout.ReadTimeoutException;
 import java.net.ConnectException;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -13,7 +15,9 @@ import org.springframework.cloud.gateway.filter.NettyRoutingFilter;
 import org.springframework.cloud.gateway.support.ServerWebExchangeUtils;
 import org.springframework.core.Ordered;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.netty.http.client.PrematureCloseException;
@@ -54,6 +58,11 @@ public class BackendLoadBalancerFilter implements GlobalFilter, Ordered {
         BackendRegistry registry = pools.forRoute(exchange.getAttribute(ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR));
         List<URI> candidates = registry.selectCandidates(allowRetry);
         if (candidates.isEmpty()) {
+            if (!registry.instances().isEmpty()) {
+                Metrics.counter("gateway.upstream.circuit.open.rejected").increment();
+                return Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                        "Upstream circuit breaker is open"));
+            }
             return chain.filter(exchange);
         }
         return attempt(exchange, chain, registry, originalUrl, candidates, 0, allowRetry);
@@ -68,17 +77,34 @@ public class BackendLoadBalancerFilter implements GlobalFilter, Ordered {
         }
         exchange.getAttributes().put(ServerWebExchangeUtils.GATEWAY_REQUEST_URL_ATTR, targetUrl);
         return chain.filter(exchange)
+                .doOnSuccess(ignored -> registry.recordSuccess(targetBase))
                 .onErrorResume(ex -> {
                     if (isPreResponseTransportFailure(exchange, ex)) {
                         registry.markUnhealthy(targetBase);
                         if (allowRetry && index + 1 < candidates.size() && !exchange.getResponse().isCommitted()) {
+                            Metrics.counter("gateway.upstream.get.failover").increment();
                             log.debug("GET failover after transport failure on {} (attempt {}/{}): {}",
                                     targetBase, index + 1, candidates.size(), ex.getClass().getSimpleName());
                             return attempt(exchange, chain, registry, originalUrl, candidates, index + 1, allowRetry);
                         }
+                    } else if (isUpstreamTimeout(ex)) {
+                        registry.recordTimeoutFailure(targetBase);
                     }
                     return Mono.error(ex);
                 });
+    }
+
+    private static boolean isUpstreamTimeout(Throwable ex) {
+        for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ReadTimeoutException) {
+                return true;
+            }
+            if (cause instanceof ResponseStatusException status
+                    && status.getStatusCode().value() == HttpStatus.GATEWAY_TIMEOUT.value()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void clearPerAttemptAttributes(ServerWebExchange exchange) {
