@@ -28,6 +28,12 @@ jobs:
         with:
           ref: ${{ inputs.target_sha }}
           persist-credentials: false
+      - name: Checkout test harness
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .ci-suite
+          persist-credentials: false
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -38,6 +44,9 @@ jobs:
           TEST_DB_USERNAME: busbooking_test
           TEST_DB_PASSWORD: ci_test_password
         run: bash ./mvnw -B -ntp test
+      - name: Compare legacy test selectors
+        if: ${{ !cancelled() }}
+        run: python3 .ci-suite/security/independent/inventory.py .ci-suite target/surefire-reports
       - uses: actions/upload-artifact@v7
         if: always()
         with:
