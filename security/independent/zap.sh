@@ -26,14 +26,17 @@ run_active() {
 }
 python3 "$SUITE_DIR/security/independent/authenticated.py" prepare
 run_active anonymous
-python3 "$SUITE_DIR/security/independent/authenticated.py" enable
+python3 "$SUITE_DIR/security/independent/authenticated.py" user
 run_active user
+python3 "$SUITE_DIR/security/independent/authenticated.py" admin
+run_active admin
 for i in $(seq 1 60); do
   remaining=$(call JSON/pscan/view/recordsToScan/ | python3 -c 'import json,sys; print(json.load(sys.stdin)["recordsToScan"])')
   [[ "$remaining" == 0 ]] && break
   sleep 2
 done
 [[ "$remaining" == 0 ]]
+python3 "$SUITE_DIR/security/independent/coverage.py"
 call JSON/core/view/alerts/ --data-urlencode 'baseurl=http://localhost:8086' --data-urlencode 'start=0' --data-urlencode 'count=10000' > independent-evidence/zap-alerts.json
 call JSON/ascan/view/scans/ > independent-evidence/zap-scans.json
 python3 - "$checks" <<'PY'
@@ -41,7 +44,7 @@ import collections, json, sys
 alerts = json.load(open('independent-evidence/zap-alerts.json'))['alerts']
 counts = collections.Counter(a['risk'] for a in alerts)
 print('ZAP alert counts:', dict(counts))
-print('Scope: anonymous and USER OpenAPI-imported paths plus five explicit HTTP checks; ADMIN not scanned')
+print('Scope: anonymous, USER and ADMIN OpenAPI-imported paths plus explicit HTTP role checks')
 if int(sys.argv[1]):
     sys.exit('HTTP checks failed')
 if counts.get('High', 0):

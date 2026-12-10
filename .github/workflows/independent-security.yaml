@@ -123,6 +123,8 @@ jobs:
           done
           docker compose -f compose.yaml -f ../suite/security/independent/compose-legacy.yaml --env-file /tmp/independent-security.env logs --no-color --tail 100
           exit 1
+      - name: Assess target deployment topology
+        run: python3 suite/security/independent/topology.py
       - name: Run passive and active scan
         env:
           SUITE_DIR: ${{ github.workspace }}/suite
