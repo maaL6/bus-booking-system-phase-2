@@ -140,6 +140,7 @@ jobs:
         working-directory: candidate
         run: |
           docker rm -f independent-zap || true
+          rm -f /tmp/independent-zap-token
           if [ -f /tmp/independent-security.env ]; then
             docker compose -f compose.yaml -f ../suite/security/independent/compose-legacy.yaml --env-file /tmp/independent-security.env down -v --remove-orphans || true
             rm -f /tmp/independent-security.env

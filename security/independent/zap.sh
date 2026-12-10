@@ -24,8 +24,9 @@ run_active() {
   done
   [[ "$status" == 100 ]]
 }
+python3 "$SUITE_DIR/security/independent/authenticated.py" prepare
 run_active anonymous
-python3 "$SUITE_DIR/security/independent/authenticated.py"
+python3 "$SUITE_DIR/security/independent/authenticated.py" enable
 run_active user
 for i in $(seq 1 60); do
   remaining=$(call JSON/pscan/view/recordsToScan/ | python3 -c 'import json,sys; print(json.load(sys.stdin)["recordsToScan"])')
