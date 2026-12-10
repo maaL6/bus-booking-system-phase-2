@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   regression:
-    name: Target booking regression
+    name: Target application test suite
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -32,12 +32,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Run target's booking regression
+      - name: Run target's Java test suite
         env:
           TEST_DB_URL: jdbc:postgresql://localhost:55433/busbooking_test
           TEST_DB_USERNAME: busbooking_test
           TEST_DB_PASSWORD: ci_test_password
-        run: bash ./mvnw -B -ntp -Dtest=TripBookingIntegrationTest test
+        run: bash ./mvnw -B -ntp test
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -115,13 +115,13 @@ jobs:
             printf 'JWT_SECRET=%s\n' "$(openssl rand -base64 48 | tr -d '\n')"
             printf 'EMAIL_OTP_SECRET=%s\n' "$(openssl rand -base64 48 | tr -d '\n')"
           } > /tmp/independent-security.env
-          docker compose --env-file /tmp/independent-security.env up -d --build
+          docker compose -f compose.yaml -f ../suite/security/independent/compose-legacy.yaml --env-file /tmp/independent-security.env up -d --build
           for i in $(seq 1 90); do
             echo "Readiness attempt $i"
             curl -fsS http://localhost:8086/v3/api-docs >/dev/null && exit 0
             sleep 3
           done
-          docker compose --env-file /tmp/independent-security.env logs --no-color --tail 100
+          docker compose -f compose.yaml -f ../suite/security/independent/compose-legacy.yaml --env-file /tmp/independent-security.env logs --no-color --tail 100
           exit 1
       - name: Run passive and active scan
         env:
@@ -141,6 +141,6 @@ jobs:
         run: |
           docker rm -f independent-zap || true
           if [ -f /tmp/independent-security.env ]; then
-            docker compose --env-file /tmp/independent-security.env down -v --remove-orphans || true
+            docker compose -f compose.yaml -f ../suite/security/independent/compose-legacy.yaml --env-file /tmp/independent-security.env down -v --remove-orphans || true
             rm -f /tmp/independent-security.env
           fi

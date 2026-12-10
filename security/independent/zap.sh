@@ -13,14 +13,20 @@ python3 -c 'import json; d=json.load(open("independent-evidence/import.json")); 
 checks=0
 python3 "$SUITE_DIR/security/independent/http-checks.py" || checks=$?
 # Active scan runs only against the isolated test deployment, never against a remote system.
-scan=$(call JSON/ascan/action/scan/ --data-urlencode 'url=http://localhost:8086' --data-urlencode 'recurse=true' | python3 -c 'import json,sys; print(json.load(sys.stdin)["scan"])')
-for i in $(seq 1 120); do
-  status=$(call JSON/ascan/view/status/ --data-urlencode "scanId=$scan" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')
-  echo "Active scan: $status%"
-  [[ "$status" == 100 ]] && break
-  sleep 10
-done
-[[ "$status" == 100 ]]
+run_active() {
+  local label="$1" scan status='0' i
+  scan=$(call JSON/ascan/action/scan/ --data-urlencode 'url=http://localhost:8086' --data-urlencode 'recurse=true' | python3 -c 'import json,sys; print(json.load(sys.stdin)["scan"])')
+  for i in $(seq 1 90); do
+    status=$(call JSON/ascan/view/status/ --data-urlencode "scanId=$scan" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')
+    echo "$label active scan: $status%"
+    [[ "$status" == 100 ]] && break
+    sleep 10
+  done
+  [[ "$status" == 100 ]]
+}
+run_active anonymous
+python3 "$SUITE_DIR/security/independent/authenticated.py"
+run_active user
 for i in $(seq 1 60); do
   remaining=$(call JSON/pscan/view/recordsToScan/ | python3 -c 'import json,sys; print(json.load(sys.stdin)["recordsToScan"])')
   [[ "$remaining" == 0 ]] && break
@@ -34,7 +40,7 @@ import collections, json, sys
 alerts = json.load(open('independent-evidence/zap-alerts.json'))['alerts']
 counts = collections.Counter(a['risk'] for a in alerts)
 print('ZAP alert counts:', dict(counts))
-print('Scope: anonymous OpenAPI-imported paths and five explicit HTTP checks; no authenticated scan')
+print('Scope: anonymous and USER OpenAPI-imported paths plus five explicit HTTP checks; ADMIN not scanned')
 if int(sys.argv[1]):
     sys.exit('HTTP checks failed')
 if counts.get('High', 0):
