@@ -39,6 +39,7 @@ done
 python3 "$SUITE_DIR/security/independent/coverage.py"
 call JSON/core/view/alerts/ --data-urlencode 'baseurl=http://localhost:8086' --data-urlencode 'start=0' --data-urlencode 'count=10000' > independent-evidence/zap-alerts.json
 call JSON/ascan/view/scans/ > independent-evidence/zap-scans.json
+python3 "$SUITE_DIR/security/independent/investigate.py"
 python3 - "$checks" <<'PY'
 import collections, json, sys
 alerts = json.load(open('independent-evidence/zap-alerts.json'))['alerts']

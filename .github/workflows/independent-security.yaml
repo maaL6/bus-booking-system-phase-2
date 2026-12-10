@@ -47,6 +47,15 @@ jobs:
       - name: Compare legacy test selectors
         if: ${{ !cancelled() }}
         run: python3 .ci-suite/security/independent/inventory.py .ci-suite target/surefire-reports
+      - name: Run independent historical security probes
+        if: ${{ !cancelled() }}
+        env:
+          TEST_DB_URL: jdbc:postgresql://localhost:55433/busbooking_test
+          TEST_DB_USERNAME: busbooking_test
+          TEST_DB_PASSWORD: ci_test_password
+        run: |
+          cp .ci-suite/security/independent/java/HistoricalSecurityProbeTest.java src/test/java/com/example/busbooking/
+          bash ./mvnw -B -ntp -Dtest=HistoricalSecurityProbeTest test
       - uses: actions/upload-artifact@v7
         if: always()
         with:
