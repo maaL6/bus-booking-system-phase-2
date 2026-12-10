@@ -12,6 +12,10 @@ on:
         description: Commit SHA trên nhánh security (để trống để dùng đầu nhánh)
         required: false
         type: string
+      independent_only:
+        description: Chạy bộ test độc lập cho commit tương thích
+        type: boolean
+        default: false
       defensive_only:
         description: Chỉ chạy regression, Passive DAST và SAST
         type: boolean
@@ -57,6 +61,7 @@ jobs:
           printf 'Commit kiểm thử %s\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
 
   security-regression:
+    if: ${{ !inputs.independent_only }}
     needs: revision
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -96,7 +101,7 @@ jobs:
           retention-days: 7
   active-scan:
     needs: revision
-    if: ${{ !inputs.defensive_only }}
+    if: ${{ !inputs.independent_only && !inputs.defensive_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -256,6 +261,7 @@ jobs:
           fi
 
   zap:
+    if: ${{ !inputs.independent_only }}
     needs: revision
     name: ZAP security (${{ matrix.case }})
     runs-on: ubuntu-24.04
@@ -286,6 +292,7 @@ jobs:
           retention-days: 7
 
   zap-controls:
+    if: ${{ !inputs.independent_only }}
     needs: revision
     continue-on-error: true # These cases intentionally fail to demonstrate the verdict controls.
     name: ZAP grading control (${{ matrix.case }})
@@ -301,7 +308,7 @@ jobs:
     name: Staging security gate
     runs-on: ubuntu-24.04
     timeout-minutes: 2
-    if: ${{ always() }}
+    if: ${{ always() && !inputs.independent_only }}
     needs: [zap, component, gateway]
     steps:
       - name: Require all candidate security checks
@@ -314,6 +321,7 @@ jobs:
           [[ "$PASSIVE" == success && "$BACKEND" == success && "$GATEWAY" == success ]]
 
   component:
+    if: ${{ !inputs.independent_only }}
     needs: revision
     name: Defensive backend checks (${{ matrix.case }})
     runs-on: ubuntu-24.04
@@ -362,6 +370,7 @@ jobs:
           retention-days: 7
 
   gateway:
+    if: ${{ !inputs.independent_only }}
     needs: revision
     name: Defensive gateway checks (${{ matrix.case }})
     runs-on: ubuntu-24.04
@@ -393,6 +402,7 @@ jobs:
           retention-days: 7
 
   evidence:
+    if: ${{ !inputs.independent_only }}
     needs: revision
     name: Semgrep gate (${{ matrix.case.id }})
     runs-on: ubuntu-24.04
@@ -473,7 +483,7 @@ jobs:
 
   report:
     name: Security report
-    if: ${{ !cancelled() && needs.revision.result == 'success' }}
+    if: ${{ !cancelled() && !inputs.independent_only && needs.revision.result == 'success' }}
     needs: [revision, security-regression, active-scan, staging, zap-controls, evidence]
     permissions:
       actions: read
@@ -514,3 +524,10 @@ jobs:
           name: security-report-${{ env.HEAD_SHA }}
           path: bao-cao-kiem-thu-bao-mat.md
           if-no-files-found: error
+
+  independent:
+    if: ${{ inputs.independent_only }}
+    needs: revision
+    uses: ./.github/workflows/independent-security.yaml
+    with:
+      target_sha: ${{ needs.revision.outputs.sha }}

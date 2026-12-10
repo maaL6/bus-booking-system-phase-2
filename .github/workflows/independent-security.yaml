@@ -1,0 +1,146 @@
+name: Independent security suite
+on:
+  workflow_call:
+    inputs:
+      target_sha:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  regression:
+    name: Target booking regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: busbooking_test
+          POSTGRES_USER: busbooking_test
+          POSTGRES_PASSWORD: ci_test_password
+        ports: ['55433:5432']
+        options: >-
+          --health-cmd "pg_isready -U busbooking_test -d busbooking_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.target_sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Run target's booking regression
+        env:
+          TEST_DB_URL: jdbc:postgresql://localhost:55433/busbooking_test
+          TEST_DB_USERNAME: busbooking_test
+          TEST_DB_PASSWORD: ci_test_password
+        run: bash ./mvnw -B -ntp -Dtest=TripBookingIntegrationTest test
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: independent-regression
+          path: target/surefire-reports/
+          if-no-files-found: warn
+  sast:
+    name: Independent Semgrep scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.target_sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: suite
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install semgrep==1.176.0
+      - name: Verify rules
+        run: semgrep --test suite/security/semgrep/rules
+      - name: Scan all target Java sources
+        run: |
+          mkdir -p independent-evidence
+          test -d candidate/src/main/java
+          set +e
+          semgrep scan --config suite/security/semgrep/rules/spring-access.yaml --config suite/security/semgrep/rules/location-result-bound.yaml --strict --no-git-ignore --disable-nosem --json candidate/src/main/java > independent-evidence/semgrep.json
+          result=$?
+          set -e
+          python3 - "$result" <<'PY'
+          import json, sys
+          d = json.load(open('independent-evidence/semgrep.json'))
+          if int(sys.argv[1]) or d.get('errors') or not d.get('paths', {}).get('scanned'):
+              sys.exit('SAST incomplete')
+          print('Scanned files:', len(d['paths']['scanned']))
+          print('Findings:', len(d['results']))
+          for f in d['results']:
+              print(f"{f['path']}:{f['start']['line']} {f['check_id']}")
+          if d['results']:
+              sys.exit('SAST findings detected')
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: independent-sast
+          path: independent-evidence/
+          if-no-files-found: warn
+  dast:
+    name: Independent passive and active DAST
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.target_sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: suite
+          persist-credentials: false
+      - name: Start disposable target stack
+        working-directory: candidate
+        run: |
+          umask 077
+          {
+            printf 'DB_PASSWORD=%s\n' "$(openssl rand -hex 24)"
+            printf 'JWT_SECRET=%s\n' "$(openssl rand -base64 48 | tr -d '\n')"
+            printf 'EMAIL_OTP_SECRET=%s\n' "$(openssl rand -base64 48 | tr -d '\n')"
+          } > /tmp/independent-security.env
+          docker compose --env-file /tmp/independent-security.env up -d --build
+          for i in $(seq 1 90); do
+            echo "Readiness attempt $i"
+            curl -fsS http://localhost:8086/v3/api-docs >/dev/null && exit 0
+            sleep 3
+          done
+          docker compose --env-file /tmp/independent-security.env logs --no-color --tail 100
+          exit 1
+      - name: Run passive and active scan
+        env:
+          SUITE_DIR: ${{ github.workspace }}/suite
+          NO_PROXY: ''
+        run: bash suite/security/independent/zap.sh
+      - name: Upload scan evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: independent-dast
+          path: independent-evidence/
+          if-no-files-found: warn
+      - name: Clean disposable stack
+        if: always()
+        working-directory: candidate
+        run: |
+          docker rm -f independent-zap || true
+          if [ -f /tmp/independent-security.env ]; then
+            docker compose --env-file /tmp/independent-security.env down -v --remove-orphans || true
+            rm -f /tmp/independent-security.env
+          fi
