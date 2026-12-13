@@ -3,7 +3,7 @@
 # (profile "tls"). The result is .certs/gateway.p12 in the repository root; .certs/ is git-ignored.
 #
 #   export GATEWAY_TLS_KEYSTORE_PASSWORD='choose-a-password'   # required, at least 6 characters
-#   scripts/generate-dev-cert.sh [--force] [--container-readable]
+#   scripts/ops/generate-dev-cert.sh [--force] [--container-readable]
 #
 #   --force               replace an existing keystore (refused otherwise)
 #   --container-readable  make the keystore world-readable (mode 0644) instead of 0600. Development
@@ -49,7 +49,7 @@ else
   exit 1
 fi
 
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 certs_dir="${repo_root}/.certs"
 keystore="${certs_dir}/gateway.p12"
 

@@ -9,7 +9,7 @@
    Chọn JAR chạy được trong `target/` (**không chọn `.jar.original`**); lưu Git commit, trạng thái source lúc build và hash JAR/fixture/script. Manifest cũ chỉ ghi hash JAR, chưa đủ xác minh commit source đã đo.
 2. Tạo **Private Kaggle Dataset** chứa JAR và một dataset chứa `busbooking_seed.sql` (chỉ dữ liệu giả lập).
 3. Tạo Kaggle Notebook; chọn **Accelerator: None (CPU)**, **Internet: On**, rồi đính kèm hai dataset.
-4. Import notebook tại `load-tests/notebook/busbooking-kaggle-cpu-test.ipynb` (đường dẫn từ gốc repository).
+4. Import notebook tại `load-tests/phase1-locust/busbooking-kaggle-cpu-test.ipynb` (đường dẫn từ gốc repository).
 
 ## Thứ tự chạy trong notebook
 

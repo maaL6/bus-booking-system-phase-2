@@ -49,7 +49,7 @@ Pha 1 là một modular monolith sạch: quy tắc phụ thuộc được giữ 
 | O2 | Dockerfile chạy bằng root, không cache dependency, không healthcheck; compose không healthcheck backend; không có CI | `Dockerfile:6-9,12,20`; `compose.yaml:24-59,62` | Build chậm, khó tự phục hồi, không có cổng kiểm soát chất lượng |
 | M1 | Package chia theo tầng kỹ thuật; Trip và Booking phụ thuộc chéo ở mức repository | `business/service/TripService.java:26`; `BookingService.java:20` | Khó tách module về sau |
 | T1 | Ba nguồn thời gian khác nhau | `BookingService.java:45` (`LocalDateTime.now()`) so với `config/TimeConfig.java` (UTC); `application.properties:12` so với `:23`; cột `TIMESTAMP` không múi giờ | Rủi ro lệch giờ khi thêm quy tắc theo thời gian. Cần kiểm chứng và chuẩn hóa |
-| L1 | Baseline bị giới hạn bởi máy phát tải, dữ liệu rất nhỏ | `load-tests/scripts/get_trip_locust.py:5`; `post_booking_locust.py:21`; fixture GET chỉ 5 chuyến | Không so sánh được hai kiến trúc ở mức tải này |
+| L1 | Baseline bị giới hạn bởi máy phát tải, dữ liệu rất nhỏ | `load-tests/phase1-locust/get_trip_locust.py:5`; `post_booking_locust.py:21`; fixture GET chỉ 5 chuyến | Không so sánh được hai kiến trúc ở mức tải này |
 
 ## 7.3. Kiến trúc mục tiêu
 

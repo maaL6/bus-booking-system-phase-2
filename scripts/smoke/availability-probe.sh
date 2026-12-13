@@ -6,7 +6,7 @@
 # and exits non-zero if availability is below MIN_AVAILABILITY or any 5xx/transport errors exceed budget.
 #
 # Usage:
-#   scripts/availability-probe.sh [options]
+#   scripts/smoke/availability-probe.sh [options]
 #
 # Options:
 #   --url URL                 Base URL to probe (default: http://localhost:8080)

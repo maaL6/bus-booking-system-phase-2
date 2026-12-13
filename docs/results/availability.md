@@ -1,7 +1,7 @@
 # Báo cáo Kiến trúc, Nâng cấp & Kết quả Đo Availability (Pha 2)
 
 > **Phạm vi:** Tài liệu hợp nhất toàn bộ quá trình nâng cấp Availability từ nền **Baseline (`f75202b`)** → **4 giai đoạn Pha 2 (PR #40–#45)** → **gói hoàn thiện P0 + P1 (nhánh `availability`)**.
-> **Notebook đo cố định phần cứng trên Kaggle CPU:** [busbooking-kaggle-availability-eval.ipynb](../../load-tests/notebook/busbooking-kaggle-availability-eval.ipynb).
+> **Notebook đo cố định phần cứng trên Kaggle CPU:** [busbooking-kaggle-availability-eval.ipynb](../../load-tests/availability/busbooking-kaggle-availability-eval.ipynb).
 > **Tài liệu hiệu năng liên quan:** [performance.md](performance.md).
 
 ---
@@ -56,7 +56,7 @@ flowchart LR
 
 | Nhóm | Pattern / Cơ chế | Vị trí triển khai chính |
 |---|---|---|
-| **Edge & Load Balancing** | Active-passive VRRP + TCP Load Balancer (`leastconn`, `redispatch`, `httpchk`, PROXY v2) | [haproxy.cfg](../../edge-lb/haproxy.cfg), [keepalived-master.conf](../../edge-lb/keepalived-master.conf), [keepalived-backup.conf](../../edge-lb/keepalived-backup.conf), [ProxyProtocolCustomizer.java](../../gateway/src/main/java/com/example/busbooking/gateway/edge/ProxyProtocolCustomizer.java) |
+| **Edge & Load Balancing** | Active-passive VRRP + TCP Load Balancer (`leastconn`, `redispatch`, `httpchk`, PROXY v2) | [haproxy.cfg](../../deploy/edge-lb/haproxy.cfg), [keepalived-master.conf](../../deploy/edge-lb/keepalived-master.conf), [keepalived-backup.conf](../../deploy/edge-lb/keepalived-backup.conf), [ProxyProtocolCustomizer.java](../../gateway/src/main/java/com/example/busbooking/gateway/edge/ProxyProtocolCustomizer.java) |
 | **Upstream Resilience** | Active Readiness Probe (2 s) + Safe `GET`-only Retry + Per-instance Circuit Breaker (`CLOSED`/`OPEN`/`HALF_OPEN`) | [BackendRegistry.java](../../gateway/src/main/java/com/example/busbooking/gateway/upstream/BackendRegistry.java), [BackendLoadBalancerFilter.java](../../gateway/src/main/java/com/example/busbooking/gateway/upstream/BackendLoadBalancerFilter.java), [BackendPools.java](../../gateway/src/main/java/com/example/busbooking/gateway/upstream/BackendPools.java) |
 | **Zero-Downtime Shutdown** | Graceful Shutdown (20 s) + Pre-stop Delay (4 s giữ nhận request sau khi readiness chuyển `OUT_OF_SERVICE`) | [PreStopDelayLifecycle.java](../../src/main/java/com/example/busbooking/config/PreStopDelayLifecycle.java), [application.properties](../../src/main/resources/application.properties) |
 | **Bulkhead & Admission Control** | 4 cấp: (1) Pool `backend` vs `backend-read`, (2) BCrypt `Semaphore(4, true)`, (3) Per-trip 1024-stripe Fair Seat Admission ngoài `@Transactional`, (4) Bounded invalidation executor (`AbortPolicy`) | [BCryptPasswordHasher.java](../../src/main/java/com/example/busbooking/security/BCryptPasswordHasher.java), [BookingAdmissionConfig.java](../../src/main/java/com/example/busbooking/config/BookingAdmissionConfig.java), [AppCacheInvalidationExecutor.java](../../src/main/java/com/example/busbooking/cache/AppCacheInvalidationExecutor.java) |
@@ -64,8 +64,8 @@ flowchart LR
 | **DB Retry & Idempotency** | Retry ngoài `@Transactional` chỉ cho `40P01`/`40001` + `Idempotency-Key` cho client retry `503` an toàn | [TransientDatabaseRetryConfig.java](../../src/main/java/com/example/busbooking/config/TransientDatabaseRetryConfig.java), [BookingService.java](../../src/main/java/com/example/busbooking/business/service/BookingService.java) |
 | **Cache Fail-Open** | Cache-Aside + Versioned Keys (`MGET` 1 RTT, `AFTER_COMMIT` Lua) + Circuit Breaker + Auth rate-limit fallback in-memory | [RedisAppCacheClient.java](../../src/main/java/com/example/busbooking/cache/RedisAppCacheClient.java), [AppCacheCircuitBreaker.java](../../src/main/java/com/example/busbooking/cache/AppCacheCircuitBreaker.java), [RedisAuthRateLimiter.java](../../src/main/java/com/example/busbooking/security/ratelimit/RedisAuthRateLimiter.java) |
 | **Async Event-Driven** | Transactional Outbox (`AES-256-GCM`) + `SKIP LOCKED` Lease (30 s) + Publisher Confirms + Quorum Queues + Delay Retry Queues + DLQ | [OutboxRelay.java](../../src/main/java/com/example/busbooking/outbox/OutboxRelay.java), [ConfirmedRabbitPublisher.java](../../src/main/java/com/example/busbooking/outbox/ConfirmedRabbitPublisher.java), [RabbitOutboxConfig.java](../../src/main/java/com/example/busbooking/outbox/RabbitOutboxConfig.java), [VerificationEmailWorkerConsumer.java](../../src/main/java/com/example/busbooking/outbox/VerificationEmailWorkerConsumer.java) |
-| **Database HA & DR** | Dedicated `migrate` job + Streaming Primary/Hot Standby + Automatic `pg_promote` + Read/Write DataSource Split + Backup/Restore verify drill | [ReadWriteDataSourceConfig.java](../../src/main/java/com/example/busbooking/config/ReadWriteDataSourceConfig.java), [compose.ha.yaml](../../compose.ha.yaml), [backup-postgres.sh](../../scripts/backup-postgres.sh), [restore-postgres.sh](../../scripts/restore-postgres.sh) |
-| **Observability & SLO** | Prometheus metrics (RED, Hikari, CB state, Outbox backlog/dead, HAProxy) + Burn-rate SLO alerts (99,9% availability, p95 < 300 ms) + Grafana | [OutboxMetrics.java](../../src/main/java/com/example/busbooking/outbox/OutboxMetrics.java), [alerts.yml](../../observability/prometheus/alerts.yml), [compose.observability.yaml](../../compose.observability.yaml) |
+| **Database HA & DR** | Dedicated `migrate` job + Streaming Primary/Hot Standby + Automatic `pg_promote` + Read/Write DataSource Split + Backup/Restore verify drill | [ReadWriteDataSourceConfig.java](../../src/main/java/com/example/busbooking/config/ReadWriteDataSourceConfig.java), [compose.ha.yaml](../../compose.ha.yaml), [backup-postgres.sh](../../scripts/ops/backup-postgres.sh), [restore-postgres.sh](../../scripts/ops/restore-postgres.sh) |
+| **Observability & SLO** | Prometheus metrics (RED, Hikari, CB state, Outbox backlog/dead, HAProxy) + Burn-rate SLO alerts (99,9% availability, p95 < 300 ms) + Grafana | [OutboxMetrics.java](../../src/main/java/com/example/busbooking/outbox/OutboxMetrics.java), [alerts.yml](../../deploy/observability/prometheus/alerts.yml), [compose.observability.yaml](../../compose.observability.yaml) |
 
 ---
 
@@ -83,14 +83,14 @@ flowchart LR
 
 ### Giai đoạn 5–6 — Hoàn thiện P0 + P1 (Nhánh `availability` hiện tại)
 5. **P0 — Observability, SLO, Dedicated `migrate` Job & PostgreSQL Backup/Restore:**
-   - Expose `/actuator/prometheus` trên mạng nội bộ, thêm `OutboxMetrics` (kèm [V20__index_dead_outbox_events.sql](../../src/main/resources/db/migration/V20__index_dead_outbox_events.sql)), alert burn-rate 99,9% & p95 < 300 ms trong [alerts.yml](../../observability/prometheus/alerts.yml), dashboard [busbooking-availability.json](../../observability/grafana/dashboards/busbooking-availability.json).
+   - Expose `/actuator/prometheus` trên mạng nội bộ, thêm `OutboxMetrics` (kèm [V20__index_dead_outbox_events.sql](../../src/main/resources/db/migration/V20__index_dead_outbox_events.sql)), alert burn-rate 99,9% & p95 < 300 ms trong [alerts.yml](../../deploy/observability/prometheus/alerts.yml), dashboard [busbooking-availability.json](../../deploy/observability/grafana/dashboards/busbooking-availability.json).
    - Profile `migrate` ([application-migrate.properties](../../src/main/resources/application-migrate.properties)) chạy Flyway + validate schema rồi thoát mã `0`, gỡ bỏ phụ thuộc tuần tự giữa `backend` và `backend-read`.
-   - Bộ script [backup-postgres.sh](../../scripts/backup-postgres.sh) & [restore-postgres.sh](../../scripts/restore-postgres.sh) (hỗ trợ cả Compose và `--native`, có `--verify-only` tự kiểm tra toàn vẹn ghế) cùng [compose.backup.yaml](../../compose.backup.yaml).
+   - Bộ script [backup-postgres.sh](../../scripts/ops/backup-postgres.sh) & [restore-postgres.sh](../../scripts/ops/restore-postgres.sh) (hỗ trợ cả Compose và `--native`, có `--verify-only` tự kiểm tra toàn vẹn ghế) cùng [compose.backup.yaml](../../compose.backup.yaml).
 6. **P1 — Xoá SPOF Stateful, Edge HA, Gateway Circuit Breaker & Seat Admission:**
-   - **PostgreSQL HA & Read/Write Split:** [compose.ha.yaml](../../compose.ha.yaml) + [db-ha/](../../db-ha) (Primary + Hot Standby `pg_basebackup` + `pg-failover-watcher` chạy `pg_promote(true)`), [ReadWriteDataSourceConfig.java](../../src/main/java/com/example/busbooking/config/ReadWriteDataSourceConfig.java) định tuyến các truy vấn công khai đánh dấu `@StandbyReadAllowed` (tìm chuyến, chi tiết chuyến, tra địa điểm) sang `preferSecondary` (standby trước, primary fallback); booking, tài khoản và danh sách admin luôn đọc primary để thấy ngay dữ liệu vừa ghi. Kiểm thử: `scripts/compose-ha.sh`.
-   - **RabbitMQ 3-node Raft Cluster + Quorum Queues:** Bật `APP_RABBITMQ_QUORUM_QUEUES=true` trên stack HA ([rabbitmq.conf](../../rabbitmq-ha/rabbitmq.conf)).
+   - **PostgreSQL HA & Read/Write Split:** [compose.ha.yaml](../../compose.ha.yaml) + [deploy/postgres-ha/](../../deploy/postgres-ha) (Primary + Hot Standby `pg_basebackup` + `pg-failover-watcher` chạy `pg_promote(true)`), [ReadWriteDataSourceConfig.java](../../src/main/java/com/example/busbooking/config/ReadWriteDataSourceConfig.java) định tuyến các truy vấn công khai đánh dấu `@StandbyReadAllowed` (tìm chuyến, chi tiết chuyến, tra địa điểm) sang `preferSecondary` (standby trước, primary fallback); booking, tài khoản và danh sách admin luôn đọc primary để thấy ngay dữ liệu vừa ghi. Kiểm thử: `scripts/smoke/compose-ha.sh`.
+   - **RabbitMQ 3-node Raft Cluster + Quorum Queues:** Bật `APP_RABBITMQ_QUORUM_QUEUES=true` trên stack HA ([rabbitmq.conf](../../deploy/rabbitmq-ha/rabbitmq.conf)).
    - **Gateway Per-Instance Circuit Breaker:** Ngắt mạch `OPEN` sau 3 lỗi transport/timeout liên tiếp (`10 s`), fail-fast `503 UPSTREAM_UNAVAILABLE`, probe đơn lẻ ở `HALF_OPEN`.
-   - **Edge LB HA:** `edge-lb-2` + [keepalived-master.conf](../../edge-lb/keepalived-master.conf) / [keepalived-backup.conf](../../edge-lb/keepalived-backup.conf).
+   - **Edge LB HA:** `edge-lb-2` + [keepalived-master.conf](../../deploy/edge-lb/keepalived-master.conf) / [keepalived-backup.conf](../../deploy/edge-lb/keepalived-backup.conf).
    - **Seat Contention Admission Control:** [BookingAdmissionConfig.java](../../src/main/java/com/example/busbooking/config/BookingAdmissionConfig.java) xếp hàng công bằng theo `tripId` ngoài `@Transactional` (tối đa `128` waiter/stripe, chờ `500 ms`), tránh nghẽn Hikari pool khi flash sale.
 
 ---
@@ -116,7 +116,7 @@ flowchart LR
 
 Để so sánh công bằng trên **cùng một phần cứng cố định**, toàn bộ lượt đo **Baseline (`f75202b`)** và **Bản nâng cấp hoàn chỉnh (`availability` HEAD)** chạy tuần tự trong cùng một phiên **Kaggle CPU Notebook** (native Linux processes, không cần Docker).
 
-- **Notebook & Harness:** [busbooking-kaggle-availability-eval.ipynb](../../load-tests/notebook/busbooking-kaggle-availability-eval.ipynb), [kaggle_runner.py](../../load-tests/availability/kaggle_runner.py), [k6_probe.js](../../load-tests/availability/k6_probe.js), [k6_seat_contention.js](../../load-tests/availability/k6_seat_contention.js)
+- **Notebook & Harness:** [busbooking-kaggle-availability-eval.ipynb](../../load-tests/availability/busbooking-kaggle-availability-eval.ipynb), [kaggle_runner.py](../../load-tests/availability/kaggle_runner.py), [k6_probe.js](../../load-tests/availability/k6_probe.js), [k6_seat_contention.js](../../load-tests/availability/k6_seat_contention.js)
 
 ### Bảng tổng hợp kết quả Kaggle CPU *(đo thực nghiệm trên cùng 1 phiên Kaggle)*
 

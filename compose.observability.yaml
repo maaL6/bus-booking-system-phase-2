@@ -41,11 +41,11 @@ services:
       - "127.0.0.1:9090:9090"
     volumes:
       - type: bind
-        source: ./observability/prometheus/prometheus.yml
+        source: ./deploy/observability/prometheus/prometheus.yml
         target: /etc/prometheus/prometheus.yml
         read_only: true
       - type: bind
-        source: ./observability/prometheus/alerts.yml
+        source: ./deploy/observability/prometheus/alerts.yml
         target: /etc/prometheus/alerts.yml
         read_only: true
       - busbooking_prometheus_data:/prometheus
@@ -70,11 +70,11 @@ services:
       GF_USERS_ALLOW_SIGN_UP: "false"
     volumes:
       - type: bind
-        source: ./observability/grafana/provisioning
+        source: ./deploy/observability/grafana/provisioning
         target: /etc/grafana/provisioning
         read_only: true
       - type: bind
-        source: ./observability/grafana/dashboards
+        source: ./deploy/observability/grafana/dashboards
         target: /var/lib/grafana/dashboards
         read_only: true
       - busbooking_grafana_data:/var/lib/grafana

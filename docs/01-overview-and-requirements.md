@@ -258,5 +258,5 @@ flowchart TD
 - **Toàn vẹn dữ liệu:** sử dụng khóa ngoại, ràng buộc database và giao dịch nghiệp vụ để tránh booking vượt ghế hoặc hoàn ghế sai.
 - **Dễ bảo trì:** source được tổ chức thành API, Business, Domain và các Adapter, phù hợp việc sửa đổi/kiểm thử từng phần.
 - **Có thể triển khai:** ứng dụng Spring Boot dùng PostgreSQL, Flyway và được đóng gói để chạy trên môi trường hỗ trợ Docker; cách chạy xem [`06-running-guide.md`](06-running-guide.md).
-- **Đo lường hiệu năng:** kết quả tải Pha 1 trên Kaggle CPU được lưu trong [`../load-tests/README.md`](../load-tests/README.md); đây là **baseline tham khảo**, không phải cam kết SLA hay công suất tối đa của hệ thống.
+- **Đo lường hiệu năng:** kết quả tải Pha 1 trên Kaggle CPU được lưu trong [`results/phase1-load-test.md`](results/phase1-load-test.md); đây là **baseline tham khảo**, không phải cam kết SLA hay công suất tối đa của hệ thống.
 

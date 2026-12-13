@@ -2,7 +2,7 @@
 # Test of the high-availability overlay (compose.yaml + compose.ha.yaml): read routing and failover.
 #
 # Builds and starts the stack in its own Compose project with throwaway secrets, runs
-# scripts/ha-read-routing-smoke.py and always tears the project down again (containers, networks and
+# scripts/smoke/ha-read-routing-smoke.py and always tears the project down again (containers, networks and
 # volumes), also on failure. The checks pause WAL replay on the standby to prove which reads go where,
 # then stop the primary and book on the promoted standby. Each check prints PASS or FAIL; the script
 # exits non-zero if any check fails.
@@ -11,7 +11,7 @@
 #                    "down -v" at the end, so the script refuses to start if a project with this
 #                    name already has containers, networks or volumes, unless --force is given.
 #
-# Usage: scripts/compose-ha.sh [--force]
+# Usage: scripts/smoke/compose-ha.sh [--force]
 # Needs bash, openssl, Python 3 and docker compose v2. Ports 8080 and 8082 on the host must be free.
 set -euo pipefail
 
@@ -24,7 +24,7 @@ elif [[ $# -gt 0 ]]; then
     exit 2
 fi
 
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 FIXED_CONTAINER_NAMES=(busbooking-db busbooking-docker-mailpit)
 WORK_DIR=""
 STARTED=false
@@ -125,7 +125,7 @@ else
     exit 1
 fi
 
-python3 -I "$REPO_DIR/scripts/ha-read-routing-smoke.py" \
+python3 -I "$REPO_DIR/scripts/smoke/ha-read-routing-smoke.py" \
     docker compose -p "$PROJECT" -f "$REPO_DIR/compose.yaml" -f "$REPO_DIR/compose.ha.yaml" \
     --env-file "$WORK_DIR/ha.env"
 COMPLETED=true

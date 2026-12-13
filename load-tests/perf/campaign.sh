@@ -5,7 +5,7 @@
 #   e.g. load-tests/perf/campaign.sh results-topology 3 init current current-pooled -- s1 s2 s3 s4
 # Builds each target, brings it up, refreshes the k6 fixtures with the first target only if they are not
 # from today (every target must be measured with the same fixtures, so later targets never refresh), runs every scenario for repetition 1, then 2, ... (run.sh resets the data before each run and
-# waits for a quiet host), and takes the stack down. S2 uses 30 s steps (see docs/phase2Results/performance.md).
+# waits for a quiet host), and takes the stack down. S2 uses 30 s steps (see docs/results/performance.md).
 # A failed run is logged and the campaign goes on; the summary script skips runs without a summary.
 set -euo pipefail
 

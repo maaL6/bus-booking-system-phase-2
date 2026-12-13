@@ -10,7 +10,7 @@
 #                    with "down -v" at the end, so the script refuses to start if a project with this
 #                    name already has containers, networks or volumes, unless --force is given.
 #
-# Usage: scripts/compose-availability.sh [--force] [--no-build]
+# Usage: scripts/smoke/compose-availability.sh [--force] [--no-build]
 # Needs bash, openssl, curl and docker compose v2. Port 8080 on the host must be free.
 set -euo pipefail
 
@@ -33,7 +33,7 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMPOSE_YAML="$REPO_DIR/compose.yaml"
 GATEWAY_URL="http://localhost:8080"
 CURL_IMAGE="curlimages/curl:8.17.0"

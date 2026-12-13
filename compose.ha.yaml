@@ -4,7 +4,7 @@
 # Uses PostgreSQL JDBC targetServerType=primary for write transactions / migrate / worker and
 # targetServerType=preferSecondary for the read-only use cases marked @StandbyReadAllowed (public trip
 # search, trip detail, location lookup) on backend & backend-read. Every other read stays on the primary,
-# so clients see their own writes. Test: scripts/compose-ha.sh.
+# so clients see their own writes. Test: scripts/smoke/compose-ha.sh.
 
 x-ha-db-primary-url: &ha-db-primary-url
   DB_URL: jdbc:postgresql://postgres:5432,postgres-standby:5432/busbooking_dev_fresh?targetServerType=primary&connectTimeout=2&socketTimeout=5
@@ -21,7 +21,7 @@ services:
       - "127.0.0.1:8082:8080"
     volumes:
       - type: bind
-        source: ./edge-lb/haproxy.cfg
+        source: ./deploy/edge-lb/haproxy.cfg
         target: /usr/local/etc/haproxy/haproxy.cfg
         read_only: true
     read_only: true
@@ -44,7 +44,7 @@ services:
     volumes:
       - busbooking_data:/var/lib/postgresql/data
       - type: bind
-        source: ./db-ha/init-primary-repl.sh
+        source: ./deploy/postgres-ha/init-primary-repl.sh
         target: /docker-entrypoint-initdb.d/01-init-primary-repl.sh
         read_only: true
     command:
@@ -73,7 +73,7 @@ services:
     volumes:
       - busbooking_standby_data:/var/lib/postgresql/data
       - type: bind
-        source: ./db-ha/standby-entrypoint.sh
+        source: ./deploy/postgres-ha/standby-entrypoint.sh
         target: /usr/local/bin/standby-entrypoint.sh
         read_only: true
     entrypoint: ["bash", "/usr/local/bin/standby-entrypoint.sh"]
@@ -101,7 +101,7 @@ services:
       PG_FAILOVER_POLL_SECONDS: 2
     volumes:
       - type: bind
-        source: ./db-ha/failover-watcher.sh
+        source: ./deploy/postgres-ha/failover-watcher.sh
         target: /usr/local/bin/failover-watcher.sh
         read_only: true
     entrypoint: ["bash", "/usr/local/bin/failover-watcher.sh"]
@@ -152,7 +152,7 @@ services:
     volumes:
       - busbooking_rabbitmq_data:/var/lib/rabbitmq
       - type: bind
-        source: ./rabbitmq-ha/rabbitmq.conf
+        source: ./deploy/rabbitmq-ha/rabbitmq.conf
         target: /etc/rabbitmq/conf.d/20-cluster.conf
         read_only: true
 
@@ -167,7 +167,7 @@ services:
     volumes:
       - busbooking_rabbitmq_2_data:/var/lib/rabbitmq
       - type: bind
-        source: ./rabbitmq-ha/rabbitmq.conf
+        source: ./deploy/rabbitmq-ha/rabbitmq.conf
         target: /etc/rabbitmq/conf.d/20-cluster.conf
         read_only: true
     networks:
@@ -189,7 +189,7 @@ services:
     volumes:
       - busbooking_rabbitmq_3_data:/var/lib/rabbitmq
       - type: bind
-        source: ./rabbitmq-ha/rabbitmq.conf
+        source: ./deploy/rabbitmq-ha/rabbitmq.conf
         target: /etc/rabbitmq/conf.d/20-cluster.conf
         read_only: true
     networks:

@@ -5,7 +5,7 @@ set -euo pipefail
 # Default mode (--verify-only) restores into a temporary scratch DB, checks table counts and seat
 # invariants, and drops the scratch DB — safe for non-destructive DR drills and CI.
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DB_NAME="${DB_NAME:-busbooking_dev_fresh}"
 DB_USER="${DB_USER:-busbooking_user}"
 NATIVE_MODE=false
