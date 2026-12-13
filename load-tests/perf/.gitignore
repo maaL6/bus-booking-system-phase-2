@@ -1,3 +1,4 @@
 .work/
 .env.perf
 results-raw/
+results-*/

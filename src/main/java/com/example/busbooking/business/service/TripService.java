@@ -5,6 +5,7 @@ import com.example.busbooking.business.port.repository.RouteRepository;
 import com.example.busbooking.business.port.repository.VehicleRepository;
 import com.example.busbooking.business.port.repository.BookingRepository;
 import com.example.busbooking.business.command.SaveTripCommand;
+import com.example.busbooking.business.consistency.StandbyReadAllowed;
 import com.example.busbooking.business.paging.PageQuery;
 import com.example.busbooking.business.paging.PageResult;
 import com.example.busbooking.domain.enums.*;
@@ -118,6 +119,7 @@ public class TripService {
     }
 
     /** Public search: only SCHEDULED trips that are still open for booking. */
+    @StandbyReadAllowed
     @Transactional(readOnly = true)
     public PageResult<Trip> searchTrips(
             Long originId,
@@ -134,6 +136,8 @@ public class TripService {
         );
     }
 
+    /** Public trip detail; its seat count may lag a just-made booking by the replication delay. */
+    @StandbyReadAllowed
     @Transactional(readOnly = true)
     public Trip getTripById(Long tripId) {
         return tripRepository.findById(tripId)
