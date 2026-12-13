@@ -89,7 +89,7 @@ Cấu trúc repository:
 | API và kiểm thử | REST/JSON, Springdoc OpenAPI/Swagger, JUnit, Mockito, Locust |
 | Môi trường | Có thể dùng Docker cho PostgreSQL/Mailpit; cách chạy container phụ thuộc cấu hình repository |
 
-## 4. Cấu hình và chạy nhanh (có thể xem chi tiết tại [Running Guide](docs/phase1/06-running-guide.md))
+## 4. Cấu hình và chạy nhanh (chạy cả hệ thống bằng Docker Compose: [Hướng dẫn chạy](docs/running-guide.md); chạy backend bằng Maven: [Running Guide Pha 1](docs/phase1/06-running-guide.md))
 
 **Cần có:** JDK 21, PostgreSQL, SMTP (có thể dùng Mailpit) và source code chứa `pom.xml`, `mvnw.cmd`.
 
@@ -106,36 +106,37 @@ Khi kết nối database thành công, **Flyway kiểm tra/áp dụng các migra
 
 ## 5. API và kiểm thử
 
-- Tài liệu api đầy đủ: [thiết kế API](docs/phase1/04-api-design.md); Swagger cung cấp đặc tả tại `http://localhost:8085/v3/api-docs` khi backend chạy và docs được bật.
+- Tài liệu api đầy đủ: [thiết kế API Pha 1](docs/phase1/04-api-design.md) và [thay đổi API sau Pha 1](docs/api-changes.md); Swagger cung cấp đặc tả tại `http://localhost:8085/v3/api-docs` khi backend chạy và docs được bật.
 - **File api json:** [api json file](docs/openapi.json)
 
 - **Kiểm thử tự động:** JUnit/Mockito và integration test; chạy `.\mvnw.cmd test` sau khi cấu hình **database test riêng** như Running Guide.
 - **Load test Pha 1 (Kaggle CPU, Locust):** tại 20 người dùng ảo, snapshot CSV ghi GET **2.834 request / 48,01 RPS**, POST **2.789 / 47,21 RPS**; console cuối lượt ghi tương ứng **2.864 / 48,05 RPS** và **2.816 / 47,16 RPS**. Cả hai nguồn ghi 0 lỗi; nguyên nhân chênh lệch và mốc thống kê chuẩn **chưa xác minh**. Đây là *baseline thử nghiệm*, không phải giới hạn hiệu năng của hệ thống. Xem [kết quả kiểm thử tải](docs/phase1/load-test-results.md).
 
-## 6. Tài liệu chi tiết và bàn giao Pha 2
+## 6. Tài liệu
+
+Mục lục đầy đủ: [`docs/README.md`](docs/README.md).
+
+**Cải tiến Pha 2 và hệ thống hiện tại**
 
 | Tài liệu | Nội dung |
 |---|---|
-| [1 Tổng quan và yêu cầu hệ thống](docs/phase1/01-overview-and-requirements.md) | Yêu cầu, actors, nghiệp vụ |
-| [2 Thiết kế database](docs/phase1/02-database-design.md) | ERD, ràng buộc, Flyway migrations |
-| [3 Kiến trúc hệ thống (pha 1)](docs/phase1/03-system-architecture.md) | Thành phần, kiến trúc và hướng phụ thuộc |
-| [4 Thiết kế API](docs/phase1/04-api-design.md) | Các API, phân quyền và hợp đồng |
-| [5 Tổ chức mã nguồn](docs/phase1/05-source-code-design.md) | Tổ chức packages, services, ports và adapters |
-| [6 Hướng dẫn chạy](docs/phase1/06-running-guide.md) | Cấu hình, khởi chạy, kiểm tra và xử lý lỗi |
-| [7 Kết quả kiểm thử tải](docs/phase1/load-test-results.md) | Kết quả baseline Locust, CSV và console |
-| [8 Hướng dẫn kiểm thử tải](load-tests/phase1-locust/load_testing.md) | Hướng dẫn chạy Locust, tạo fixture và phân tích kết quả |
-| [9 API Gateway](docs/api-gateway.md) | Thiết kế biên mạng, JWT RS256, rate limit và TLS |
-| [10 Kết quả Availability Pha 2](docs/results/availability.md) | Báo cáo nâng cấp 4 giai đoạn Availability và kết quả đo `A0`–`A3` |
-| [11 Kết quả hiệu năng Pha 2](docs/results/performance.md) | Đo tải so với commit init, cùng ngân sách 4 CPU: tìm chuyến, đặt vé, tranh ghế, đặt vé khi tìm chuyến dồn dập. Lần 2 (13/12) so sánh hai nhóm backend tách rời với một nhóm gộp: gộp cho 1.600–2.400 req/s tìm chuyến so với 800, nên là cấu hình đề xuất cho một máy |
-| [Tài liệu gốc Pha 1](docs/phase1/README.md) | Bản 01–06 và `openapi.json` đúng như lúc bàn giao Pha 1 (commit init), kèm kết quả kiểm thử tải Pha 1 |
+| [Các cải tiến](docs/improvements.md) | Vấn đề của Pha 1, cải tiến đã làm, lý do và số liệu chứng minh |
+| [Kiến trúc](docs/architecture.md) | Kiến trúc Pha 1 so với hiện tại, thành phần, mạng, đường đi request |
+| [Design pattern](docs/design-patterns.md) | Pattern đã áp dụng và lý do |
+| [Thay đổi API](docs/api-changes.md) | RS256, phân trang, `Idempotency-Key`, mã lỗi mới, hạn mức gateway |
+| [Thay đổi database](docs/database-changes.md) | V17–V20, bảng mới, tách đọc/ghi, backup |
+| [API Gateway](docs/api-gateway.md) | Thiết kế biên mạng, JWT RS256, rate limit và TLS |
+| [Hướng dẫn chạy](docs/running-guide.md) | Docker Compose, overlay, smoke test, lỗi thường gặp |
+| [Kết quả hiệu năng](docs/results/performance.md) | Đo tải so với commit init, cùng ngân sách 4 CPU |
+| [Kết quả availability](docs/results/availability.md) | Kịch bản chịu lỗi A0–A6 trước/sau |
+
+**Pha 1** (bản bàn giao, commit init): [`docs/phase1/`](docs/phase1/README.md) gồm tổng quan và yêu cầu, thiết kế
+database, kiến trúc, API, tổ chức mã nguồn, hướng dẫn chạy và kết quả kiểm thử tải Locust
+([hướng dẫn chạy Locust](load-tests/phase1-locust/load_testing.md)).
 
 > **Lưu ý:** Không commit `.env`, mật khẩu, JWT/OTP secret hay dữ liệu cá nhân thật. Khi thay đổi database, tạo migration Flyway mới thay vì sửa migration đã áp dụng.
 
 ### Gợi ý cải tiến cho Pha 2
 
-- **PostgreSQL và tìm kiếm chuyến xe:** Truy vấn hiện trả về toàn bộ danh sách, còn một số index tăng tốc đã được hoãn ở V16; nên phân tích bằng `EXPLAIN ANALYZE` trên dữ liệu đại diện để chọn index phù hợp và bổ sung phân trang.
-- **Booking đồng thời:** Pha 1 đã có transaction, khóa bi quan và cập nhật ghế có điều kiện; khi tải lớn, cần đo thời gian chờ khóa để tối ưu thời gian giữ khóa, timeout và connection pool. Cân nhắc cơ chế idempotency để tránh tạo booking lặp khi client gửi lại yêu cầu.
-- **Redis Cache cho API đọc:** Các lượt đọc lặp lại có thể làm tăng tải PostgreSQL; cân nhắc cache địa điểm và kết quả tìm chuyến với TTL, cơ chế vô hiệu hóa khi dữ liệu thay đổi. Số ghế khi đặt vé vẫn phải được kiểm tra và cập nhật tại database trong transaction.
-- **Monitoring và logging:** Bổ sung metric độ trễ API, lỗi, connection pool và thời gian chờ khóa để hỗ trợ phát hiện điểm nghẽn. Chuẩn hóa log có mã liên kết request và cảnh báo, đồng thời che thông tin nhạy cảm.
-- **Mở rộng, Docker và CI/CD:** Trên nền Dockerfile/Compose hiện có, chuẩn hóa cấu hình triển khai, bổ sung health check cho backend và pipeline kiểm thử, build image, triển khai. Bộ đếm rate limit auth của backend đã nằm trong `redis-app`, dùng chung cho mọi instance (trong bộ nhớ từng instance khi tắt cache hoặc Redis lỗi).
-- **Kiểm thử tải và bảo mật:** Mở rộng baseline Locust bằng dữ liệu lớn hơn, nhiều tài khoản, tải hỗn hợp đọc/ghi và tranh chấp trên cùng chuyến, kết hợp kiểm tra tính nhất quán ghế. Bổ sung kiểm thử bảo mật tự động và quét dependency để mở rộng độ bao phủ cho JWT, OTP, phân quyền và rate limit đã có.
+Các gợi ý lúc bàn giao Pha 1 (tối ưu PostgreSQL và tìm chuyến, đặt vé đồng thời, cache Redis, monitoring, Docker và
+CI/CD, kiểm thử tải và bảo mật) đã được triển khai; chi tiết và số liệu ở [`docs/improvements.md`](docs/improvements.md).
