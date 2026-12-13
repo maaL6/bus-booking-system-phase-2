@@ -1,5 +1,85 @@
 # Kết quả đo hiệu năng trước/sau Pha 2
 
+Tài liệu có hai lần đo. **Lần 2 (13/12/2026)** đo kiến trúc hiện tại (`edge-lb`, hai gateway, hai nhóm backend) và mục 0 trình bày nó. **Lần 1 (07–08/12/2026)** đo bản `556c161` (một gateway, một nhóm backend) và được giữ nguyên ở mục 1–9 làm mốc so sánh.
+
+## 0. Lần đo 2 (13/12/2026): tách nhóm backend hay gộp
+
+> **Phạm vi:** commit init (`cc0ac24`) so với nhánh `perf/ha-correctness` (tách từ `main` tại `e7dbf56`, gồm định tuyến đọc standby chỉ cho tra cứu công khai và bulkhead đặt vé theo từng chuyến), ở hai cách bố trí cùng mã nguồn và cùng CPU cho từng tầng. Cùng snapshot dữ liệu như lần 1, fixture xuất ngày 13/12, tổng 4,0 CPU. S1–S4, mỗi đích 3 lần, 36 lần đo, 03:02–08:54 ngày 13/12/2026.
+> **Số liệu:** `load-tests/results/phase2_topology/report.md` và `summary.csv`; thử cách chia CPU: `load-tests/results/phase2_topology/pilot-split.md`. Lệnh tái lập: `load-tests/perf/campaign.sh results-topology 3 init current current-pooled -- s1 s2 s3 s4` rồi `load-tests/perf/report/summarize.py`.
+
+### 0.1. Ba đích
+
+| Service | `init` | `current` (như `compose.yaml` trên `main`) | `current-pooled` |
+|---|---|---|---|
+| postgres | 2,0 | 1,0 | 1,0 |
+| edge-lb | – | 0,15 | 0,15 |
+| gateway | – | 2 × 0,5 | 1 × 1,0 |
+| backend (ghi: đặt vé, tài khoản, admin) | 1 × 2,0 | 2 × 0,4 | 2 × 0,7, phục vụ **mọi** route |
+| backend-read (đọc: tìm chuyến, chi tiết chuyến, địa điểm) | – | 2 × 0,3 | – |
+| rabbitmq / redis-app / worker / redis-edge | – | 0,2 / 0,1 / 0,1 / 0,05 | 0,2 / 0,1 / 0,1 / 0,05 |
+| **Tổng** | **4,0** | **4,0** | **4,0** |
+
+`current` và `current-pooled` có cùng CPU cho mỗi tầng (gateway 1,0, backend 1,4), nên chênh lệch giữa chúng là giá và lợi ích của việc tách nhóm, không phải của việc có thêm CPU. Cách chia 0,4 / 0,3 của `current` được chọn sau khi thử ba cách chia (mục 0.4).
+
+### 0.2. Tóm tắt
+
+| Kịch bản | `init` | `current` | `current-pooled` |
+|---|---|---|---|
+| S1 tìm chuyến, năng lực (p95 < 300 ms) | 100 req/s | 800 req/s | **1.600 req/s** (từng lần: 1.600 / 2.400 / 2.400) |
+| S2 đặt vé, năng lực (p95 < 500 ms) | **2.400 req/s** | 800 req/s | 800 req/s (từng lần: 800 / 1.600 / 1.600) |
+| S3 tranh 210 ghế: bán đúng 210, lệch ghế | 210, 0 | 210, 0 | 210, 0 |
+| S3 request vẫn lỗi sau 5 lần thử lại | 0 % | 29 % (382–486 / 1.500) | 8 % (5–147 / 1.500) |
+| S4 đặt vé 300 req/s khi tìm chuyến 1.600 req/s: p95 đặt vé / lỗi tìm | sập từ nấc tìm 400 | 533 ms / 18 % | **22 ms / 0 %** |
+
+Năng lực là trung vị của ba lần đo theo cùng quy tắc như lần 1 (mục 2.3). Ở S2, `current-pooled` có một lần đo khựng 2,6 s ở nấc 1.200 rồi đạt nấc 1.600; hai lần còn lại đạt 1.600, nên năng lực thật của nó nằm quanh 1.600 req/s hơn là 800.
+
+Bốn điều rút ra:
+
+1. **Tách nhóm backend dưới ngân sách cố định làm hệ thống kém đi ở mọi kịch bản.** Cùng 1,4 CPU cho backend, gộp một nhóm cho năng lực tìm chuyến gấp 2–3 lần (1.600–2.400 so với 800 req/s), đặt vé ngang hoặc gấp đôi, ít lỗi hơn khi tranh ghế, và giữ đặt vé nhanh khi tìm chuyến dồn dập. Mỗi nhóm tách ra chỉ dùng được phần CPU của mình: ở S1 nhóm đọc chạm trần 0,6 CPU khi nhóm ghi gần như rảnh, ở S2 thì ngược lại.
+2. **Cô lập đọc/ghi không bảo vệ được đặt vé như kỳ vọng.** Ở S4, khi tìm chuyến làm nhóm đọc của `current` quá tải (1.600 req/s), p95 đặt vé lên 533 ms dù nhóm ghi còn dư; hai nhóm vẫn dùng chung `edge-lb` (0,14 trên 0,15 CPU ở nấc này) và hai gateway, nơi các request tìm chuyến chờ tới 5 s chiếm chỗ. `current-pooled` không quá tải ở nấc đó nên đặt vé vẫn ở 22 ms. Init thì sập toàn bộ vì PostgreSQL bão hòa.
+3. **So với lần 1, kiến trúc trên `main` lùi ở đường đọc.** Bản `556c161` (một gateway 0,45 CPU, một nhóm 2 × 0,55) đạt 1.600 req/s ở S1; `current` chỉ còn 800. Đặt vé giữ 800 req/s ở cả hai. `current-pooled` lấy lại và vượt mức của lần 1 ở đường đọc.
+4. **Tranh ghế vẫn đúng, nhưng bản hiện tại để lọt lỗi ra client.** Cả 36 lần đo không lệch bộ đếm ghế, và S3 luôn bán đúng 210 ghế. Bulkhead đặt vé xếp hàng từng chuyến trong mỗi JVM, tối đa chờ 500 ms; nhóm ghi của `current` (2 × 0,4 CPU) xử lý hàng đợi chậm nên 29 % request vẫn nhận `503` sau 5 lần thử lại, so với 8 % ở `current-pooled` (2 × 0,7) và 0 % ở init (xếp hàng ở khóa PostgreSQL, p95 2,0 s).
+
+**Đề xuất:** với một máy và ngân sách cố định, chạy một nhóm backend (`BACKEND_READ_REPLICAS=0`, `BACKEND_READ_URIS=`), giữ khả năng tách nhóm cho lúc mỗi nhóm có CPU riêng và tự co giãn được (nhiều máy, autoscaling). Tách nhóm chỉ có lợi khi nhóm đọc được thêm tài nguyên mà không lấy của nhóm ghi.
+
+### 0.3. Nút thắt
+
+CPU trung bình theo nấc (phần trăm của một nhân, trung vị ba lần đo); giới hạn trong ngoặc:
+
+| Kịch bản, nấc | `current`: backend (80) / backend-read (60) / gateway (100) / edge-lb (15) | `current-pooled`: backend (140) / gateway (100) / edge-lb (15) |
+|---|---|---|
+| S1, 1.600 | 1 / **57** / 52 / 10 | 55 / 42 / 11 |
+| S1, 2.400 | 1 / **57** / 61 / 12 | **95** / 57 / 14 |
+| S2, 1.200 | **79** / 1 / 46 / 9 | 66 / 38 / 9 |
+| S2, 2.400 | **79** / 1 / 60 / 11 | **131** / 82 / 13 |
+| S4, tìm 1.600 + đặt 300 | 28 / **57** / 66 / **14** | 72 / 49 / 12 |
+
+PostgreSQL không phải nút thắt ở bản hiện tại (tối đa 0,53 trên 1,0 CPU). Ở init nó chạm trần 2 CPU từ nấc tìm chuyến 200, như lần 1.
+
+### 0.4. Thử cách chia CPU giữa hai nhóm
+
+Trước lần đo chính thức, ba cách chia 1,4 CPU được thử (một lần đo mỗi cách, nấc 30 s):
+
+| Mỗi replica: ghi / đọc | S1 | S2 |
+|---|---:|---:|
+| 0,4 / 0,3 | 800 | 800 |
+| 0,45 / 0,25 | 400 | 800 |
+| 0,5 / 0,2 | 200 | 1.200 |
+
+Chuyển CPU sang nhóm ghi tăng năng lực đặt vé ít hơn nhiều so với phần năng lực tìm chuyến mất đi; dưới 0,3 CPU mỗi replica, nhóm đọc bão hòa vì công việc của chính JVM cho mỗi request, cache không gánh được. Chỉ 0,4 / 0,3 không kém hơn ở cả hai đường, nên được giữ cho đích `current`.
+
+### 0.5. Độ tin cậy
+
+- 36/36 lần đo hợp lệ: không lần nào lệch bộ đếm ghế; tiến trình khác trên máy dùng 0,2–1,9 nhân (ngưỡng loại 3 nhân).
+- Trong lần đo này phát hiện `host_noise.sh` đếm nhầm chính k6 là nhiễu (mẫu so khớp cả dòng `ps`, mà dòng bắt đầu bằng số % CPU). Đã sửa lúc 03:58 (giữa chừng, trước init S2 lần 2); mẫu cũ hơn được hiệu chỉnh bằng `load-tests/perf/report/fix_k6_noise.py` (trừ dòng `k6` cùng thời điểm, giữ bản gốc ở `stats.uncorrected.csv`). Lần đo nặng nhất trước khi sửa (init S4 lần 1) đổi từ 3,7 xuống 1,9 nhân. Số nhiễu của lần 1 (mục 2.1) cũng gồm k6, nên đã bị đếm cao hơn thực tế; không lần đo nào của lần 1 bị loại vì nó.
+- S3 của bản hiện tại kết thúc với mã k6 99 vì ngưỡng `booking_error` bị vượt; đó là số lỗi ở dòng S3 của bảng 0.2, như ở lần 1.
+- Mã đo chưa được commit lúc đo; `manifest.json` của mỗi lần đo ghi commit gốc `e7dbf56` cùng SHA-256 của phần thay đổi (`uncommittedChangesSha256`) và ID image.
+- Một máy chạy cả k6 lẫn hệ thống được đo; S2 nấc 30 s như lần 1; các nấc cách xa nhau nên năng lực thật nằm giữa nấc đạt và nấc trượt kế tiếp.
+
+---
+
+Từ đây trở xuống là **lần 1**.
+
 > **Phạm vi:** so sánh commit init (`cc0ac24`) với `main` tại `556c161` (sau PR #42) bằng cùng bộ kịch bản, cùng dữ liệu, cùng tổng ngân sách 4,0 CPU. Đo đêm 07–08/12/2026.
 > **Căn cứ:** `docs/07-phase2-architecture-proposal.md` mục 7.14. Harness: `load-tests/perf/` (xem `README.md` ở đó để tái lập). Số liệu đầy đủ từng nấc, từng loại request: `load-tests/results/phase2_before_after/report.md` và `summary.csv`.
 > **Không thuộc phạm vi:** độ sẵn sàng khi có sự cố (xem `availability.md`), rate limit (bị tắt khi đo), đăng nhập và đăng ký.
