@@ -25,7 +25,7 @@ x-gateway-tls: &gateway-tls
     # Defaults to 0 (no Strict-Transport-Security header) because this overlay is for a self-signed
     # certificate on localhost: HSTS is per host, not per port, so a browser that saw it once would
     # force HTTPS for every other localhost port (and *.localhost) for the whole max-age. Set a
-    # positive value only for a real domain with a real certificate; see docs/09-api-gateway.md.
+    # positive value only for a real domain with a real certificate; see docs/api-gateway.md.
     GATEWAY_HSTS_MAX_AGE_SECONDS: ${GATEWAY_HSTS_MAX_AGE_SECONDS:-0}
 
   # The gateway runs as UID 10001 with a read-only root filesystem, so the mounted file must be

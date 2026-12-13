@@ -55,7 +55,7 @@ src/
 │       ├── application.properties
 │       ├── application-dev.properties
 │       ├── application-test.properties
-│       └── db/migration/       # Flyway V1–V18
+│       └── db/migration/       # Flyway V1–V16
 └── test/java/com/example/busbooking/
     ├── api/
     ├── business/
@@ -218,7 +218,7 @@ Source có `RoleManagementController`/`RoleManagementService` và `BootstrapSupe
 
 - `config/`: `AuthConfig`, `EmailVerificationConfig`, `UserConfig`, `OpenApiConfig`, `TimeConfig`, `BootstrapSuperAdminProperties`.
 - `exception/`: `GlobalExceptionHandler`, `ErrorResponse`, `ApiErrorController`, `ApiErrorWriter`.
-- `resources/`: `application.properties`, `application-dev.properties`, `application-test.properties` và migration Flyway **V1–V18**.
+- `resources/`: `application.properties`, `application-dev.properties`, `application-test.properties` và migration Flyway **V1–V16**.
 
 **Hai nhóm exception khác nhau:** `domain/exception` mô tả lỗi nghiệp vụ; `exception/` chuyển lỗi phù hợp thành phản hồi HTTP/JSON. Lỗi bị Spring Security từ chối trước controller được xử lý qua các handler/filter liên quan.
 
@@ -231,18 +231,12 @@ Ví dụ ở mức thành phần, không thay thế đặc tả API:
 1. Client gửi `POST /api/bookings` với JWT và payload đặt vé.
 2. Spring Security xử lý xác thực và quyền truy cập vào endpoint.
 3. `BookingController` tiếp nhận DTO, sau đó chuyển yêu cầu đến `BookingService`.
-4. `BookingService` kiểm tra số lượng vé, lấy `now` từ `BookingWindow` rồi gọi `TripRepository.reserveSeats(tripId, quantity, earliestBookableDeparture(now))`.
-5. `TripRepositoryAdapter` chạy một câu `UPDATE trips ... WHERE id = ? AND status = 'SCHEDULED' AND available_seats >= ? AND departure_time > ? RETURNING price` bằng `EntityManager.createNativeQuery`: trừ ghế và trả giá vé trong cùng một câu, không đọc trước rồi khóa hàng Trip.
-6. Có giá: service lưu Booking `CONFIRMED` với `unitPrice` là giá vừa trả về, trong cùng `@Transactional`; lỗi lưu làm rollback cả phần trừ ghế. Không có hàng nào được cập nhật: service mới đọc Trip (`findById`) để chọn lỗi — không thấy chuyến (404), chuyến khác `SCHEDULED` hoặc đã quá giờ đặt (400 `BUSINESS_ERROR`), còn lại là thiếu ghế (409 `INSUFFICIENT_SEATS`).
+4. `BookingService` kiểm tra điều kiện chuyến xe, số lượng vé và quyền nghiệp vụ cần thiết.
+5. Service gọi repository port, adapter sử dụng Spring Data JPA và persistence mapper để đọc/ghi dữ liệu.
+6. Trong `@Transactional`, service khóa Trip bằng `PESSIMISTIC_WRITE`, giảm ghế bằng update có điều kiện không âm rồi lưu Booking; lỗi lưu làm rollback cả phần giảm ghế.
 7. Kết quả được ánh xạ thành `BookingResponse` và trả về client.
 
-Một lượt đặt vé thành công không kèm `Idempotency-Key` chỉ còn hai câu SQL nghiệp vụ: `UPDATE trips` và `INSERT INTO bookings`; có `Idempotency-Key` là bốn câu: `INSERT` dòng khóa vào `booking_idempotency`, `UPDATE trips`, `INSERT INTO bookings`, rồi `UPDATE` dòng khóa để gắn booking (trước đây là `SELECT ... FOR NO KEY UPDATE`, năm câu nạp route/location/vehicle/operator, `UPDATE` rồi `INSERT`).
-
-Đồng thời: câu `UPDATE` có điều kiện giữ khóa hàng Trip đến khi commit, nên hai lượt đặt cùng chuyến xếp hàng và lượt sau đánh giá lại `available_seats >= ?` trên dữ liệu mới. `TripService.update/cancel` (quản trị) vẫn khóa Trip bằng `findByIdForUpdate`; câu `UPDATE` của đặt vé chờ khóa đó rồi đánh giá lại `status = 'SCHEDULED'`, còn hủy chuyến chạy sau một lượt đặt đã commit sẽ thấy booking `CONFIRMED` và bị từ chối. Vì vậy không có booking `CONFIRMED` nào nằm trên chuyến `CANCELLED`.
-
-Hủy Booking khóa Booking (`findByIdForUpdate`), kiểm tra quyền và trạng thái, rồi gọi `TripRepository.releaseSeats`: một câu `UPDATE trips t ... WHERE t.available_seats + ? <= (SELECT v.seat_capacity FROM vehicles v WHERE v.id = t.vehicle_id)` chỉ cộng trả ghế khi không vượt `seat_capacity` của xe (subquery tương quan được đánh giá lại trên hàng Trip mới nhất nếu quản trị vừa đổi xe trong lúc câu lệnh chờ khóa); không cập nhật được thì báo `Unable to restore available seats`. Sau đó cập nhật trạng thái Booking trong cùng giao dịch.
-
-Hai câu `UPDATE` native đi thẳng xuống bảng, bỏ qua persistence context của Hibernate; luồng đặt/hủy vé không nạp `TripEntity` trước chúng nên không có trạng thái cũ bị đọc hoặc flush đè. `TripBookingIntegrationTest` có test cạnh tranh ghế cuối, rollback khi lưu Booking lỗi, test hủy chuyến chạy song song với đặt vé và test hoàn ghế không vượt sức chứa của xe (`releaseSeatsNeverExceedsVehicleCapacity`).
+Đối với các yêu cầu đồng thời, code kết hợp transaction, khóa bi quan và cập nhật ghế có điều kiện. Hủy Booking khóa Booking rồi Trip, kiểm tra capacity, hoàn ghế rồi cập nhật trạng thái trong cùng giao dịch. `TripBookingIntegrationTest` có test cạnh tranh ghế cuối và rollback; kết quả pass hiện tại chưa xác minh.
 
 ## 5.10. Quy tắc phụ thuộc và tổ chức kiểm thử
 
@@ -310,10 +304,6 @@ Mũi tên adapter trỏ đến port biểu thị **dependency inversion**: Busin
 | Business | `BookingServiceTest`, `TripServiceTest`, `OperatorServiceTest`, `RoleManagementServiceTest` |
 | Persistence | `AuthPersistenceIntegrationTest`, `TripRepositoryAdapterTest` |
 | Integration | `TripBookingIntegrationTest`, `CoreCatalogWorkflowIntegrationTest`, `AdminManagementIntegrationTest` |
-| Idempotency | `BookingIdempotencyIntegrationTest`: phát lại cùng khóa trả cùng booking, khóa dùng với request khác bị `422`, nhiều request đồng thời cùng khóa chỉ tạo một booking, kiểm tra khóa và trường hành khách |
-| Timeout DB | `DatabaseTimeoutIntegrationTest`: `lock_timeout`, `statement_timeout` và pool cạn đều trả `503 SERVICE_BUSY` nhanh, có ghi log WARN không lộ SQL |
-| Health | `HealthEndpointIntegrationTest`: health/liveness/readiness công khai và không lộ chi tiết thành phần, readiness gồm database, SMTP lỗi không làm health `DOWN`, các đường dẫn Actuator khác bị từ chối |
-| Truy vấn / migration | `TripSearchRepositoryIntegrationTest`: tìm chuyến theo điểm đi, điểm đến, ngày và thứ tự, `totalElements` đúng khi phân trang; `QueryIndexMigrationIntegrationTest`: V17 tạo đủ các index và các index từng phần chỉ phủ chuyến `SCHEDULED` / booking `CONFIRMED` |
 | Security / Notification | `JwtAuthenticationFilterTest`, `JwtServiceTest`, `AuthRequestRateLimiterTest`, `SmtpEmailVerificationSenderTest` |
 
 Bài kiểm thử tải trên Kaggle CPU được lưu riêng trong `load-tests/`, tránh nhầm với unit/integration test Maven.

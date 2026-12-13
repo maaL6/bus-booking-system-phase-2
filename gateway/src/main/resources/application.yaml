@@ -20,7 +20,7 @@ spring:
     timeout-per-shutdown-phase: 20s
   data:
     redis:
-      # Redis for the edge rate limit only (docs/09-api-gateway.md). The password is never logged.
+      # Redis for the edge rate limit only (docs/api-gateway.md). The password is never logged.
       host: ${REDIS_EDGE_HOST:localhost}
       port: ${REDIS_EDGE_PORT:6379}
       password: ${REDIS_EDGE_PASSWORD:}
@@ -58,7 +58,7 @@ spring:
           # overloaded backend's own 503 SERVICE_BUSY reaches the client instead of a gateway 504. The
           # worst case comes from the backend's DB pool/statement timeouts, Redis timeouts, BCrypt bulkhead
           # and booking retry window (src/main/resources/application.properties); RouteTimeoutBudgetTest
-          # computes it and fails when a value here or there drifts (docs/09-api-gateway.md, section 9.2).
+          # computes it and fails when a value here or there drifts (docs/api-gateway.md, section 9.2).
           # A GET failover attempt gets a fresh timeout of its own.
           # The "docs" route is defined in GatewayApplication and exists only when gateway.docs-enabled=true.
           # RequireJwt (protected routes) comes after them so 413 and 415 are decided before the token.

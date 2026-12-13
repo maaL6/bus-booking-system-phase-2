@@ -81,7 +81,7 @@ Chuyển CPU sang nhóm ghi tăng năng lực đặt vé ít hơn nhiều so v�
 Từ đây trở xuống là **lần 1**.
 
 > **Phạm vi:** so sánh commit init (`cc0ac24`) với `main` tại `556c161` (sau PR #42) bằng cùng bộ kịch bản, cùng dữ liệu, cùng tổng ngân sách 4,0 CPU. Đo đêm 07–08/12/2026.
-> **Căn cứ:** `docs/07-phase2-architecture-proposal.md` mục 7.14. Harness: `load-tests/perf/` (xem `README.md` ở đó để tái lập). Số liệu đầy đủ từng nấc, từng loại request: `load-tests/results/phase2_before_after/report.md` và `summary.csv`.
+> **Harness:** `load-tests/perf/` (xem `README.md` ở đó để tái lập). Số liệu đầy đủ từng nấc, từng loại request: `load-tests/results/phase2_before_after/report.md` và `summary.csv`.
 > **Không thuộc phạm vi:** độ sẵn sàng khi có sự cố (xem `availability.md`), rate limit (bị tắt khi đo), đăng nhập và đăng ký.
 
 ## 1. Tóm tắt
@@ -159,7 +159,7 @@ Cách chia 2 CPU của tầng ứng dụng là một lựa chọn của phép đ
 
 Ở khoảng 49 req/s, PostgreSQL của init dùng 0,72 CPU; của bản hiện tại dùng 0,02 CPU.
 
-Tìm chuyến nhanh hơn nhờ index. Chi tiết chuyến chậm đi vì nó vốn chỉ là một lần tra khóa chính ở init, còn bản hiện tại thêm một hop gateway và các replica nhỏ hơn; mục 7.1 của `docs/07` đã dự đoán chi phí này. Ở tải thấp, mức chậm thêm là khoảng 2 ms ở p50 và 7 ms ở p95.
+Tìm chuyến nhanh hơn nhờ index. Chi tiết chuyến chậm đi vì nó vốn chỉ là một lần tra khóa chính ở init, còn bản hiện tại thêm một hop gateway và các replica nhỏ hơn. Ở tải thấp, mức chậm thêm là khoảng 2 ms ở p50 và 7 ms ở p95.
 
 ## 4. Tìm chuyến tới bão hòa (S1)
 
@@ -205,7 +205,7 @@ CPU trung bình theo nấc, tính bằng phần trăm của một nhân:
 | Tìm theo tuyến + ngày | 3.693 byte | 3.714 byte |
 | Chi tiết chuyến | 518 byte | 518 byte |
 
-Tìm theo tuyến ở init trả toàn bộ chuyến của tuyến; bản hiện tại trả một trang. Hai bản không trả cùng một lượng dữ liệu cho cùng URL, và đó chính là thay đổi được đề xuất ở mục 7.6.1 của `docs/07`.
+Tìm theo tuyến ở init trả toàn bộ chuyến của tuyến; bản hiện tại trả một trang. Hai bản không trả cùng một lượng dữ liệu cho cùng URL, và đó chính là thay đổi phân trang của Pha 2.
 
 ### 4.4. Cache
 
@@ -306,12 +306,12 @@ Cả hai bản bán đúng 210 ghế và không bán quá. Init xử lý 1.500 r
 
 Một lần gọi `GET /api/trips` ở init trả toàn bộ 276.195 chuyến. Phép đo này chỉ có 5 request và một lần đo cho mỗi bản; p95 của bản hiện tại là request đầu tiên sau khi khởi động.
 
-## 8. Đối chiếu với đề xuất ở `docs/07`
+## 8. Tổng hợp các cải tiến theo số liệu
 
 | Cải tiến | Số liệu | Trạng thái |
 |---|---|---|
-| Phân trang và bộ lọc mặc định (7.6.1) | Phản hồi 143 MB → 10 KB; tìm theo tuyến 438 KB → 10 KB | Đã chứng minh |
-| Index cho tìm chuyến (7.6.2) | Năng lực tìm 100 → 1.600 req/s; CPU PostgreSQL tại 100 req/s: 1,23 → 0,03 | Đã chứng minh (đo chung với phân trang, không tách riêng) |
+| Phân trang và bộ lọc mặc định | Phản hồi 143 MB → 10 KB; tìm theo tuyến 438 KB → 10 KB | Đã chứng minh |
+| Index cho tìm chuyến | Năng lực tìm 100 → 1.600 req/s; CPU PostgreSQL tại 100 req/s: 1,23 → 0,03 | Đã chứng minh (đo chung với phân trang, không tách riêng) |
 | Cache đọc trên `redis-app` | Năng lực không đổi; CPU PostgreSQL tại 1.600 req/s: 0,32 → 0,09 | Giảm tải database đã chứng minh; tăng năng lực chưa chứng minh |
 | Rút gọn đường ghi | CPU PostgreSQL mỗi lượt đặt: 0,28 → 0,18 ms | Đã chứng minh ở database; bị chi phí tầng ứng dụng lấn át |
 | API Gateway ở biên | Thêm 0,29 ms CPU mỗi request; chi tiết chuyến chậm thêm khoảng 2 ms (p50) ở tải thấp; là nút thắt của cả đọc lẫn ghi với 0,45 CPU | Chi phí đã đo; lợi ích (bảo mật, điểm vào duy nhất) nằm ngoài phép đo này |
