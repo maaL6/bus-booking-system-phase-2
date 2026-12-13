@@ -1,6 +1,7 @@
 package com.example.busbooking.business.service;
 
 import com.example.busbooking.business.command.SaveLocationCommand;
+import com.example.busbooking.business.consistency.StandbyReadAllowed;
 import com.example.busbooking.business.port.repository.LocationRepository;
 import com.example.busbooking.domain.exception.BusinessException;
 import com.example.busbooking.domain.exception.DuplicateLocationException;
@@ -18,10 +19,18 @@ public class LocationService {
         this.locations = locations;
     }
 
+    /** Admin list: reads the primary so a location an admin just saved is listed. */
     @Transactional(readOnly = true)
     public List<Location> search(String query) {
         String normalizedQuery = normalizeQuery(query);
         return locations.search(normalizedQuery);
+    }
+
+    /** Public lookup for the search form; may lag the primary by the replication delay. */
+    @StandbyReadAllowed
+    @Transactional(readOnly = true)
+    public List<Location> searchCatalog(String query) {
+        return locations.search(normalizeQuery(query));
     }
 
     @Transactional
