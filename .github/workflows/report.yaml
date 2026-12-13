@@ -12,6 +12,10 @@ on:
         description: Commit SHA trên nhánh security (để trống để dùng đầu nhánh)
         required: false
         type: string
+      independent_only:
+        description: Chạy bộ test độc lập cho commit tương thích
+        type: boolean
+        default: false
       defensive_only:
         description: Chỉ chạy regression, Passive DAST và SAST
         type: boolean
@@ -57,6 +61,7 @@ jobs:
           printf 'Commit kiểm thử %s\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
 
   security-regression:
+    if: ${{ !inputs.independent_only }}
     needs: revision
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -85,7 +90,7 @@ jobs:
           java-version: "21"
           cache: maven
       - name: Booking authorization and concurrency regression
-        run: ./mvnw -B -ntp -Dtest=TripBookingIntegrationTest test
+        run: bash ./mvnw -B -ntp -Dtest=TripBookingIntegrationTest test
       - name: Upload regression results
         if: always()
         uses: actions/upload-artifact@v7
@@ -96,13 +101,20 @@ jobs:
           retention-days: 7
   active-scan:
     needs: revision
-    if: ${{ github.ref == 'refs/heads/security' && !inputs.defensive_only }}
+    if: ${{ !inputs.independent_only && !inputs.defensive_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.revision.outputs.sha }}
+          persist-credentials: false
+      - name: Checkout active scan helpers
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .ci-scan-helpers
+          persist-credentials: false
       - name: Create temporary test credentials
         run: |
           openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /tmp/zap-key.pem 2>/dev/null
@@ -151,7 +163,7 @@ jobs:
           admin=$(curl -sS --noproxy '' -x http://127.0.0.1:8090 -o /dev/null -w '%{http_code}' http://127.0.0.1:8086/api/admin/bookings)
           echo "ZAP proxy GET /api/admin/bookings as USER: $admin"
           test "$admin" = 403
-          bash scripts/zap-product-flow.sh
+          bash .ci-scan-helpers/scripts/zap-product-flow.sh
           curl -fsSG http://127.0.0.1:8090/JSON/openapi/action/importUrl/ --data-urlencode 'url=http://127.0.0.1:8086/v3/api-docs' > /tmp/zap-import.json
           python3 -c 'import json; d=json.load(open("/tmp/zap-import.json")); assert "importUrl" in d, d'
           run_scan() {
@@ -168,7 +180,7 @@ jobs:
             return 1
           }
           run_scan http://127.0.0.1:8086 USER
-          python3 scripts/zap-coverage.py
+          python3 .ci-scan-helpers/scripts/zap-coverage.py
           mv zap-report/coverage.json zap-report/coverage-user.json
           docker compose -f compose.yaml -f compose.dev.yaml --env-file /tmp/zap-ci.env exec -T postgres psql -v ON_ERROR_STOP=1 -U busbooking_user -d busbooking_dev_fresh -c "UPDATE users SET role_id=(SELECT id FROM roles WHERE name='ADMIN') WHERE email='zap-other@example.com'" >/dev/null
           admin_token=$(cat /tmp/zap-other-token)
@@ -190,8 +202,8 @@ jobs:
           set -euo pipefail
           mkdir -p zap-report
           docker inspect zap-active >/dev/null
-          python3 scripts/zap-coverage.py
-          python3 scripts/zap-coverage-delta.py zap-report/coverage-user.json zap-report/coverage.json zap-report/coverage-admin.json
+          python3 .ci-scan-helpers/scripts/zap-coverage.py
+          python3 .ci-scan-helpers/scripts/zap-coverage-delta.py zap-report/coverage-user.json zap-report/coverage.json zap-report/coverage-admin.json
           curl -fsS http://127.0.0.1:8090/OTHER/core/other/htmlreport/ -o zap-report/active-report.html
           curl -fsS http://127.0.0.1:8090/OTHER/core/other/jsonreport/ -o zap-report/active-report.json
           curl -fsS http://127.0.0.1:8090/JSON/ascan/view/scans/ -o zap-report/active-scans.json
@@ -249,6 +261,7 @@ jobs:
           fi
 
   zap:
+    if: ${{ !inputs.independent_only }}
     needs: revision
     name: ZAP security (${{ matrix.case }})
     runs-on: ubuntu-24.04
@@ -279,6 +292,7 @@ jobs:
           retention-days: 7
 
   zap-controls:
+    if: ${{ !inputs.independent_only }}
     needs: revision
     continue-on-error: true # These cases intentionally fail to demonstrate the verdict controls.
     name: ZAP grading control (${{ matrix.case }})
@@ -294,7 +308,7 @@ jobs:
     name: Staging security gate
     runs-on: ubuntu-24.04
     timeout-minutes: 2
-    if: ${{ always() }}
+    if: ${{ always() && !inputs.independent_only }}
     needs: [zap, component, gateway]
     steps:
       - name: Require all candidate security checks
@@ -307,6 +321,7 @@ jobs:
           [[ "$PASSIVE" == success && "$BACKEND" == success && "$GATEWAY" == success ]]
 
   component:
+    if: ${{ !inputs.independent_only }}
     needs: revision
     name: Defensive backend checks (${{ matrix.case }})
     runs-on: ubuntu-24.04
@@ -355,6 +370,7 @@ jobs:
           retention-days: 7
 
   gateway:
+    if: ${{ !inputs.independent_only }}
     needs: revision
     name: Defensive gateway checks (${{ matrix.case }})
     runs-on: ubuntu-24.04
@@ -386,6 +402,7 @@ jobs:
           retention-days: 7
 
   evidence:
+    if: ${{ !inputs.independent_only }}
     needs: revision
     name: Semgrep gate (${{ matrix.case.id }})
     runs-on: ubuntu-24.04
@@ -466,7 +483,7 @@ jobs:
 
   report:
     name: Security report
-    if: ${{ !cancelled() && needs.revision.result == 'success' }}
+    if: ${{ !cancelled() && !inputs.independent_only && needs.revision.result == 'success' }}
     needs: [revision, security-regression, active-scan, staging, zap-controls, evidence]
     permissions:
       actions: read
@@ -507,3 +524,10 @@ jobs:
           name: security-report-${{ env.HEAD_SHA }}
           path: bao-cao-kiem-thu-bao-mat.md
           if-no-files-found: error
+
+  independent:
+    if: ${{ inputs.independent_only }}
+    needs: revision
+    uses: ./.github/workflows/independent-security.yaml
+    with:
+      target_sha: ${{ needs.revision.outputs.sha }}
