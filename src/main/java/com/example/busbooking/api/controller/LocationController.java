@@ -33,6 +33,6 @@ public class LocationController {
     @GetMapping
     @Operation(summary = "List locations for trip search")
     public List<LocationResponse> list(@RequestParam(required = false) String q) {
-        return cache.getLocations(q, () -> service.search(q).stream().map(mapper::toResponse).toList());
+        return cache.getLocations(q, () -> service.searchCatalog(q).stream().map(mapper::toResponse).toList());
     }
 }

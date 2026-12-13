@@ -115,6 +115,19 @@ backend_services() {
     esac
 }
 
+# Per-replica CPU of the two backend pools in the split targets (two replicas each, 1.4 in total).
+# A single-run pilot on 2026-12-13 (30 s steps; load-tests/results/phase2_topology/pilot-split.md) moved
+# CPU from the read pool (public search, trip detail) to the write pool (bookings, accounts, admin):
+#   write 0.4 / read 0.3   S1 search 800 req/s   S2 booking  800 req/s
+#   write 0.45 / read 0.25 S1 search 400 req/s   S2 booking  800 req/s
+#   write 0.5 / read 0.2   S1 search 200 req/s   S2 booking 1200 req/s
+# Neither pool can spare CPU: what one gains the other loses, and below 0.3 per replica the read pool
+# saturates on per-request JVM work even with the cache. 0.4 / 0.3 is the only split that is not worse on
+# both paths, so it stays the default. PERF_BACKEND_CPUS and PERF_BACKEND_READ_CPUS override the split for
+# experiments; never set them for a reported measurement.
+BACKEND_CPUS="${PERF_BACKEND_CPUS:-0.4}"
+BACKEND_READ_CPUS="${PERF_BACKEND_READ_CPUS:-0.3}"
+
 # "<service> <cpus>" per line: the CPU limit each slow-starting service (the JVMs and RabbitMQ) is measured with. Each tier has the same
 # total in every current target (gateways 1.0, backends 1.4); see compose.current.yaml.
 measured_cpus() {
@@ -123,7 +136,8 @@ measured_cpus() {
         current-pooled)
             printf '%s\n' "gateway 1.0" "backend 0.7" "worker 0.1" "rabbitmq 0.2" ;;
         *)
-            printf '%s\n' "gateway 0.5" "gateway-2 0.5" "backend 0.4" "backend-read 0.3" "worker 0.1" "rabbitmq 0.2" ;;
+            printf '%s\n' "gateway 0.5" "gateway-2 0.5" "backend $BACKEND_CPUS" "backend-read $BACKEND_READ_CPUS" \
+                "worker 0.1" "rabbitmq 0.2" ;;
     esac
 }
 

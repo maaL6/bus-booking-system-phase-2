@@ -82,6 +82,7 @@ else
 fi
 jq -n --arg target "$TARGET" --arg scenario "$SCENARIO" --argjson run "$RUN" --arg startedAt "$STARTED" \
       --arg commit "$(git -C "$ROOT_DIR" rev-parse HEAD)" --arg images "$IMAGES" \
+      --arg dirtyDiff "$(cd "$ROOT_DIR" && { git diff HEAD -- src gateway/src load-tests/perf; git ls-files --others --exclude-standard -- src gateway/src | sort | xargs cat 2>/dev/null; } | shasum -a 256 | cut -d' ' -f1)" \
       --arg scriptSha "$(cat "$PERF_DIR/k6/$SCRIPT" "$PERF_DIR"/k6/lib/*.js | shasum -a 256 | cut -d' ' -f1)" \
       --arg k6 "$(k6 version | head -n 1)" --arg docker "$(docker version --format '{{.Server.Version}}')" \
       --arg fixturesDay "$FIXTURES_DAY" --argjson hostOtherCpu "$(awk -F, '$2 == "host-other" {s += $3; n++} END {printf "%.0f", n ? s / n : 0}' "$OUT_DIR/stats.csv")" \
@@ -89,6 +90,7 @@ jq -n --arg target "$TARGET" --arg scenario "$SCENARIO" --argjson run "$RUN" --a
       --argjson k6Exit "$K6_EXIT" --argjson stepSeconds "${STEP_SECONDS:-60}" --argjson seatViolations "${SEAT_VIOLATIONS:-null}" \
       --slurpfile snapshot "$PERF_DIR/.work/snapshot.manifest.json" \
       '{target: $target, scenario: $scenario, run: $run, startedAt: $startedAt, harnessCommit: $commit,
+        uncommittedChangesSha256: (if $dirtyDiff == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" then null else $dirtyDiff end),
         images: ($images | split(" ") | map(select(. != ""))), scriptSha256: $scriptSha, k6: $k6,
         docker: $docker, k6Exit: $k6Exit,
         cpuLimits: ($cpuLimits | split(" ") | map(select(. != "") | split("=") | {key: .[0], value: (.[1] | tonumber)}) | from_entries), hostOtherCpu: $hostOtherCpu, fixturesDay: $fixturesDay, stepSeconds: $stepSeconds, seatViolations: $seatViolations,
