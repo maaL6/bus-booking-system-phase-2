@@ -1,5 +1,7 @@
 package com.example.busbooking.business.service;
 
+import com.example.busbooking.business.admission.AdmissionTripId;
+import com.example.busbooking.business.admission.TripAdmission;
 import com.example.busbooking.business.paging.PageQuery;
 import com.example.busbooking.business.paging.PageResult;
 import com.example.busbooking.business.port.repository.BookingIdempotencyRepository;
@@ -43,8 +45,9 @@ public class BookingService {
      * transaction before any seat is touched; repeating the same request with the same key returns the
      * booking created first, whatever its current status.
      */
+    @TripAdmission
     @Transactional
-    public Booking create(Long userId, Long tripId, String passengerName,
+    public Booking create(Long userId, @AdmissionTripId Long tripId, String passengerName,
                           String passengerPhone, int quantity, String idempotencyKey) {
         if (idempotencyKey != null && !IDEMPOTENCY_KEY.matcher(idempotencyKey).matches()) {
             throw new InvalidIdempotencyKeyException();
