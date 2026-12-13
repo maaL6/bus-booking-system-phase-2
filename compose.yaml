@@ -54,7 +54,7 @@ x-gateway: &gateway
       condition: service_healthy
 
 services:
-  # TCP load balancer in front of the gateways (edge-lb/haproxy.cfg). Takes a failed gateway out of
+  # TCP load balancer in front of the gateways (deploy/edge-lb/haproxy.cfg). Takes a failed gateway out of
   # rotation within 2 s and keeps serving through the other one.
   edge-lb:
     image: haproxy:3.0-alpine
@@ -65,7 +65,7 @@ services:
 
     volumes:
       - type: bind
-        source: ./edge-lb/haproxy.cfg
+        source: ./deploy/edge-lb/haproxy.cfg
         target: /usr/local/etc/haproxy/haproxy.cfg
         read_only: true
 

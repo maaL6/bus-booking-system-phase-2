@@ -9,7 +9,7 @@
 #                    "down -v" at the end, so the script refuses to start if a project with this
 #                    name already has containers, networks or volumes, unless --force is given.
 #
-# Usage: scripts/compose-smoke.sh [--force]
+# Usage: scripts/smoke/compose-smoke.sh [--force]
 # Needs bash, openssl, curl, Python 3 and docker compose v2. Port 8080 on the host must be free.
 set -euo pipefail
 
@@ -22,7 +22,7 @@ elif [[ $# -gt 0 ]]; then
     exit 2
 fi
 
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMPOSE_YAML="$REPO_DIR/compose.yaml"
 GATEWAY_URL="http://localhost:8080"
 CURL_IMAGE="curlimages/curl:8.17.0"
@@ -374,7 +374,7 @@ $edge_ok && pass "5 edge network reaches only edge-lb: not the gateways ($gatewa
 
 # Verify booking ownership and role changes before the login-quota checks (10, 11).
 # The script uses the gateway container's loopback, leaving the host login quota intact.
-if python3 "$REPO_DIR/scripts/gateway-authorization-smoke.py" \
+if python3 "$REPO_DIR/scripts/smoke/gateway-authorization-smoke.py" \
     docker compose -p "$PROJECT" -f "$COMPOSE_YAML" --env-file "$WORK_DIR/smoke.env"; then
     pass "gateway booking and role authorization"
 else

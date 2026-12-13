@@ -61,6 +61,24 @@ src/main/java/com/example/busbooking/
 └── exception/     # Chuẩn hóa lỗi HTTP
 ```
 
+Cấu trúc repository:
+
+```text
+├── compose*.yaml     # stack chính và các overlay: ha, observability, backup, tls, dev
+├── src/              # backend Spring Boot
+├── gateway/          # API gateway (Spring Cloud Gateway)
+├── deploy/           # cấu hình hạ tầng: edge-lb (HAProxy, keepalived), postgres-ha,
+│                     # rabbitmq-ha, observability (Prometheus, Grafana)
+├── scripts/
+│   ├── ops/          # backup/restore PostgreSQL, sinh chứng chỉ TLS dev
+│   ├── smoke/        # smoke test và kiểm thử chịu lỗi trên Compose (CI dùng compose-smoke.sh)
+│   └── security/     # công cụ ZAP dùng trong workflow bảo mật
+├── security/         # bộ kiểm thử bảo mật: ZAP, Semgrep, kiểm tra độc lập, báo cáo
+├── load-tests/       # kiểm thử tải Pha 1 (Locust), availability (Kaggle), hiệu năng (k6) và số liệu
+├── requests/         # request mẫu (.http)
+└── docs/             # thiết kế 01–09, openapi.json; results/ chứa báo cáo kết quả đo
+```
+
 | Thành phần | Công nghệ và cách sử dụng |
 |---|---|
 | Backend | **Java 21, Spring Boot**, build/chạy bằng Maven Wrapper |
@@ -84,7 +102,7 @@ src/main/java/com/example/busbooking/
    .\mvnw.cmd spring-boot:run
    ```
 
-Khi kết nối database thành công, **Flyway kiểm tra/áp dụng các migration** khi ứng dụng khởi động. Với cấu hình local cổng `8085`, mở [Swagger UI](http://localhost:8085/swagger-ui/index.html) để thử API. Repository có `compose.yaml` với các service `edge-lb` (load balancer TCP trước hai gateway), `gateway` và `gateway-2` (API gateway), `redis-edge` (Redis của rate limit ở gateway, chỉ gateway kết nối được), `redis-app` (Redis cache-aside fail-open cho đường đọc và principal JWT), `backend` và `backend-read` (hai nhóm backend cùng image: `backend-read` phục vụ tra cứu công khai, `backend` phục vụ phần còn lại; mỗi nhóm mặc định `2` replicas, failover `GET` qua gateway), `postgres`, `rabbitmq`, `worker` (relay outbox + gửi OTP bất đồng bộ) và `mailpit`; biến môi trường cho Compose lấy từ `.env.docker.example` (`.env.example` dành cho chạy bằng Maven). Chỉ `edge-lb` publish cổng `8080` (API tại `http://localhost:8080/api`); hai gateway, `redis-edge`, `redis-app`, hai nhóm backend, `postgres`, `rabbitmq`, `worker` và `mailpit` không truy cập được từ máy host. Khi cần truy cập trực tiếp cho phát triển local, chạy kèm `compose.dev.yaml` (`docker compose -f compose.yaml -f compose.dev.yaml up -d`) để mở lại backend `8086` (`replicas: 1`), PostgreSQL `5435` và Mailpit UI `8026`; overlay này bỏ sự cô lập mạng, chỉ dùng ở máy phát triển. Overlay `compose.ha.yaml` (`docker compose -f compose.yaml -f compose.ha.yaml up -d`) thêm PostgreSQL standby với failover tự động, RabbitMQ 3 node và `edge-lb-2`; khi bật, chỉ tìm chuyến, chi tiết chuyến và tra địa điểm công khai đọc từ standby (có thể trễ vài mili giây), còn booking, tài khoản và danh sách admin luôn đọc primary; `scripts/compose-ha.sh` kiểm tra cách định tuyến này và failover trên một stack dùng một lần. Xem cổng, bootstrap và hạn chế SMTP của profile `dev` tại [Running Guide](docs/06-running-guide.md), gateway và mạng Compose tại [API Gateway](docs/09-api-gateway.md), báo cáo nâng cấp Availability tại [Kết quả đo Availability Pha 2](docs/phase2Results/availability.md), và kết quả đo tải so với commit init tại [Kết quả đo hiệu năng Pha 2](docs/phase2Results/performance.md).
+Khi kết nối database thành công, **Flyway kiểm tra/áp dụng các migration** khi ứng dụng khởi động. Với cấu hình local cổng `8085`, mở [Swagger UI](http://localhost:8085/swagger-ui/index.html) để thử API. Repository có `compose.yaml` với các service `edge-lb` (load balancer TCP trước hai gateway), `gateway` và `gateway-2` (API gateway), `redis-edge` (Redis của rate limit ở gateway, chỉ gateway kết nối được), `redis-app` (Redis cache-aside fail-open cho đường đọc và principal JWT), `backend` và `backend-read` (hai nhóm backend cùng image: `backend-read` phục vụ tra cứu công khai, `backend` phục vụ phần còn lại; mỗi nhóm mặc định `2` replicas, failover `GET` qua gateway), `postgres`, `rabbitmq`, `worker` (relay outbox + gửi OTP bất đồng bộ) và `mailpit`; biến môi trường cho Compose lấy từ `.env.docker.example` (`.env.example` dành cho chạy bằng Maven). Chỉ `edge-lb` publish cổng `8080` (API tại `http://localhost:8080/api`); hai gateway, `redis-edge`, `redis-app`, hai nhóm backend, `postgres`, `rabbitmq`, `worker` và `mailpit` không truy cập được từ máy host. Khi cần truy cập trực tiếp cho phát triển local, chạy kèm `compose.dev.yaml` (`docker compose -f compose.yaml -f compose.dev.yaml up -d`) để mở lại backend `8086` (`replicas: 1`), PostgreSQL `5435` và Mailpit UI `8026`; overlay này bỏ sự cô lập mạng, chỉ dùng ở máy phát triển. Overlay `compose.ha.yaml` (`docker compose -f compose.yaml -f compose.ha.yaml up -d`) thêm PostgreSQL standby với failover tự động, RabbitMQ 3 node và `edge-lb-2`; khi bật, chỉ tìm chuyến, chi tiết chuyến và tra địa điểm công khai đọc từ standby (có thể trễ vài mili giây), còn booking, tài khoản và danh sách admin luôn đọc primary; `scripts/smoke/compose-ha.sh` kiểm tra cách định tuyến này và failover trên một stack dùng một lần. Xem cổng, bootstrap và hạn chế SMTP của profile `dev` tại [Running Guide](docs/06-running-guide.md), gateway và mạng Compose tại [API Gateway](docs/09-api-gateway.md), báo cáo nâng cấp Availability tại [Kết quả đo Availability Pha 2](docs/results/availability.md), và kết quả đo tải so với commit init tại [Kết quả đo hiệu năng Pha 2](docs/results/performance.md).
 
 ## 5. API và kiểm thử
 
@@ -92,7 +110,7 @@ Khi kết nối database thành công, **Flyway kiểm tra/áp dụng các migra
 - **File api json:** [api json file](docs/openapi.json)
 
 - **Kiểm thử tự động:** JUnit/Mockito và integration test; chạy `.\mvnw.cmd test` sau khi cấu hình **database test riêng** như Running Guide.
-- **Load test Pha 1 (Kaggle CPU, Locust):** tại 20 người dùng ảo, snapshot CSV ghi GET **2.834 request / 48,01 RPS**, POST **2.789 / 47,21 RPS**; console cuối lượt ghi tương ứng **2.864 / 48,05 RPS** và **2.816 / 47,16 RPS**. Cả hai nguồn ghi 0 lỗi; nguyên nhân chênh lệch và mốc thống kê chuẩn **chưa xác minh**. Đây là *baseline thử nghiệm*, không phải giới hạn hiệu năng của hệ thống. Xem [kết quả kiểm thử tải](load-tests/README.md).
+- **Load test Pha 1 (Kaggle CPU, Locust):** tại 20 người dùng ảo, snapshot CSV ghi GET **2.834 request / 48,01 RPS**, POST **2.789 / 47,21 RPS**; console cuối lượt ghi tương ứng **2.864 / 48,05 RPS** và **2.816 / 47,16 RPS**. Cả hai nguồn ghi 0 lỗi; nguyên nhân chênh lệch và mốc thống kê chuẩn **chưa xác minh**. Đây là *baseline thử nghiệm*, không phải giới hạn hiệu năng của hệ thống. Xem [kết quả kiểm thử tải](docs/results/phase1-load-test.md).
 
 ## 6. Tài liệu chi tiết và bàn giao Pha 2
 
@@ -104,12 +122,12 @@ Khi kết nối database thành công, **Flyway kiểm tra/áp dụng các migra
 | [4 Thiết kế API](docs/04-api-design.md) | Các API, phân quyền và hợp đồng |
 | [5 Tổ chức mã nguồn](docs/05-source-code-design.md) | Tổ chức packages, services, ports và adapters |
 | [6 Hướng dẫn chạy](docs/06-running-guide.md) | Cấu hình, khởi chạy, kiểm tra và xử lý lỗi |
-| [7 Kết quả kiểm thử tải](load-tests/README.md) | Kết quả baseline Locust, CSV và console |
-| [8 Hướng dẫn kiểm thử tải](load-tests/scripts/load_testing.md) | Hướng dẫn chạy Locust, tạo fixture và phân tích kết quả |
+| [7 Kết quả kiểm thử tải](docs/results/phase1-load-test.md) | Kết quả baseline Locust, CSV và console |
+| [8 Hướng dẫn kiểm thử tải](load-tests/phase1-locust/load_testing.md) | Hướng dẫn chạy Locust, tạo fixture và phân tích kết quả |
 | [9 Kiến trúc mục tiêu Pha 2](docs/08-phase2-target-architecture.md) | Sơ đồ kiến trúc Pha 2 và trạng thái triển khai |
 | [10 API Gateway](docs/09-api-gateway.md) | Thiết kế biên mạng, JWT RS256, rate limit và TLS |
-| [11 Kết quả Availability Pha 2](docs/phase2Results/availability.md) | Báo cáo nâng cấp 4 giai đoạn Availability và kết quả đo `A0`–`A3` |
-| [12 Kết quả hiệu năng Pha 2](docs/phase2Results/performance.md) | Đo tải so với commit init, cùng ngân sách 4 CPU: tìm chuyến, đặt vé, tranh ghế, đặt vé khi tìm chuyến dồn dập. Lần 2 (13/12) so sánh hai nhóm backend tách rời với một nhóm gộp: gộp cho 1.600–2.400 req/s tìm chuyến so với 800, nên là cấu hình đề xuất cho một máy |
+| [11 Kết quả Availability Pha 2](docs/results/availability.md) | Báo cáo nâng cấp 4 giai đoạn Availability và kết quả đo `A0`–`A3` |
+| [12 Kết quả hiệu năng Pha 2](docs/results/performance.md) | Đo tải so với commit init, cùng ngân sách 4 CPU: tìm chuyến, đặt vé, tranh ghế, đặt vé khi tìm chuyến dồn dập. Lần 2 (13/12) so sánh hai nhóm backend tách rời với một nhóm gộp: gộp cho 1.600–2.400 req/s tìm chuyến so với 800, nên là cấu hình đề xuất cho một máy |
 
 > **Lưu ý:** Không commit `.env`, mật khẩu, JWT/OTP secret hay dữ liệu cá nhân thật. Khi thay đổi database, tạo migration Flyway mới thay vì sửa migration đã áp dụng.
 

@@ -163,7 +163,7 @@ jobs:
           admin=$(curl -sS --noproxy '' -x http://127.0.0.1:8090 -o /dev/null -w '%{http_code}' http://127.0.0.1:8086/api/admin/bookings)
           echo "ZAP proxy GET /api/admin/bookings as USER: $admin"
           test "$admin" = 403
-          bash .ci-scan-helpers/scripts/zap-product-flow.sh
+          bash .ci-scan-helpers/scripts/security/zap-product-flow.sh
           curl -fsSG http://127.0.0.1:8090/JSON/openapi/action/importUrl/ --data-urlencode 'url=http://127.0.0.1:8086/v3/api-docs' > /tmp/zap-import.json
           python3 -c 'import json; d=json.load(open("/tmp/zap-import.json")); assert "importUrl" in d, d'
           run_scan() {
@@ -180,7 +180,7 @@ jobs:
             return 1
           }
           run_scan http://127.0.0.1:8086 USER
-          python3 .ci-scan-helpers/scripts/zap-coverage.py
+          python3 .ci-scan-helpers/scripts/security/zap-coverage.py
           mv zap-report/coverage.json zap-report/coverage-user.json
           docker compose -f compose.yaml -f compose.dev.yaml --env-file /tmp/zap-ci.env exec -T postgres psql -v ON_ERROR_STOP=1 -U busbooking_user -d busbooking_dev_fresh -c "UPDATE users SET role_id=(SELECT id FROM roles WHERE name='ADMIN') WHERE email='zap-other@example.com'" >/dev/null
           admin_token=$(cat /tmp/zap-other-token)
@@ -202,8 +202,8 @@ jobs:
           set -euo pipefail
           mkdir -p zap-report
           docker inspect zap-active >/dev/null
-          python3 .ci-scan-helpers/scripts/zap-coverage.py
-          python3 .ci-scan-helpers/scripts/zap-coverage-delta.py zap-report/coverage-user.json zap-report/coverage.json zap-report/coverage-admin.json
+          python3 .ci-scan-helpers/scripts/security/zap-coverage.py
+          python3 .ci-scan-helpers/scripts/security/zap-coverage-delta.py zap-report/coverage-user.json zap-report/coverage.json zap-report/coverage-admin.json
           curl -fsS http://127.0.0.1:8090/OTHER/core/other/htmlreport/ -o zap-report/active-report.html
           curl -fsS http://127.0.0.1:8090/OTHER/core/other/jsonreport/ -o zap-report/active-report.json
           curl -fsS http://127.0.0.1:8090/JSON/ascan/view/scans/ -o zap-report/active-scans.json

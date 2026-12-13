@@ -78,7 +78,7 @@ GATEWAY_TESTS = (
 LOCKED_PATHS = (
     "src", "gateway/src", "pom.xml", "gateway/pom.xml", "mvnw", ".mvn",
     "compose.yaml", "compose.tls.yaml", "Dockerfile", ".dockerignore", "gateway/Dockerfile", "gateway/.dockerignore",
-    "docs/openapi.json", "scripts/gateway-authorization-smoke.py",
+    "docs/openapi.json", "scripts/smoke/gateway-authorization-smoke.py",
 )
 
 

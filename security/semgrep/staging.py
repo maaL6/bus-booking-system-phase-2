@@ -161,7 +161,7 @@ def verify_redis_recovery(compose, request, passenger_token, admin_token, login_
 
 
 def verify_candidate(compose, evidence, signing_key):
-    helper = runpy.run_path("scripts/gateway-authorization-smoke.py")
+    helper = runpy.run_path("scripts/smoke/gateway-authorization-smoke.py")
     suffix = secrets.token_hex(5)
     email = f"owner-{suffix}@example.com"
     password = f"Gt1-{secrets.token_hex(16)}"

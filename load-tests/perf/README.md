@@ -24,7 +24,7 @@ Các service JVM không khởi động kịp health check với giới hạn nh�
 `stack.sh` hạ xuống giới hạn đo bằng `docker update` ngay khi stack `healthy`. Giới hạn đang có hiệu lực được
 ghi vào `manifest.json` của mỗi lần đo (`cpuLimits`); xem bằng `stack.sh cpu-limits <đích>`.
 
-`docs/phase2Results/performance.md` có hai lần đo: lần 1 ở commit `556c161`, khi `current` còn là một gateway và
+`docs/results/performance.md` có hai lần đo: lần 1 ở commit `556c161`, khi `current` còn là một gateway và
 một nhóm backend (postgres 2,0 + backend 2 × 0,55 + gateway 0,45); lần 2 (13/12/2026) với ba đích `init`, `current`,
 `current-pooled` như bảng trên. Cách chia 0,4 / 0,3 giữa hai nhóm backend được chọn sau khi thử ba cách chia
 (`load-tests/results/phase2_topology/pilot-split.md`); `PERF_BACKEND_CPUS` và `PERF_BACKEND_READ_CPUS` đổi cách chia

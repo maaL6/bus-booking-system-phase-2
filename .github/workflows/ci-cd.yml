@@ -134,7 +134,7 @@ jobs:
           done
 
       - name: Run Compose smoke test
-        run: ./scripts/compose-smoke.sh
+        run: ./scripts/smoke/compose-smoke.sh
 
   # Images are published only once the whole stack has passed the Compose smoke test.
   docker:

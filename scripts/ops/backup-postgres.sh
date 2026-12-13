@@ -4,7 +4,7 @@ set -euo pipefail
 # Logical PostgreSQL backup with integrity verification (.dump + .sha256) and retention pruning.
 # Supports both Docker Compose (default) and native PostgreSQL (--native, e.g. Kaggle/host).
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BACKUP_DIR="${BACKUP_DIR:-$ROOT_DIR/backups/postgres}"
 KEEP_COUNT="${BACKUP_KEEP_COUNT:-7}"
 DB_NAME="${DB_NAME:-busbooking_dev_fresh}"

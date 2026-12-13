@@ -45,9 +45,12 @@ backups/
 ### VS Code ###
 .vscode/
 
-### Local TLS material (scripts/generate-dev-cert.sh) ###
+### Local TLS material (scripts/ops/generate-dev-cert.sh) ###
 .certs/
 
 ### Agent worktrees and scratch files ###
 .claude/
 .superpowers/
+
+### macOS ###
+.DS_Store
