@@ -71,6 +71,15 @@ class LocationServiceTest {
                 .isInstanceOf(BusinessException.class);
     }
 
+    @Test void catalogSearchAppliesTheSameNormalizationAsTheAdminSearch() {
+        LocationService service = new LocationService(locations);
+        service.searchCatalog("  Ha   Noi ");
+        verify(locations).search("Ha Noi");
+
+        assertThatThrownBy(() -> service.searchCatalog("x".repeat(101)))
+                .isInstanceOf(BusinessException.class);
+    }
+
     @Test void validationUsesNormalizedLengthAndRejectsBlankFields() {
         LocationService service = new LocationService(locations);
         service.create(new SaveLocationCommand("A".repeat(100), "B", "C"));

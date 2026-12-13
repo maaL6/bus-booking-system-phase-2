@@ -2,7 +2,9 @@
 #   docker compose -f compose.yaml -f compose.ha.yaml up -d --build
 #
 # Uses PostgreSQL JDBC targetServerType=primary for write transactions / migrate / worker and
-# targetServerType=preferSecondary for @Transactional(readOnly=true) queries on backend & backend-read.
+# targetServerType=preferSecondary for the read-only use cases marked @StandbyReadAllowed (public trip
+# search, trip detail, location lookup) on backend & backend-read. Every other read stays on the primary,
+# so clients see their own writes. Test: scripts/compose-ha.sh.
 
 x-ha-db-primary-url: &ha-db-primary-url
   DB_URL: jdbc:postgresql://postgres:5432,postgres-standby:5432/busbooking_dev_fresh?targetServerType=primary&connectTimeout=2&socketTimeout=5

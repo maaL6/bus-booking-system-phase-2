@@ -17,8 +17,8 @@ Từ nền **Baseline (`f75202b`: 1 Gateway, 1 Backend, 1 PostgreSQL, `redis-edg
 | **Gateway → Backend thiếu Circuit Breaker thật** | Khi cả pool lỗi/timeout, gateway tiếp tục chờ hết `response-timeout` | **Per-instance Circuit Breaker (`CLOSED`/`OPEN`/`HALF_OPEN`)** trong `BackendRegistry` + **Fail-fast `503 UPSTREAM_UNAVAILABLE`** (`Retry-After: 1`) |
 | **Phụ thuộc SMTP đồng bộ trên HTTP** | Mất `mailpit`/SMTP khiến `POST /api/auth/register` trả `503` (`A3`) | **Transactional Outbox** (`outbox_events` + `AES-256-GCM`) + **`SKIP LOCKED` Lease** + **Publisher Confirms** + **RabbitMQ Retry TTL/DLQ** |
 | **RabbitMQ 1 node + Classic Queue** | Broker đơn lẻ dừng khiến luồng mail ngưng & queue phụ thuộc 1 disk | **RabbitMQ 3-node Raft Cluster + Quorum Queues** (`x-queue-type=quorum`, `x-dead-letter-strategy=at-least-once`, `compose.ha.yaml`) |
-| **SPOF PostgreSQL & Tranh chấp Read/Write** | Mất DB làm sập toàn bộ hệ thống; đọc catalog tranh tài nguyên với ghi | **Primary + Hot Standby Streaming Replication** + **Failover Watcher (`pg_promote`)** + **Read/Write DataSource Split** (`@Transactional(readOnly=true)` → `preferSecondary`) |
-| **Tranh ghế nóng (`S3`) làm cạn Hikari Pool** | 500 user tranh 210 ghế làm nghẽn DB (`12–79` lỗi sau 5 lần retry `503`) | **Per-Trip Fair Admission Bulkhead** (`BookingAdmissionConfig`: 1024-stripe `Semaphore(1, true)` + hàng đợi giới hạn ngoài `@Transactional`) |
+| **SPOF PostgreSQL & Tranh chấp Read/Write** | Mất DB làm sập toàn bộ hệ thống; đọc catalog tranh tài nguyên với ghi | **Primary + Hot Standby Streaming Replication** + **Failover Watcher (`pg_promote`)** + **Read/Write DataSource Split** (chỉ các truy vấn công khai đánh dấu `@StandbyReadAllowed` → `preferSecondary`; mọi truy vấn khác, kể cả `readOnly`, đọc primary) |
+| **Tranh ghế nóng (`S3`) làm cạn Hikari Pool** | 500 user tranh 210 ghế làm nghẽn DB (`12–79` lỗi sau 5 lần retry `503`) | **Per-Trip Fair Admission Bulkhead** (`BookingAdmissionConfig`: mỗi chuyến đang có lượt đặt một `Semaphore(1, true)` riêng, tự xoá khi rảnh, giới hạn số chuyến theo dõi; gắn bằng `@TripAdmission`/`@AdmissionTripId` thay vì tên method; hàng đợi giới hạn ngoài `@Transactional`) |
 | **BCrypt CPU saturation & DB Deadlock** | Burst login làm `p95` đọc tăng `>3×`; deadlock làm lỗi thay vì tự thử lại | **BCrypt Semaphore Bulkhead** (`max=4`) + **DB Transient Retry** (`40P01`/`40001` ngoài `@Transactional`) + **Fail-fast DB timeouts** |
 | **Thiếu Observability, SLO, Backup & Migrate job** | Không đo được SLO/budget; nhiều replica cùng chạy Flyway; chưa có DR drill | **Micrometer + Prometheus + SLO Burn-Rate Alerts + Grafana**, **`migrate` one-shot profile**, **`backup-postgres.sh` / `restore-postgres.sh`** |
 
@@ -40,7 +40,7 @@ flowchart LR
     MIG["migrate job (one-shot Flyway)"] -.->|"chạy trước khi mở traffic"| PGP
     BE & BER <-->|"Cache-Aside + CB fail-open (100ms)"| RA[("redis-app (128MB)")]
     BE -->|"Write TX"| PGP[("PostgreSQL Primary")]
-    BE & BER -->|"@Transactional(readOnly=true)"| PGS[("PostgreSQL Hot Standby")]
+    BE & BER -->|"@StandbyReadAllowed (search, trip, location)"| PGS[("PostgreSQL Hot Standby")]
     PGP -.->|"Streaming WAL + pg_promote failover"| PGS
 
     BE -->|"outbox_events cùng TX"| PGP
@@ -87,7 +87,7 @@ flowchart LR
    - Profile `migrate` ([application-migrate.properties](../../src/main/resources/application-migrate.properties)) chạy Flyway + validate schema rồi thoát mã `0`, gỡ bỏ phụ thuộc tuần tự giữa `backend` và `backend-read`.
    - Bộ script [backup-postgres.sh](../../scripts/backup-postgres.sh) & [restore-postgres.sh](../../scripts/restore-postgres.sh) (hỗ trợ cả Compose và `--native`, có `--verify-only` tự kiểm tra toàn vẹn ghế) cùng [compose.backup.yaml](../../compose.backup.yaml).
 6. **P1 — Xoá SPOF Stateful, Edge HA, Gateway Circuit Breaker & Seat Admission:**
-   - **PostgreSQL HA & Read/Write Split:** [compose.ha.yaml](../../compose.ha.yaml) + [db-ha/](../../db-ha) (Primary + Hot Standby `pg_basebackup` + `pg-failover-watcher` chạy `pg_promote(true)`), [ReadWriteDataSourceConfig.java](../../src/main/java/com/example/busbooking/config/ReadWriteDataSourceConfig.java) định tuyến `@Transactional(readOnly=true)` sang `preferSecondary` (standby trước, primary fallback).
+   - **PostgreSQL HA & Read/Write Split:** [compose.ha.yaml](../../compose.ha.yaml) + [db-ha/](../../db-ha) (Primary + Hot Standby `pg_basebackup` + `pg-failover-watcher` chạy `pg_promote(true)`), [ReadWriteDataSourceConfig.java](../../src/main/java/com/example/busbooking/config/ReadWriteDataSourceConfig.java) định tuyến các truy vấn công khai đánh dấu `@StandbyReadAllowed` (tìm chuyến, chi tiết chuyến, tra địa điểm) sang `preferSecondary` (standby trước, primary fallback); booking, tài khoản và danh sách admin luôn đọc primary để thấy ngay dữ liệu vừa ghi. Kiểm thử: `scripts/compose-ha.sh`.
    - **RabbitMQ 3-node Raft Cluster + Quorum Queues:** Bật `APP_RABBITMQ_QUORUM_QUEUES=true` trên stack HA ([rabbitmq.conf](../../rabbitmq-ha/rabbitmq.conf)).
    - **Gateway Per-Instance Circuit Breaker:** Ngắt mạch `OPEN` sau 3 lỗi transport/timeout liên tiếp (`10 s`), fail-fast `503 UPSTREAM_UNAVAILABLE`, probe đơn lẻ ở `HALF_OPEN`.
    - **Edge LB HA:** `edge-lb-2` + [keepalived-master.conf](../../edge-lb/keepalived-master.conf) / [keepalived-backup.conf](../../edge-lb/keepalived-backup.conf).

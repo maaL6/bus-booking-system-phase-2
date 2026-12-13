@@ -24,8 +24,11 @@ Các service JVM không khởi động kịp health check với giới hạn nh�
 `stack.sh` hạ xuống giới hạn đo bằng `docker update` ngay khi stack `healthy`. Giới hạn đang có hiệu lực được
 ghi vào `manifest.json` của mỗi lần đo (`cpuLimits`); xem bằng `stack.sh cpu-limits <đích>`.
 
-Kết quả so với `init` trong `docs/phase2Results/performance.md` được đo ở commit `556c161`, khi `current`
-còn là một gateway và một nhóm backend với cách chia postgres 2,0 + backend 2 × 0,55 + gateway 0,45.
+`docs/phase2Results/performance.md` có hai lần đo: lần 1 ở commit `556c161`, khi `current` còn là một gateway và
+một nhóm backend (postgres 2,0 + backend 2 × 0,55 + gateway 0,45); lần 2 (13/12/2026) với ba đích `init`, `current`,
+`current-pooled` như bảng trên. Cách chia 0,4 / 0,3 giữa hai nhóm backend được chọn sau khi thử ba cách chia
+(`load-tests/results/phase2_topology/pilot-split.md`); `PERF_BACKEND_CPUS` và `PERF_BACKEND_READ_CPUS` đổi cách chia
+cho thử nghiệm, không dùng cho số liệu báo cáo.
 
 Rate limit được tắt ở mọi đích vì toàn bộ tải đến từ một địa chỉ.
 
@@ -39,6 +42,10 @@ load-tests/perf/run.sh init s1 1                 # <đích> <s0|s1|s1b|s2|s3|s4>
 load-tests/perf/stack.sh down init
 python3 load-tests/perf/report/summarize.py --raw load-tests/perf/results-raw --out <thư mục>
 ```
+
+Cả đợt đo chính thức (mọi đích × kịch bản × lần đo, từng stack một):
+`load-tests/perf/campaign.sh results-topology 3 init current current-pooled -- s1 s2 s3 s4`. Kết quả thô nằm ở
+`load-tests/perf/<RESULTS_SET>/` (không commit).
 
 Biến tùy chọn cho `run.sh`: `RATES="50,100"` (đổi các nấc tải), `STEP_SECONDS` (mặc định 60),
 `WARMUP_SECONDS` (mặc định 90), `RESULTS_SET` (thư mục nhận kết quả dưới `load-tests/perf`, mặc định
@@ -72,5 +79,8 @@ Docker nên danh sách tiến trình của host không tách riêng được.
 - Nấc nào k6 bỏ rơi request (`dropped_iterations > 0`) thì không đạt tốc độ đặt ra và không được tính vào năng lực.
 - Sau s2 và s3, bộ đếm ghế được kiểm; lần đo có chuyến lệch bị loại.
 - `409` hết ghế là câu trả lời đúng, không phải lỗi.
+
+Trước 13/12/2026 03:58 `host_noise.sh` đếm nhầm chính k6 là nhiễu; `report/fix_k6_noise.py <thư mục kết quả thô>`
+hiệu chỉnh các lần đo cũ hơn mốc đó (chạy một lần, giữ bản gốc ở `stats.uncorrected.csv`).
 
 Test của script tổng hợp: `python3 -B -m unittest discover -s load-tests/perf/report`.

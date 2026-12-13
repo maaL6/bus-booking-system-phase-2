@@ -11,7 +11,10 @@ set -uo pipefail
 PERF_CONTAINERS='^(busbooking-perf-|busbooking-db$|busbooking-docker-mailpit$)'
 
 host_processes() {
-    ps -Ao %cpu=,comm= | awk '$0 !~ /(^|\/)k6$/ && $0 !~ /Virtualization|com\.docker|Docker/ {s += $1} END {printf "%.0f\n", s}'
+    # Match the command alone ($2...), not the whole line: "ps" prints "  12.3 k6", and a pattern anchored at
+    # the line start never matched, so k6 itself used to be counted as noise.
+    ps -Ao %cpu=,comm= | awk '{cmd = $0; sub(/^ *[0-9.]+ +/, "", cmd)}
+        cmd !~ /(^|\/)k6$/ && cmd !~ /Virtualization|com\.docker|Docker/ {s += $1} END {printf "%.0f\n", s}'
 }
 
 other_containers() {
