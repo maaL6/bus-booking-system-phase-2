@@ -7,38 +7,14 @@
 |---|---|
 | Kiểu API | REST trên HTTP; JSON cho các request/response có body |
 | Prefix | `/api` |
-| URL phát triển tham khảo | `http://localhost:8085` (backend chạy trực tiếp); `http://localhost:8080` (Docker Compose, qua API gateway) — phụ thuộc cấu hình môi trường |
-| Xác thực | JWT ký RS256: `Authorization: Bearer <token>` |
+| URL phát triển tham khảo | `http://localhost:8085` (phụ thuộc cấu hình môi trường) |
+| Xác thực | JWT: `Authorization: Bearer <token>` |
 | Vai trò | `USER`, `ADMIN`, `SUPER_ADMIN` |
 | Công cụ mô tả API | Springdoc OpenAPI / Swagger UI (khi được bật) |
 
 **Nguyên tắc:** Các endpoint public không yêu cầu đăng nhập. Endpoint protected yêu cầu JWT hợp lệ và tài khoản đủ điều kiện. `ADMIN` và `SUPER_ADMIN` sử dụng các API quản trị nghiệp vụ; chỉ `SUPER_ADMIN` được quản lý vai trò. Quyền sở hữu Booking vẫn được kiểm tra tại tầng nghiệp vụ. Bearer token không hợp lệ nếu được gửi tới endpoint public có thể bị chặn theo cấu hình bảo mật hiện tại.
 
-Các mã HTTP thường gặp: `200` (đọc/cập nhật/hủy mềm thành công), `201` (tạo), `202` (tiếp nhận yêu cầu), `204` (thành công không body), `400` (đầu vào không hợp lệ), `401` (chưa xác thực), `403` (không đủ quyền), `404` (không tìm thấy), `409` (xung đột nghiệp vụ), `422` (`Idempotency-Key` dùng lại với request khác), `429` (vượt giới hạn tần suất; qua gateway có thể đến từ gateway trên mọi route, kèm `Retry-After`), `503` (dịch vụ email không khả dụng; `SERVICE_BUSY` khi database bận). Mã và body cụ thể phải theo controller/handler; OpenAPI hiện ghi sai `200` thay vì `201` cho POST Admin Location/Operator/Route/Vehicle (POST Booking đã ghi đúng `201`).
-
-### Phân trang
-
-Bốn API danh sách có thể trả nhiều bản ghi được phân trang: `GET /api/trips`, `GET /api/users/me/bookings`, `GET /api/admin/trips`, `GET /api/admin/bookings`. Các danh sách danh mục admin (địa điểm, nhà xe, tuyến, xe) vẫn trả mảng vì số lượng nhỏ.
-
-| Tham số | Mặc định | Ràng buộc |
-|---|---|---|
-| `page` | `0` | Đánh số từ 0, `>= 0` |
-| `size` | `20` | `1`–`100` |
-
-Thứ tự cố định, không có tham số sort: chuyến theo `departureTime` tăng dần rồi `id`; booking mới nhất trước theo `bookedAt` giảm dần rồi `id` giảm dần. Khóa phụ `id` giúp trang không bị trùng/sót khi nhiều bản ghi cùng thời điểm.
-
-```json
-{
-  "content": [ ... ],
-  "page": 0,
-  "size": 20,
-  "totalElements": 200325,
-  "totalPages": 10017,
-  "hasNext": true
-}
-```
-
-`page`/`size` sai giá trị trả `400 VALIDATION_ERROR` với `details.page` hoặc `details.size`; sai kiểu (ví dụ `page=abc`) trả `400 INVALID_REQUEST`. Trang vượt quá cuối trả `content` rỗng cùng `totalElements` thực tế.
+Các mã HTTP thường gặp: `200` (đọc/cập nhật/hủy mềm thành công), `201` (tạo), `202` (tiếp nhận yêu cầu), `204` (thành công không body), `400` (đầu vào không hợp lệ), `401` (chưa xác thực), `403` (không đủ quyền), `404` (không tìm thấy), `409` (xung đột nghiệp vụ), `429` (vượt giới hạn tần suất), `503` (dịch vụ email không khả dụng). Mã và body cụ thể phải theo controller/handler; OpenAPI hiện ghi sai `200` thay vì `201` cho POST Booking và POST Admin Location/Operator/Route/Vehicle.
 
 ## 4.2. Danh sách các API đã triển khai
 
@@ -121,16 +97,15 @@ Content-Type: application/json
 - OTP dài 6 chữ số, dùng một lần, hiệu lực 10 phút, tối đa 5 lần nhập sai mỗi mã; gửi lại cách ít nhất 60 giây. OTP thô không được trả qua API và không lưu ở database; hệ thống lưu HMAC digest.
 - `resend-verification` dùng phản hồi chung để hạn chế dò tìm tài khoản. OTP mới vô hiệu hóa mã trước đó.
 - Mật khẩu lưu dưới dạng hash BCrypt; không trả hash trong JSON. Đăng ký yêu cầu mật khẩu không trắng, tối thiểu 8 ký tự và tối đa 72 byte UTF-8; login yêu cầu mật khẩu không rỗng, tối đa 72 byte UTF-8. JWT chỉ được cấp khi đăng nhập thành công.
-- JWT được ký bằng **RS256** (khóa bí mật RSA tối thiểu 2048 bit, biến `JWT_PRIVATE_KEY`) và được xác minh ở security filter bằng khóa công khai suy ra từ khóa đó. Chỉ chấp nhận `RS256`: token HS256 (kể cả token phát trước khi chuyển sang RS256), RS384/RS512, PS256 và token không ký (`alg=none`) đều bị từ chối với `401`. Token còn phải có `iss` đúng cấu hình, `sub` là ID user dương, có `iat` và `exp`; đúng thời điểm `exp` là đã hết hạn, không cho phép lệch đồng hồ, độ dài tối đa 8192 ký tự. Quyền và tình trạng tài khoản được kiểm tra theo dữ liệu hiện hành. Khi đi qua API gateway (Docker Compose), gateway kiểm trước cùng các luật này bằng khóa công khai `JWT_PUBLIC_KEY` trên các endpoint protected (`/api/auth/me`, `/api/users/me`, `/api/users/me/bookings`, `/api/bookings`, `/api/bookings/{id}`, `/api/admin/**`): thiếu token, nhiều header `Authorization`, scheme khác `Bearer` hoặc token không hợp lệ đều nhận `401 UNAUTHORIZED` `Authentication is required` kèm `WWW-Authenticate: Bearer` ngay tại gateway, cùng dạng với `401` của backend; token hợp lệ được chuyển tiếp nguyên vẹn và backend vẫn kiểm lại. Endpoint public không bị gateway kiểm token. Chi tiết tại [`09-api-gateway.md`](09-api-gateway.md) mục 9.5. Mặc định TTL được mô tả là 24 giờ; giá trị triển khai lấy theo cấu hình.
-- Các endpoint auth còn áp dụng giới hạn tần suất theo IP/endpoint trong cấu hình hiện tại (mặc định trong tài liệu cũ: register 5, login 10, verify 20, resend 5 yêu cầu/60 giây). Khi `APP_CACHE_ENABLED=true` (mặc định), bộ đếm nằm trong `redis-app` nên **mọi replica backend dùng chung một hạn mức** (script Lua nguyên tử, khóa `ratelimit:auth:v1:<endpoint>:<sha256(địa chỉ client)>` có TTL bằng cửa sổ, không lưu địa chỉ IP thô). Khi `APP_CACHE_ENABLED=false`, hoặc trong `APP_CACHE_CIRCUIT_OPEN_DURATION` (mặc định 10 s) sau mỗi lần `redis-app` lỗi/quá timeout, mỗi replica đếm trong bộ nhớ riêng (N replica thì hạn mức thực tế gấp N); limiter không bao giờ tắt vì Redis lỗi. `redis-app` dùng `allkeys-lru` nên một bộ đếm có thể bị đẩy ra sớm, client đó được cửa sổ mới. Khóa đếm là địa chỉ client do Tomcat cung cấp: chạy độc lập là địa chỉ kết nối TCP, header `X-Forwarded-For`/`Forwarded`/`X-Real-IP` do client gửi bị bỏ qua; sau gateway (`FORWARD_HEADERS_STRATEGY=native`, `TRUSTED_PROXY_REGEX` khớp địa chỉ gateway) là địa chỉ client do gateway tin cậy chuyển tiếp trong `X-Forwarded-For`. Khi bảng đếm trong bộ nhớ đủ `AUTH_RATE_MAX_KEYS` khóa, khóa mới loại cửa sổ được tạo sớm nhất thay vì bị từ chối.
-- Khi gọi qua API gateway, **mọi route** còn có rate limit ở biên (token bucket trên Redis, dùng chung cho mọi instance gateway): theo địa chỉ client với `catalog-read` (20 req/s, burst 40) và 4 endpoint auth (register 5, login 10, verify-email 20, resend-verification 5 lần mỗi phút), theo user đã xác thực với các route cần đăng nhập (10 req/s cho đọc/sửa hồ sơ và đọc/hủy booking, 5 lần tạo booking mỗi 10 giây, 20 req/s cho admin). Vượt hạn mức thì gateway trả `429` với `error` `RATE_LIMITED`, `message` `Too many requests; please try again later` và header `Retry-After` (số giây chờ: 1, 2, 3, 6 hoặc 12 tùy route), không chạm backend; không có header `X-RateLimit-*`. Với 4 endpoint auth, gateway và backend cùng giới hạn; request thứ 11 trong một phút thường bị gateway trả lời trước. Bảng hạn mức đầy đủ và hành vi khi Redis lỗi (cho đi qua) ở [`09-api-gateway.md`](09-api-gateway.md) mục 9.6.
+- JWT được xác minh ở security filter; quyền và tình trạng tài khoản được kiểm tra theo dữ liệu hiện hành. Mặc định TTL được mô tả là 24 giờ; giá trị triển khai lấy theo cấu hình.
+- Các endpoint auth còn áp dụng giới hạn tần suất theo IP/endpoint trong cấu hình hiện tại (mặc định trong tài liệu cũ: register 5, login 10, verify 20, resend 5 yêu cầu/60 giây). Đây là bộ đếm trong bộ nhớ; **không phải rate limiter dùng chung nhiều instance**.
 
 ### 4.3.2. User Profile, Booking History
 | API | Ý nghĩa | Quy tắc chính |
 |---|---|---|
 | `GET /api/users/me` | Xem profile | `200 UserResponse` của JWT hiện tại; không nhận userId từ client |
 | `PUT /api/users/me` | Sửa profile | Bắt buộc `fullName`, `phone` theo validation xác thực; trả `200 UserResponse`; không cho tự sửa email, role, password hoặc trạng thái |
-| `GET /api/users/me/bookings` | Lịch sử Booking cá nhân, phân trang (`page`, `size`), mới nhất trước | Chỉ USER được đọc danh sách Booking của mình; ADMIN/SUPER_ADMIN bị từ chối |
+| `GET /api/users/me/bookings` | Lịch sử Booking cá nhân | Chỉ USER được đọc danh sách Booking của mình; ADMIN/SUPER_ADMIN bị từ chối |
 
 ```json
 {
@@ -144,8 +119,8 @@ Content-Type: application/json
 | API | Bộ lọc / tham số | Ý nghĩa |
 |---|---|---|
 | `GET /api/locations` | `q` (tùy chọn) | Danh sách Location để lấy ID và tìm chuyến |
-| `GET /api/trips` | `originId`, `destinationId`, `departureDate`, `page`, `size` | Tìm kiếm chuyến còn mở bán, phân trang: chỉ `SCHEDULED` và khởi hành sau `now + booking.cutoff-minutes` (giờ `booking.time-zone`); ngày có dạng `YYYY-MM-DD`; sắp xếp theo giờ khởi hành |
-| `GET /api/trips/{tripId}` | `tripId` | Chi tiết một chuyến xe ở mọi trạng thái, kể cả chuyến đã khởi hành (phục vụ lịch sử booking) |
+| `GET /api/trips` | `originId`, `destinationId`, `departureDate` | Tìm kiếm các chuyến xe; ngày có dạng `YYYY-MM-DD` |
+| `GET /api/trips/{tripId}` | `tripId` | Chi tiết một chuyến xe |
 
 Ví dụ:
 
@@ -159,7 +134,7 @@ Dữ liệu trả về có thể chứa điểm đi/đến, thời điểm khở
 
 | API | Ý nghĩa | Quy tắc chính |
 |---|---|---|
-| `POST /api/bookings` | Tạo đặt vé | Chỉ USER; Trip tồn tại, `SCHEDULED`, còn mở bán (khởi hành sau `now + cutoff`), quantity 1–100 và đủ ghế; lưu giá tại thời điểm đặt, giảm ghế; header `Idempotency-Key` tùy chọn |
+| `POST /api/bookings` | Tạo đặt vé | Chỉ USER; Trip tồn tại, `SCHEDULED`, quantity > 0 và đủ ghế; lưu giá tại thời điểm đặt, giảm ghế; chưa kiểm tra giờ khởi hành |
 | `GET /api/bookings/{bookingId}` | Xem chi tiết | USER chỉ xem Booking của mình; ADMIN/SUPER_ADMIN có thể xem Booking khác |
 | `DELETE /api/bookings/{bookingId}` | Hủy đặt vé | **Hủy nghiệp vụ**, không xóa vật lý; kiểm tra quyền, chưa `CANCELLED`, hoàn ghế không vượt capacity; chưa có cutoff theo thời gian/trạng thái Trip |
 
@@ -169,7 +144,6 @@ Ví dụ tạo Booking:
 POST /api/bookings
 Content-Type: application/json
 Authorization: Bearer <token>
-Idempotency-Key: 3f9c1b2e-booking-01
 ```
 
 ```json
@@ -183,18 +157,7 @@ Idempotency-Key: 3f9c1b2e-booking-01
 
 Tạo thành công: `201 Created`, response chứa thông tin Booking (mã Booking, chuyến xe, số lượng, giá, trạng thái, thời điểm đặt). Booking đã hủy có trạng thái `CANCELLED`; các Booking hợp lệ mới được tạo có trạng thái `CONFIRMED` theo hợp đồng hiện tại.
 
-**Giới hạn trường:** `passengerName` không rỗng, tối đa 100 ký tự; `passengerPhone` khớp `^\+?[0-9]{8,15}$` (ví dụ `0901234567`, `+84901234567`); `quantity` từ 1 đến 100. Vi phạm trả `400 VALIDATION_ERROR` với `details` theo tên trường.
-
-**`Idempotency-Key`** (tùy chọn, để client gửi lại an toàn khi mất phản hồi):
-
-- Hợp lệ khi khớp `^[A-Za-z0-9_-]{1,64}$`. Có header nhưng không khớp (kể cả rỗng) trả `400 VALIDATION_ERROR`, `details = {"Idempotency-Key": "Must be 1-64 characters of letters, digits, '-' or '_'"}`.
-- Khóa có phạm vi theo người dùng đã xác thực; hai người dùng dùng cùng giá trị là hai khóa khác nhau.
-- Gửi lại cùng khóa với cùng `tripId`, `passengerName`, `passengerPhone`, `quantity`: trả `201` với Booking đã tạo lần đầu, trạng thái là trạng thái hiện tại (có thể `CANCELLED`), không giữ thêm ghế. Request đồng thời cùng khóa chờ request đầu kết thúc rồi nhận cùng Booking; thời gian chờ bị chặn bởi `lock_timeout` (mặc định 2 giây), quá ngưỡng này request thứ hai nhận `503 SERVICE_BUSY` và nên thử lại với cùng khóa.
-- Cùng khóa nhưng khác nội dung: `422 IDEMPOTENCY_KEY_REUSED`, thông điệp `"Idempotency-Key was already used with a different request"`.
-- Request lỗi nghiệp vụ (ví dụ `409 INSUFFICIENT_SEATS`) không giữ khóa; gửi lại cùng khóa được xử lý từ đầu.
-- Không có header: hành vi như trước, mỗi request tạo một Booking. CORS cho phép header này.
-
-**Tính nhất quán:** `BookingService` dùng `@Transactional`. Tạo Booking không khóa và không nạp Trip: `TripRepository.reserveSeats` là một câu `UPDATE` có điều kiện (`status = 'SCHEDULED'`, `available_seats >= ?`, giờ khởi hành sau mốc đóng bán) trả về giá vé, rồi lưu Booking; Trip chỉ được đọc sau khi `UPDATE` không đổi hàng nào, để phân loại lỗi. Hủy khóa Booking (`findByIdForUpdate`), hoàn ghế bằng `TripRepository.releaseSeats` (một câu `UPDATE` có điều kiện, không vượt `seat_capacity` của xe) rồi đổi trạng thái; cũng không khóa hay nạp Trip. Chỉ quản trị cập nhật/hủy chuyến (`TripService.update/cancel`) còn khóa hàng Trip bằng `PESSIMISTIC_WRITE`; câu `UPDATE` của đặt/hủy vé chờ khóa đó rồi đánh giá lại điều kiện. Hết ghế trả `409 INSUFFICIENT_SEATS`; Trip không `SCHEDULED`, đã khởi hành/trong cutoff, hủy lặp hoặc không thể hoàn ghế trả `400 BUSINESS_ERROR`. Không coi mọi `409` là sự cố hạ tầng.
+**Tính nhất quán:** `BookingService` dùng `@Transactional`; tạo Booking khóa Trip bằng `PESSIMISTIC_WRITE`, giảm ghế bằng update có điều kiện không âm rồi lưu Booking. Hủy khóa Booking rồi Trip, kiểm tra capacity, hoàn ghế rồi đổi trạng thái. Hết ghế trả `409 INSUFFICIENT_SEATS`; Trip không `SCHEDULED`, hủy lặp hoặc không thể hoàn ghế trả `400 BUSINESS_ERROR`. Không coi mọi `409` là sự cố hạ tầng.
 
 ### 4.3.5. Role Management
 
@@ -212,11 +175,11 @@ Chỉ chấp nhận `USER` hoặc `ADMIN`. Nâng từ USER lên ADMIN yêu cầu
 
 | API | Tham số / dữ liệu | Quy tắc chính |
 |---|---|---|
-| `GET /api/admin/trips` | `routeId`, `status`, `departureDate`, `page`, `size` (tùy chọn) | Xem chuyến ở các trạng thái cho quản trị, phân trang |
+| `GET /api/admin/trips` | `routeId`, `status`, `departureDate` (tùy chọn) | Xem chuyến ở các trạng thái cho quản trị |
 | `POST /api/admin/trips` | `routeId`, `vehicleId`, `departureTime`, `arrivalTime`, `price` | Tạo `SCHEDULED`, số ghế ban đầu theo capacity xe |
 | `PUT /api/admin/trips/{tripId}` | Các trường Trip tương ứng | Chỉ cập nhật chuyến `SCHEDULED`; áp dụng kiểm tra đổi xe/sức chứa |
 | `DELETE /api/admin/trips/{tripId}` | `tripId` | Hủy mềm Trip; không xóa DB record |
-| `GET /api/admin/bookings` | `userId`, `tripId`, `status`, `page`, `size` (tùy chọn) | Xem danh sách Booking toàn hệ thống, phân trang, mới nhất trước |
+| `GET /api/admin/bookings` | `userId`, `tripId`, `status` (tùy chọn) | Xem danh sách Booking toàn hệ thống |
 
 Ví dụ tạo/cập nhật Trip:
 
@@ -308,16 +271,15 @@ Biển số được chuẩn hóa, là duy nhất; sức chứa phải hợp l�
 
 | HTTP | Tình huống |
 |---:|---|
-| 400 | Request/validation sai (kể cả `Idempotency-Key` sai định dạng), enum/thời gian không hợp lệ; `BUSINESS_ERROR` khi đặt Trip không `SCHEDULED` hoặc đã hết giờ bán, hủy Booking lặp hoặc không thể hoàn ghế |
+| 400 | Request/validation sai, enum/thời gian không hợp lệ; `BUSINESS_ERROR` khi đặt Trip không `SCHEDULED`, hủy Booking lặp hoặc không thể hoàn ghế |
 | 401 | Thiếu/không hợp lệ JWT; thông tin đăng nhập không hợp lệ |
 | 403 | Không đủ vai trò hoặc bị từ chối quyền sở hữu |
 | 404 | Tài nguyên không tồn tại |
 | 409 | Trùng định danh; `TRIP_CONFLICT` khi cập nhật/hủy Trip trái điều kiện; `INSUFFICIENT_SEATS` khi hết ghế; `ACCOUNT_NOT_ELIGIBLE` khi nâng role không đủ điều kiện |
-| 422 | `IDEMPOTENCY_KEY_REUSED` khi `Idempotency-Key` đã dùng cho một request đặt vé khác |
-| 429 | Vượt rate limit: ở gateway trên mọi route (`RATE_LIMITED`, kèm `Retry-After`), hoặc rate limit xác thực/OTP của backend |
-| 503 | Email delivery tạm không khả dụng; `SERVICE_BUSY` (`"Service is busy; retry shortly"`, header `Retry-After: 1`) khi xung đột khóa (chờ quá `lock_timeout` hoặc deadlock), câu lệnh chạy quá `statement_timeout` hoặc hết connection trong pool quá `connection-timeout`; transaction đã bị rollback nên thử lại an toàn, client có thể thử lại sau 1 giây (với POST Booking nên gửi lại cùng `Idempotency-Key`) |
+| 429 | Vượt rate limit xác thực hoặc OTP |
+| 503 | Email delivery tạm không khả dụng |
 
-Kết quả lỗi phải được chuẩn hóa bởi exception/security boundary, không để lộ password hash, OTP, JWT hoặc thông tin nội bộ vào response. CORS chỉ cho phép origin theo cấu hình hiện tại; thông số triển khai kiểm tra tại `SecurityConfig`. Sau gateway, CORS được giao cho gateway: backend chạy với `CORS_ENABLED=false`, không đăng ký `CorsFilter`, request có `Origin` được xử lý như request thường và không nhận header CORS từ backend. Trong Docker Compose, gateway áp cùng hợp đồng CORS cho `/api/**` (origin chính xác từ `CORS_ALLOWED_ORIGINS`, origin không được phép trả `403 FORBIDDEN` `Cross-origin request is not allowed`), cho phép thêm header `X-Request-Id` và lộ ra `Retry-After`, `X-Request-Id`; chi tiết tại [`09-api-gateway.md`](09-api-gateway.md) mục 9.4.
+Kết quả lỗi phải được chuẩn hóa bởi exception/security boundary, không để lộ password hash, OTP, JWT hoặc thông tin nội bộ vào response. CORS chỉ cho phép origin theo cấu hình hiện tại; thông số triển khai kiểm tra tại `SecurityConfig`.
 
 ## 4.5. OpenAPI, Swagger
 

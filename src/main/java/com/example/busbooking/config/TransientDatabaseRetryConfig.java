@@ -28,7 +28,7 @@ import java.util.function.LongSupplier;
  * {@code booking.transient-retry.max-elapsed-ms} after the first one began (the backoff delay counts),
  * so create/cancel take at most that window plus one attempt. The gateway's {@code booking-create} and
  * {@code booking-read-cancel} response timeouts are sized on this (gateway RouteTimeoutBudgetTest,
- * docs/09-api-gateway.md section 9.2); raising the window means raising them too.
+ * docs/api-gateway.md section 9.2); raising the window means raising them too.
  */
 @Configuration
 public class TransientDatabaseRetryConfig {

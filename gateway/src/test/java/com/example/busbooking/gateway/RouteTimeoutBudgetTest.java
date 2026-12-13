@@ -30,9 +30,9 @@ import org.springframework.core.io.ClassPathResource;
  * <p>The backend values are read from the backend's own {@code src/main/resources/application.properties}
  * (the {@code ${ENV:default}} defaults) and from {@code compose.yaml}, so raising a backend budget (or a
  * Compose default) without raising the gateway timeouts fails this test. Values set through environment
- * variables at deploy time are not seen here: see docs/09-api-gateway.md (section 9.2) before raising them.
+ * variables at deploy time are not seen here: see docs/api-gateway.md (section 9.2) before raising them.
  *
- * <p>Worst-case model per request (docs/09-api-gateway.md, section 9.2, "Ngân sách timeout"):
+ * <p>Worst-case model per request (docs/api-gateway.md, section 9.2, "Ngân sách timeout"):
  * <ul>
  *   <li>every JDBC connection checkout may wait the full Hikari {@code connection-timeout}; the count per
  *       route includes the JWT filter's user lookup, which runs whenever a Bearer token is sent (even on

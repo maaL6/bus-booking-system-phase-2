@@ -76,7 +76,7 @@ Cấu trúc repository:
 ├── security/         # bộ kiểm thử bảo mật: ZAP, Semgrep, kiểm tra độc lập, báo cáo
 ├── load-tests/       # kiểm thử tải Pha 1 (Locust), availability (Kaggle), hiệu năng (k6) và số liệu
 ├── requests/         # request mẫu (.http)
-└── docs/             # thiết kế 01–09, openapi.json; results/ chứa báo cáo kết quả đo
+└── docs/             # phase1/ tài liệu Pha 1; api-gateway.md và results/ là tài liệu Pha 2; openapi.json
 ```
 
 | Thành phần | Công nghệ và cách sử dụng |
@@ -89,12 +89,12 @@ Cấu trúc repository:
 | API và kiểm thử | REST/JSON, Springdoc OpenAPI/Swagger, JUnit, Mockito, Locust |
 | Môi trường | Có thể dùng Docker cho PostgreSQL/Mailpit; cách chạy container phụ thuộc cấu hình repository |
 
-## 4. Cấu hình và chạy nhanh (có thể xem chi tiết tại [Running Guide](docs/06-running-guide.md))
+## 4. Cấu hình và chạy nhanh (có thể xem chi tiết tại [Running Guide](docs/phase1/06-running-guide.md))
 
 **Cần có:** JDK 21, PostgreSQL, SMTP (có thể dùng Mailpit) và source code chứa `pom.xml`, `mvnw.cmd`.
 
 1. Chuẩn bị database PostgreSQL và SMTP; xác nhận địa chỉ/cổng đang sử dụng.
-2. Cấu hình biến môi trường `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_PRIVATE_KEY`, `EMAIL_OTP_SECRET` và `SMTP_*` theo [Running Guide](docs/06-running-guide.md). `JWT_PRIVATE_KEY` là khóa bí mật RSA (PKCS#8, tối thiểu 2048 bit, Base64 một dòng) dùng ký access token RS256, độc lập với secret OTP; biến secret HS256 cũ đã bị bỏ, người dùng có token cũ phải đăng nhập lại. API gateway (Docker Compose) chỉ nhận nửa công khai của cùng cặp khóa qua `JWT_PUBLIC_KEY` để kiểm token ở biên; hai khóa lệch cặp làm mọi request tới endpoint cần đăng nhập nhận `401` tại gateway; **Spring Boot chạy trực tiếp không tự đọc `.env`**.
+2. Cấu hình biến môi trường `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_PRIVATE_KEY`, `EMAIL_OTP_SECRET` và `SMTP_*` theo [Running Guide](docs/phase1/06-running-guide.md). `JWT_PRIVATE_KEY` là khóa bí mật RSA (PKCS#8, tối thiểu 2048 bit, Base64 một dòng) dùng ký access token RS256, độc lập với secret OTP; biến secret HS256 cũ đã bị bỏ, người dùng có token cũ phải đăng nhập lại. API gateway (Docker Compose) chỉ nhận nửa công khai của cùng cặp khóa qua `JWT_PUBLIC_KEY` để kiểm token ở biên; hai khóa lệch cặp làm mọi request tới endpoint cần đăng nhập nhận `401` tại gateway; **Spring Boot chạy trực tiếp không tự đọc `.env`**.
 3. Từ thư mục gốc repository, chạy:
 
    ```powershell
@@ -102,32 +102,32 @@ Cấu trúc repository:
    .\mvnw.cmd spring-boot:run
    ```
 
-Khi kết nối database thành công, **Flyway kiểm tra/áp dụng các migration** khi ứng dụng khởi động. Với cấu hình local cổng `8085`, mở [Swagger UI](http://localhost:8085/swagger-ui/index.html) để thử API. Repository có `compose.yaml` với các service `edge-lb` (load balancer TCP trước hai gateway), `gateway` và `gateway-2` (API gateway), `redis-edge` (Redis của rate limit ở gateway, chỉ gateway kết nối được), `redis-app` (Redis cache-aside fail-open cho đường đọc và principal JWT), `backend` và `backend-read` (hai nhóm backend cùng image: `backend-read` phục vụ tra cứu công khai, `backend` phục vụ phần còn lại; mỗi nhóm mặc định `2` replicas, failover `GET` qua gateway), `postgres`, `rabbitmq`, `worker` (relay outbox + gửi OTP bất đồng bộ) và `mailpit`; biến môi trường cho Compose lấy từ `.env.docker.example` (`.env.example` dành cho chạy bằng Maven). Chỉ `edge-lb` publish cổng `8080` (API tại `http://localhost:8080/api`); hai gateway, `redis-edge`, `redis-app`, hai nhóm backend, `postgres`, `rabbitmq`, `worker` và `mailpit` không truy cập được từ máy host. Khi cần truy cập trực tiếp cho phát triển local, chạy kèm `compose.dev.yaml` (`docker compose -f compose.yaml -f compose.dev.yaml up -d`) để mở lại backend `8086` (`replicas: 1`), PostgreSQL `5435` và Mailpit UI `8026`; overlay này bỏ sự cô lập mạng, chỉ dùng ở máy phát triển. Overlay `compose.ha.yaml` (`docker compose -f compose.yaml -f compose.ha.yaml up -d`) thêm PostgreSQL standby với failover tự động, RabbitMQ 3 node và `edge-lb-2`; khi bật, chỉ tìm chuyến, chi tiết chuyến và tra địa điểm công khai đọc từ standby (có thể trễ vài mili giây), còn booking, tài khoản và danh sách admin luôn đọc primary; `scripts/smoke/compose-ha.sh` kiểm tra cách định tuyến này và failover trên một stack dùng một lần. Xem cổng, bootstrap và hạn chế SMTP của profile `dev` tại [Running Guide](docs/06-running-guide.md), gateway và mạng Compose tại [API Gateway](docs/09-api-gateway.md), báo cáo nâng cấp Availability tại [Kết quả đo Availability Pha 2](docs/results/availability.md), và kết quả đo tải so với commit init tại [Kết quả đo hiệu năng Pha 2](docs/results/performance.md).
+Khi kết nối database thành công, **Flyway kiểm tra/áp dụng các migration** khi ứng dụng khởi động. Với cấu hình local cổng `8085`, mở [Swagger UI](http://localhost:8085/swagger-ui/index.html) để thử API. Repository có `compose.yaml` với các service `edge-lb` (load balancer TCP trước hai gateway), `gateway` và `gateway-2` (API gateway), `redis-edge` (Redis của rate limit ở gateway, chỉ gateway kết nối được), `redis-app` (Redis cache-aside fail-open cho đường đọc và principal JWT), `backend` và `backend-read` (hai nhóm backend cùng image: `backend-read` phục vụ tra cứu công khai, `backend` phục vụ phần còn lại; mỗi nhóm mặc định `2` replicas, failover `GET` qua gateway), `postgres`, `rabbitmq`, `worker` (relay outbox + gửi OTP bất đồng bộ) và `mailpit`; biến môi trường cho Compose lấy từ `.env.docker.example` (`.env.example` dành cho chạy bằng Maven). Chỉ `edge-lb` publish cổng `8080` (API tại `http://localhost:8080/api`); hai gateway, `redis-edge`, `redis-app`, hai nhóm backend, `postgres`, `rabbitmq`, `worker` và `mailpit` không truy cập được từ máy host. Khi cần truy cập trực tiếp cho phát triển local, chạy kèm `compose.dev.yaml` (`docker compose -f compose.yaml -f compose.dev.yaml up -d`) để mở lại backend `8086` (`replicas: 1`), PostgreSQL `5435` và Mailpit UI `8026`; overlay này bỏ sự cô lập mạng, chỉ dùng ở máy phát triển. Overlay `compose.ha.yaml` (`docker compose -f compose.yaml -f compose.ha.yaml up -d`) thêm PostgreSQL standby với failover tự động, RabbitMQ 3 node và `edge-lb-2`; khi bật, chỉ tìm chuyến, chi tiết chuyến và tra địa điểm công khai đọc từ standby (có thể trễ vài mili giây), còn booking, tài khoản và danh sách admin luôn đọc primary; `scripts/smoke/compose-ha.sh` kiểm tra cách định tuyến này và failover trên một stack dùng một lần. Xem cổng, bootstrap và hạn chế SMTP của profile `dev` tại [Running Guide](docs/phase1/06-running-guide.md), gateway và mạng Compose tại [API Gateway](docs/api-gateway.md), báo cáo nâng cấp Availability tại [Kết quả đo Availability Pha 2](docs/results/availability.md), và kết quả đo tải so với commit init tại [Kết quả đo hiệu năng Pha 2](docs/results/performance.md).
 
 ## 5. API và kiểm thử
 
-- Tài liệu api đầy đủ: [thiết kế API](docs/04-api-design.md); Swagger cung cấp đặc tả tại `http://localhost:8085/v3/api-docs` khi backend chạy và docs được bật.
+- Tài liệu api đầy đủ: [thiết kế API](docs/phase1/04-api-design.md); Swagger cung cấp đặc tả tại `http://localhost:8085/v3/api-docs` khi backend chạy và docs được bật.
 - **File api json:** [api json file](docs/openapi.json)
 
 - **Kiểm thử tự động:** JUnit/Mockito và integration test; chạy `.\mvnw.cmd test` sau khi cấu hình **database test riêng** như Running Guide.
-- **Load test Pha 1 (Kaggle CPU, Locust):** tại 20 người dùng ảo, snapshot CSV ghi GET **2.834 request / 48,01 RPS**, POST **2.789 / 47,21 RPS**; console cuối lượt ghi tương ứng **2.864 / 48,05 RPS** và **2.816 / 47,16 RPS**. Cả hai nguồn ghi 0 lỗi; nguyên nhân chênh lệch và mốc thống kê chuẩn **chưa xác minh**. Đây là *baseline thử nghiệm*, không phải giới hạn hiệu năng của hệ thống. Xem [kết quả kiểm thử tải](docs/results/phase1-load-test.md).
+- **Load test Pha 1 (Kaggle CPU, Locust):** tại 20 người dùng ảo, snapshot CSV ghi GET **2.834 request / 48,01 RPS**, POST **2.789 / 47,21 RPS**; console cuối lượt ghi tương ứng **2.864 / 48,05 RPS** và **2.816 / 47,16 RPS**. Cả hai nguồn ghi 0 lỗi; nguyên nhân chênh lệch và mốc thống kê chuẩn **chưa xác minh**. Đây là *baseline thử nghiệm*, không phải giới hạn hiệu năng của hệ thống. Xem [kết quả kiểm thử tải](docs/phase1/load-test-results.md).
 
 ## 6. Tài liệu chi tiết và bàn giao Pha 2
 
 | Tài liệu | Nội dung |
 |---|---|
-| [1 Tổng quan và yêu cầu hệ thống](docs/01-overview-and-requirements.md) | Yêu cầu, actors, nghiệp vụ |
-| [2 Thiết kế database](docs/02-database-design.md) | ERD, ràng buộc, Flyway migrations |
-| [3 Kiến trúc hệ thống (pha 1)](docs/03-system-architecture.md) | Thành phần, kiến trúc và hướng phụ thuộc |
-| [4 Thiết kế API](docs/04-api-design.md) | Các API, phân quyền và hợp đồng |
-| [5 Tổ chức mã nguồn](docs/05-source-code-design.md) | Tổ chức packages, services, ports và adapters |
-| [6 Hướng dẫn chạy](docs/06-running-guide.md) | Cấu hình, khởi chạy, kiểm tra và xử lý lỗi |
-| [7 Kết quả kiểm thử tải](docs/results/phase1-load-test.md) | Kết quả baseline Locust, CSV và console |
+| [1 Tổng quan và yêu cầu hệ thống](docs/phase1/01-overview-and-requirements.md) | Yêu cầu, actors, nghiệp vụ |
+| [2 Thiết kế database](docs/phase1/02-database-design.md) | ERD, ràng buộc, Flyway migrations |
+| [3 Kiến trúc hệ thống (pha 1)](docs/phase1/03-system-architecture.md) | Thành phần, kiến trúc và hướng phụ thuộc |
+| [4 Thiết kế API](docs/phase1/04-api-design.md) | Các API, phân quyền và hợp đồng |
+| [5 Tổ chức mã nguồn](docs/phase1/05-source-code-design.md) | Tổ chức packages, services, ports và adapters |
+| [6 Hướng dẫn chạy](docs/phase1/06-running-guide.md) | Cấu hình, khởi chạy, kiểm tra và xử lý lỗi |
+| [7 Kết quả kiểm thử tải](docs/phase1/load-test-results.md) | Kết quả baseline Locust, CSV và console |
 | [8 Hướng dẫn kiểm thử tải](load-tests/phase1-locust/load_testing.md) | Hướng dẫn chạy Locust, tạo fixture và phân tích kết quả |
-| [9 Kiến trúc mục tiêu Pha 2](docs/08-phase2-target-architecture.md) | Sơ đồ kiến trúc Pha 2 và trạng thái triển khai |
-| [10 API Gateway](docs/09-api-gateway.md) | Thiết kế biên mạng, JWT RS256, rate limit và TLS |
-| [11 Kết quả Availability Pha 2](docs/results/availability.md) | Báo cáo nâng cấp 4 giai đoạn Availability và kết quả đo `A0`–`A3` |
-| [12 Kết quả hiệu năng Pha 2](docs/results/performance.md) | Đo tải so với commit init, cùng ngân sách 4 CPU: tìm chuyến, đặt vé, tranh ghế, đặt vé khi tìm chuyến dồn dập. Lần 2 (13/12) so sánh hai nhóm backend tách rời với một nhóm gộp: gộp cho 1.600–2.400 req/s tìm chuyến so với 800, nên là cấu hình đề xuất cho một máy |
+| [9 API Gateway](docs/api-gateway.md) | Thiết kế biên mạng, JWT RS256, rate limit và TLS |
+| [10 Kết quả Availability Pha 2](docs/results/availability.md) | Báo cáo nâng cấp 4 giai đoạn Availability và kết quả đo `A0`–`A3` |
+| [11 Kết quả hiệu năng Pha 2](docs/results/performance.md) | Đo tải so với commit init, cùng ngân sách 4 CPU: tìm chuyến, đặt vé, tranh ghế, đặt vé khi tìm chuyến dồn dập. Lần 2 (13/12) so sánh hai nhóm backend tách rời với một nhóm gộp: gộp cho 1.600–2.400 req/s tìm chuyến so với 800, nên là cấu hình đề xuất cho một máy |
+| [Tài liệu gốc Pha 1](docs/phase1/README.md) | Bản 01–06 và `openapi.json` đúng như lúc bàn giao Pha 1 (commit init), kèm kết quả kiểm thử tải Pha 1 |
 
 > **Lưu ý:** Không commit `.env`, mật khẩu, JWT/OTP secret hay dữ liệu cá nhân thật. Khi thay đổi database, tạo migration Flyway mới thay vì sửa migration đã áp dụng.
 

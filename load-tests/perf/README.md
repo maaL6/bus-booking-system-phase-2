@@ -1,7 +1,7 @@
 # Đo tải trước/sau Pha 2
 
 Harness đo cùng một bộ kịch bản trên commit init (`cc0ac24`) và trên mã hiện tại, với cùng dữ liệu và
-cùng ngân sách CPU (tổng 4,0 CPU). Căn cứ: `docs/07-phase2-architecture-proposal.md` mục 7.14.
+cùng ngân sách CPU (tổng 4,0 CPU).
 
 ## Cần có
 
