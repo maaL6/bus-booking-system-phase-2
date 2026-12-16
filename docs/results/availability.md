@@ -8,7 +8,13 @@
 
 ## 1. Tại sao cần cải tiến? (Root-Cause & Tóm tắt kết quả)
 
-Từ nền **Baseline (`f75202b`: 1 Gateway, 1 Backend, 1 PostgreSQL, `redis-edge`, Mailpit đồng bộ)** cho tới trước bản hoàn thiện, hệ thống tồn tại các điểm nghẽn Availability sau:
+Ở **Pha 1 (`cc0ac24`)**, hệ thống chỉ gồm **3 container đơn lẻ** (`backend` ×1, `postgres` ×1, `mailpit` ×1) chạy đồng bộ từ đầu đến cuối: backend lộ trực tiếp ra ngoài, tự xử lý JWT (HS256), rate limit trong RAM, truy vấn DB và gửi email OTP qua SMTP ngay trong HTTP request. Kiến trúc này gọn khi mới dựng, nhưng **bất kỳ thành phần nào lỗi hoặc restart đều kéo sập hệ thống**.
+
+Ngay cả ở nền **Baseline (`f75202b`: 1 Gateway, 1 Backend, 1 PostgreSQL, `redis-edge`, Mailpit đồng bộ)** trước gói nâng cấp Availability, hệ thống vẫn tồn tại 4 nhóm điểm nghẽn gốc:
+- **SPOF ở mọi tầng:** 1 backend, 1 gateway, 1 PostgreSQL — restart hoặc sự cố 1 node là rớt request/kết nối hoặc sập toàn bộ.
+- **Phụ thuộc đồng bộ dịch vụ ngoài:** Mất `mailpit`/SMTP làm chết luôn luồng đăng ký (`POST /api/auth/register` trả `503`).
+- **Sập dây chuyền (Cascading Failure) khi tải đột biến:** Tranh ghế nóng làm cạn Hikari pool; burst đăng nhập (BCrypt) chiếm CPU kéo `p95` luồng đọc tăng `>3×`; thiếu Circuit Breaker & Timeout Budget.
+- **Thiếu vận hành & khôi phục:** Chưa có zero-downtime deploy, chưa tách job Flyway, chưa có metrics/SLO và chưa diễn tập Backup/Restore.
 
 | Vấn đề gốc (Baseline / Bản trước) | Hệ quả đo được | Giải pháp & Design Pattern đã triển khai |
 |---|---|---|
@@ -69,35 +75,9 @@ flowchart LR
 
 ---
 
-## 3. Lộ trình nâng cấp chi tiết theo từng giai đoạn
+## 3. Kết quả đo thực nghiệm đã có (Docker Compose Host, trước gói P0+P1)
 
-### Giai đoạn 1–4 (Đã merge vào `main` qua PR #40–#45)
-1. **Giai đoạn 1 — Loại bỏ SPOF Backend & Gateway:**
-   - Scale `backend` (`2` replicas) + tách pool `backend-read` (`2` replicas); bật `server.shutdown=graceful` (20 s) + `PreStopDelayLifecycle` (4 s); Gateway mở rộng DNS mỗi 1 s, probe `/actuator/health/readiness` mỗi 2 s, failover `GET` trước header; thêm `edge-lb` HAProxy phía trước `gateway` & `gateway-2` với PROXY protocol v2.
-2. **Giai đoạn 2 — Chịu lỗi nội bộ Backend:**
-   - `TransientDatabaseRetryConfig` (`Ordered.HIGHEST_PRECEDENCE`) retry deadlock `40P01` / serialization `40001` tối đa 2 lần; `BCryptPasswordHasher` giới hạn `Semaphore(4, true)` chờ tối đa `100 ms` → `503 SERVICE_BUSY` + `Retry-After: 1`.
-3. **Giai đoạn 3 — `redis-app` Cache-Aside Fail-Open:**
-   - Tách `redis-app` (`128 MB allkeys-lru`, mạng `data`) khỏi `redis-edge`; Lettuce `REJECT_COMMANDS`, timeout `100 ms`, `AppCacheCircuitBreaker` (`CLOSED → OPEN 10s → HALF_OPEN 1 probe`); `MGET` 1 RTT kèm khóa version chống stale-write; chia sẻ auth rate-limit giữa các replica qua `redis-app` (fallback in-memory khi mất Redis).
-4. **Giai đoạn 4 — Tách SMTP khỏi HTTP Path:**
-   - Bảng `outbox_events` ([V19__create_outbox_events.sql](../../src/main/resources/db/migration/V19__create_outbox_events.sql)), niêm phong OTP bằng `AES-256-GCM` ([OutboxOtpSealer.java](../../src/main/java/com/example/busbooking/outbox/OutboxOtpSealer.java)), `OutboxRelay` poll `FOR UPDATE SKIP LOCKED` kèm lease `30 s` và `ConfirmedRabbitPublisher`, consumer retry non-blocking qua delay queues (`2 s` / `15 s`) và đẩy lỗi 5xx vĩnh viễn thẳng vào DLQ.
-
-### Giai đoạn 5–6 — Hoàn thiện P0 + P1 (Nhánh `availability` hiện tại)
-5. **P0 — Observability, SLO, Dedicated `migrate` Job & PostgreSQL Backup/Restore:**
-   - Expose `/actuator/prometheus` trên mạng nội bộ, thêm `OutboxMetrics` (kèm [V20__index_dead_outbox_events.sql](../../src/main/resources/db/migration/V20__index_dead_outbox_events.sql)), alert burn-rate 99,9% & p95 < 300 ms trong [alerts.yml](../../deploy/observability/prometheus/alerts.yml), dashboard [busbooking-availability.json](../../deploy/observability/grafana/dashboards/busbooking-availability.json).
-   - Profile `migrate` ([application-migrate.properties](../../src/main/resources/application-migrate.properties)) chạy Flyway + validate schema rồi thoát mã `0`, gỡ bỏ phụ thuộc tuần tự giữa `backend` và `backend-read`.
-   - Bộ script [backup-postgres.sh](../../scripts/ops/backup-postgres.sh) & [restore-postgres.sh](../../scripts/ops/restore-postgres.sh) (hỗ trợ cả Compose và `--native`, có `--verify-only` tự kiểm tra toàn vẹn ghế) cùng [compose.backup.yaml](../../compose.backup.yaml).
-6. **P1 — Xoá SPOF Stateful, Edge HA, Gateway Circuit Breaker & Seat Admission:**
-   - **PostgreSQL HA & Read/Write Split:** [compose.ha.yaml](../../compose.ha.yaml) + [deploy/postgres-ha/](../../deploy/postgres-ha) (Primary + Hot Standby `pg_basebackup` + `pg-failover-watcher` chạy `pg_promote(true)`), [ReadWriteDataSourceConfig.java](../../src/main/java/com/example/busbooking/config/ReadWriteDataSourceConfig.java) định tuyến các truy vấn công khai đánh dấu `@StandbyReadAllowed` (tìm chuyến, chi tiết chuyến, tra địa điểm) sang `preferSecondary` (standby trước, primary fallback); booking, tài khoản và danh sách admin luôn đọc primary để thấy ngay dữ liệu vừa ghi. Kiểm thử: `scripts/smoke/compose-ha.sh`.
-   - **RabbitMQ 3-node Raft Cluster + Quorum Queues:** Bật `APP_RABBITMQ_QUORUM_QUEUES=true` trên stack HA ([rabbitmq.conf](../../deploy/rabbitmq-ha/rabbitmq.conf)).
-   - **Gateway Per-Instance Circuit Breaker:** Ngắt mạch `OPEN` sau 3 lỗi transport/timeout liên tiếp (`10 s`), fail-fast `503 UPSTREAM_UNAVAILABLE`, probe đơn lẻ ở `HALF_OPEN`.
-   - **Edge LB HA:** `edge-lb-2` + [keepalived-master.conf](../../deploy/edge-lb/keepalived-master.conf) / [keepalived-backup.conf](../../deploy/edge-lb/keepalived-backup.conf).
-   - **Seat Contention Admission Control:** [BookingAdmissionConfig.java](../../src/main/java/com/example/busbooking/config/BookingAdmissionConfig.java) xếp hàng công bằng theo `tripId` ngoài `@Transactional` (tối đa `128` waiter/stripe, chờ `500 ms`), tránh nghẽn Hikari pool khi flash sale.
-
----
-
-## 4. Kết quả đo thực nghiệm đã có (Docker Compose Host, trước gói P0+P1)
-
-*(Dữ liệu dưới đây trích từ các lượt đo thực tế trên dữ liệu lớn [generate_large_dataset.sql](../../load-tests/datasets/generate_large_dataset.sql) trước khi thêm gói P0+P1 ở Mục 5; dùng làm mốc tham chiếu lịch sử.)*
+*(Dữ liệu dưới đây trích từ các lượt đo thực tế trên dữ liệu lớn [generate_large_dataset.sql](../../load-tests/datasets/generate_large_dataset.sql) trước khi thêm gói P0+P1 ở Mục 4; dùng làm mốc tham chiếu lịch sử.)*
 
 | Kịch bản / Chỉ số | Baseline (`f75202b`) | Sau Bước 1–4 (PR #40) | Mức cải thiện |
 |---|---:|---:|---|
@@ -112,7 +92,7 @@ flowchart LR
 
 ---
 
-## 5. Đánh giá Trước / Sau trên Phần cứng Cố định (Kaggle CPU)
+## 4. Đánh giá Trước / Sau trên Phần cứng Cố định (Kaggle CPU)
 
 Để so sánh công bằng trên **cùng một phần cứng cố định**, toàn bộ lượt đo **Baseline (`f75202b`)** và **Bản nâng cấp hoàn chỉnh (`availability` HEAD)** chạy tuần tự trong cùng một phiên **Kaggle CPU Notebook** (native Linux processes, không cần Docker).
 
@@ -143,6 +123,33 @@ flowchart LR
 ![S3 Seat Contention Before vs After (Kaggle CPU)](../../load-tests/results/availability_kaggle/s3_contention_comparison.png)
 
 ![Comparison Summary Table (Kaggle CPU)](../../load-tests/results/availability_kaggle/comparison_table.png)
+
+---
+
+## 5. Đánh đổi kiến trúc (Trade-offs) & Quyết định thiết kế
+
+### Đánh đổi chính (Trade-offs)
+
+| Khía cạnh | Cái giá phải trả | Giá trị đổi lại |
+|---|---|---|
+| **Throughput đặt vé thuần (`S2`)** | Giảm từ `2.400 → 800 req/s` (một số lượt `1.600 req/s`) do request đi qua thêm HAProxy, Gateway, kiểm JWT 2 lớp, ghi `Idempotency-Key` và qua lớp Admission | Không đặt trùng khi retry, không bán quá ghế, không sập dây chuyền khi flash sale, deploy zero-downtime |
+| **Tính nhất quán (Eventual Consistency có kiểm soát)** | Cache đọc có TTL `15 s` (số ghế hiển thị khi tìm kiếm có thể trễ vài giây); email OTP trễ thêm `1–2 s` do qua Outbox + RabbitMQ; standby có thể có replication lag nhẹ | Đặt vé thật luôn trừ nguyên tử trên Primary nên không bao giờ bán lố; đăng ký không chết khi SMTP sập; dữ liệu cá nhân/admin vẫn đọc Primary để đảm bảo *read-your-own-writes* |
+| **Tách cứng pool `backend` / `backend-read` trên 1 máy** | Trên **1 máy đơn**, chia cứng CPU giữa 2 pool kém hiệu quả hơn gộp chung 1 pool (`current-pooled`: tìm chuyến `1.600 req/s`, đặt vé `p95 = 22 ms` so với `533 ms` khi tách cứng) | Bố cục tách pool vẫn giữ mặc định trong `compose.yaml` để minh họa Bulkhead và sẵn sàng khi tách 2 nhóm sang máy chủ riêng; khi chạy 1 máy khuyến nghị dùng cấu hình gộp (xem [architecture.md](../architecture.md) mục 6) |
+| **Độ phức tạp vận hành & tài nguyên** | Từ `3` container lên hơn `10` container (HAProxy, 2 Gateway, 4 Backend, 2 Redis, PG Primary/Standby, RabbitMQ 3 node, Worker, Prometheus/Grafana), tốn RAM/CPU hơn | Xóa SPOF từng tầng, có cảnh báo SLO burn-rate và khả năng khoanh vùng lỗi nhanh |
+| **Redis vẫn là 1 node (`redis-edge`, `redis-app`)** | Nếu Redis dừng, hệ thống tạm mất cache đọc và rate limit dùng chung giữa các replica | Nhờ cơ chế **Fail-Open** + Circuit Breaker (và fallback in-memory cho auth rate limit), API chính vẫn phục vụ `100%`, không biến Redis thành SPOF mới |
+
+### Lý do đằng sau các quyết định thiết kế quan trọng
+
+1. **Tại sao dùng Transactional Outbox trên PostgreSQL thay vì gọi thẳng RabbitMQ hoặc dựng Debezium/CDC?**
+   - Nếu lưu User vào DB rồi mới publish RabbitMQ (*dual-write*), app crash hoặc RabbitMQ chết ở giữa sẽ khiến User đã tạo nhưng **mất vĩnh viễn email OTP**. Outbox ghi cả User và `outbox_events` trong cùng một local DB transaction nên đảm bảo nguyên tử, không cần 2PC và không phải thêm hạ tầng nặng như Debezium.
+2. **Tại sao `BookingAdmission` (Semaphore) phải đặt bên ngoài `@Transactional`?**
+   - Nếu đặt bên trong `@Transactional`, Spring sẽ mượn sẵn 1 connection từ HikariCP rồi mới đứng chờ Semaphore → hàng trăm request chờ sẽ làm cạn sạch connection pool và kéo chết các API khác. Đặt ngoài transaction giúp request chỉ xếp hàng nhẹ trong RAM, có slot mới mở kết nối DB.
+3. **Tại sao Gateway chỉ retry `GET` mà không retry `POST`?**
+   - `GET` là idempotent nên retry sang replica khác an toàn. Với `POST /api/bookings`, nếu backend đã ghi DB xong nhưng rớt mạng trước khi trả response, gateway tự retry sẽ tạo 2 booking. Thay vào đó, client chủ động retry `POST` khi gặp `503` kèm header `Idempotency-Key`.
+4. **Tại sao cần `PreStopDelayLifecycle` (`4 s`) khi đã có Graceful Shutdown (`20 s`)?**
+   - Graceful shutdown chỉ giữ các request *đã vào* chạy cho xong nhưng đóng cổng ngay với request mới. Trong khoảng `0–2 s` trước khi Gateway kịp probe thấy backend đã tắt, Gateway vẫn gửi request mới tới → sinh `5xx`. Pre-stop delay chuyển `readiness` thành `OUT_OF_SERVICE` nhưng giữ cổng mở thêm `4 s` (gấp đôi chu kỳ probe `2 s`) để Gateway rút node khỏi pool an toàn trước khi drain.
+5. **Tại sao không cho toàn bộ `@Transactional(readOnly = true)` đọc từ PostgreSQL Standby?**
+   - Do streaming replication bất đồng bộ luôn có độ trễ nhỏ, nếu các API cá nhân/quản trị (xem lịch sử booking vừa đặt, thông tin tài khoản) đọc từ Standby thì user có thể không thấy ngay dữ liệu mình vừa ghi. Vì vậy hệ thống dùng annotation `@StandbyReadAllowed` để chỉ định tuyến các API đọc công khai (tìm chuyến, chi tiết chuyến, tra địa điểm) sang Standby.
 
 ---
 
