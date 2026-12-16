@@ -1,118 +1,149 @@
-# Kiến trúc sau cải tiến
+# Kiến trúc hệ thống (Pha 2)
 
-Tài liệu này so sánh kiến trúc lúc bàn giao Pha 1 (commit init `cc0ac24`, mô tả ở
-[`phase1/03-system-architecture.md`](phase1/03-system-architecture.md)) với kiến trúc hiện tại. Lý do cho từng
-thay đổi nằm ở [`improvements.md`](improvements.md), các pattern ở [`design-patterns.md`](design-patterns.md).
+Tài liệu này mô tả kiến trúc hệ thống sau khi cải tiến và so sánh với bản Pha 1 (commit `cc0ac24`, xem thêm ở [`phase1/03-system-architecture.md`](phase1/03-system-architecture.md)). Lý do chọn từng giải pháp nằm ở [`improvements.md`](improvements.md), còn chi tiết các pattern ở [`design-patterns.md`](design-patterns.md).
 
-## 1. Kiến trúc Pha 1
+## 1. Kiến trúc Pha 1 (trước cải tiến)
 
-```text
-            Client
-              │ HTTP :8080
-              ▼
-   ┌──────────────────────────┐
-   │ backend (1 replica)      │  JWT HS256, rate limit trong RAM,
-   │ Spring Boot              │  tìm chuyến nạp cả entity, không phân trang,
-   │                          │  đặt vé: khóa Trip rồi trừ ghế, gửi OTP qua SMTP đồng bộ
-   └──────┬───────────┬───────┘
-          │ JDBC      │ SMTP
-          ▼           ▼
-     ┌──────────┐ ┌─────────┐
-     │ postgres │ │ mailpit │
-     └──────────┘ └─────────┘
+```mermaid
+flowchart LR
+    Client -->|"HTTP :8080"| Backend["backend (1 bản, Spring Boot)"]
+    Backend -->|JDBC| PG[("postgres")]
+    Backend -->|SMTP| Mailpit["mailpit"]
 ```
 
-Ba container, mỗi thành phần một bản. Backend nhận request trực tiếp từ client và tự lo xác thực, giới hạn tần
-suất, CORS.
+Ở Pha 1, hệ thống chỉ có 3 container (`backend`, `postgres`, `mailpit`), mỗi thành phần chạy đúng một bản. Backend nhận request trực tiếp từ client và tự xử lý mọi việc: xác thực JWT (HS256), rate limit lưu trong RAM, CORS, truy vấn DB và gửi email OTP đồng bộ qua SMTP.
+
+Cách này gọn khi mới dựng, nhưng không có lớp dự phòng: restart backend là rớt request, Mailpit lỗi là không đăng ký được, còn rate limit trong RAM sẽ sai lệch ngay khi chạy nhiều replica.
 
 ## 2. Kiến trúc hiện tại
 
-```text
-                          Client
-                            │ :8080 (HTTPS :8443 với compose.tls.yaml)
-                            ▼
-              ┌───────────────────────────┐
-              │ edge-lb (HAProxy, TCP)    │  stack HA: thêm edge-lb-2 + keepalived (VIP)
-              └─────────────┬─────────────┘
-                   PROXY protocol v2, leastconn
-                 ┌──────────┴──────────┐
-                 ▼                     ▼
-          ┌─────────────┐       ┌─────────────┐        ┌────────────┐
-          │ gateway     │       │ gateway-2   │◄──────►│ redis-edge │ rate limit
-          └──────┬──────┘       └──────┬──────┘        └────────────┘
-                 │ JWT RS256, rate limit, CORS, chặn path, chọn nhóm backend
-        ghi, auth, quản trị            │        tìm chuyến, chi tiết chuyến, địa điểm
-                 ▼                     ▼
-       ┌──────────────────┐   ┌──────────────────┐     ┌───────────┐
-       │ backend ×2       │   │ backend-read ×2  │◄───►│ redis-app │ cache, rate limit auth
-       │ idempotency,     │   │                  │     └───────────┘
-       │ admission, outbox│   └────────┬─────────┘           ▲
-       └──┬────────────┬──┘            │                     │
-          │            └───────────────┼─────────────────────┘
-          ▼ JDBC                       ▼ JDBC
-   ┌──────────────────────────────────────────────────┐
-   │ postgres (primary)  ── streaming replication ──► │ postgres-standby (stack HA)
-   │ migrate: Flyway chạy một lần trước khi mở tải    │ pg-failover-watcher: promote standby
-   └──────────────────────────────────────────────────┘
-          ▲ outbox_events
-   ┌──────┴──────┐     ┌──────────────┐     ┌────────┐
-   │ relay trong │────►│ rabbitmq     │────►│ worker │──SMTP──► mailpit
-   │ backend     │     │ (HA: 3 node) │     └────────┘
-   └─────────────┘     └──────────────┘
+```mermaid
+flowchart TB
+    Client["Client"] -->|":8080 (hoặc HTTPS :8443)"| Edge["edge-lb (HAProxy TCP)"]
+
+    subgraph GW["Tầng Gateway"]
+        direction LR
+        GW1["gateway"]
+        GW2["gateway-2"]
+        RedisEdge[("redis-edge (rate limit)")]
+        GW1 <--> RedisEdge
+        GW2 <--> RedisEdge
+    end
+
+    Edge -->|"PROXY v2, leastconn"| GW1
+    Edge -->|"PROXY v2, leastconn"| GW2
+
+    subgraph APP["Tầng ứng dụng"]
+        direction LR
+        BE["backend ×2 (ghi, auth, quản trị)"]
+        BERead["backend-read ×2 (đọc công khai)"]
+        RedisApp[("redis-app (cache & rate limit auth)")]
+        BE <--> RedisApp
+        BERead <--> RedisApp
+    end
+
+    GW1 -->|"JWT RS256, rate limit, CORS"| BE
+    GW1 --> BERead
+    GW2 --> BE
+    GW2 --> BERead
+
+    subgraph DATA["Dữ liệu & Xử lý bất đồng bộ"]
+        direction TB
+        PG[("postgres primary + outbox_events")]
+        PGStandby[("postgres-standby (HA)")]
+        PG -.->|"streaming replication"| PGStandby
+
+        RMQ["rabbitmq (HA: 3 node)"]
+        Worker["worker (gửi email OTP)"]
+        Mailpit["mailpit (SMTP)"]
+
+        PG -->|"outbox relay (trong backend)"| RMQ
+        RMQ --> Worker
+        Worker -->|SMTP| Mailpit
+    end
+
+    BE -->|JDBC| PG
+    BERead -->|JDBC| PG
+    BERead -.->|"DB_READ_URL (HA)"| PGStandby
 ```
 
-Tùy chọn bật thêm bằng overlay: Prometheus + Grafana (`compose.observability.yaml`), backup định kỳ
-(`compose.backup.yaml`), HTTPS ở gateway (`compose.tls.yaml`), PostgreSQL/RabbitMQ/edge-lb dự phòng
-(`compose.ha.yaml`). Cách chạy: [`running-guide.md`](running-guide.md).
+Ngoài bộ mặc định trong `compose.yaml`, các tính năng vận hành được tách thành từng file overlay để bật khi cần (xem cách chạy ở [`running-guide.md`](running-guide.md)):
 
-## 3. Thành phần
+| Overlay | Chức năng |
+|---|---|
+| `compose.ha.yaml` | Bật dự phòng: thêm `edge-lb-2` + keepalived (VIP), `postgres-standby` + `pg-failover-watcher`, và RabbitMQ 3 node |
+| `compose.tls.yaml` | Bật HTTPS (`:8443`) ở tầng gateway |
+| `compose.observability.yaml` | Bật Prometheus và Grafana để theo dõi metrics và cảnh báo SLO |
+| `compose.backup.yaml` | Chạy sidecar backup PostgreSQL định kỳ |
+| `compose.dev.yaml` | Mở cổng PostgreSQL, Mailpit và backend ra `localhost` để tiện debug khi phát triển |
 
-| Thành phần | Vai trò | Ở đâu |
-|---|---|---|
-| `edge-lb` | Load balancer TCP, service duy nhất mở cổng ra máy | `deploy/edge-lb/haproxy.cfg` |
-| `gateway`, `gateway-2` | Spring Cloud Gateway: kiểm JWT, rate limit, CORS, giới hạn body, chọn nhóm backend, circuit breaker cho từng instance backend | `gateway/`, [`api-gateway.md`](api-gateway.md) |
-| `redis-edge` | Bộ đếm rate limit của gateway | `compose.yaml` |
-| `backend` | Mọi route ghi, xác thực, quản trị; chạy relay outbox | `src/` |
-| `backend-read` | Cùng image với `backend`, chỉ nhận route đọc công khai | `compose.yaml` |
-| `redis-app` | Cache đọc, cache principal JWT, bộ đếm rate limit auth dùng chung | `src/main/java/.../cache/` |
-| `postgres` | Dữ liệu nghiệp vụ, bảng outbox | `src/main/resources/db/migration/` |
-| `migrate` | Job chạy Flyway một lần rồi thoát | profile `migrate` |
-| `rabbitmq`, `worker` | Hàng đợi và tiến trình gửi email OTP | `src/main/java/.../outbox/`, profile `worker` |
-| `postgres-standby`, `pg-failover-watcher` | Bản sao nóng và tự promote khi primary chết (stack HA) | `deploy/postgres-ha/` |
-| Prometheus, Grafana | Metrics, cảnh báo SLO, dashboard | `deploy/observability/` |
+## 3. Vai trò từng thành phần
 
-## 4. Mạng Docker
+### Tầng biên và Gateway
+- **`edge-lb`** (`deploy/edge-lb/haproxy.cfg`): Load balancer TCP chạy HAProxy, là **service duy nhất mở cổng ra ngoài**. Nó cân bằng tải sang 2 gateway theo thuật toán `leastconn` và giữ IP gốc của client bằng PROXY protocol v2.
+- **`gateway`, `gateway-2`** (`gateway/`, chi tiết ở [`api-gateway.md`](api-gateway.md)): Spring Cloud Gateway. Đứng chặn trước backend để kiểm tra JWT (RS256), áp rate limit, xử lý CORS, giới hạn kích thước request body, định tuyến sang đúng nhóm backend và ngắt mạch (circuit breaker) cho từng instance backend nếu gặp lỗi liên tiếp.
+- **`redis-edge`** (`compose.yaml`): Lưu bộ đếm rate limit dùng chung cho cả 2 gateway. Tách riêng khỏi `redis-app` để tải ở biên không ảnh hưởng đến cache nghiệp vụ.
 
-Compose chia bốn mạng: `edge` (client tới `edge-lb`), `gw` (`edge-lb` tới gateway), `app` (gateway tới backend),
-`data` (backend tới PostgreSQL, Redis, RabbitMQ). Chỉ `edge-lb` publish cổng. Hai gateway có địa chỉ cố định
-`172.28.10.10` và `172.28.10.11`; backend chỉ tin `X-Forwarded-For` khi kết nối tới từ hai địa chỉ này
-(`TRUSTED_PROXY_REGEX`), nên rate limit vẫn tính theo từng client. Overlay `compose.dev.yaml` mở lại PostgreSQL,
-Mailpit và backend trên loopback để phát triển, đổi lại mất sự cô lập.
+### Tầng ứng dụng và Cache
+- **`backend`** (`src/`): Chạy 2 replica, xử lý toàn bộ các route ghi, xác thực (auth), quản trị, và chạy tiến trình relay để đọc bảng outbox đẩy sang RabbitMQ.
+- **`backend-read`** (`compose.yaml`): Dùng cùng Docker image với `backend`, chạy 2 replica, nhưng chỉ nhận các route đọc công khai (tìm chuyến, xem chi tiết chuyến, tra địa điểm). Tách riêng để lưu lượng tìm chuyến lớn không làm nghẽn luồng đặt vé.
+- **`redis-app`** (`src/main/java/.../cache/`): Cache dữ liệu đọc nhiều (địa điểm, kết quả tìm chuyến, chi tiết chuyến), cache thông tin JWT principal và lưu bộ đếm rate limit cho phần auth dùng chung giữa các replica.
 
-## 5. Đường đi của một request
+### Tầng dữ liệu và Hàng đợi
+- **`postgres`** (`src/main/resources/db/migration/`): Lưu dữ liệu nghiệp vụ và bảng `outbox_events`.
+- **`migrate`** (profile `migrate`): Container chạy Flyway migration một lần rồi tự thoát trước khi mở tải cho backend.
+- **`rabbitmq` và `worker`** (`src/main/java/.../outbox/`, profile `worker`): Hàng đợi và tiến trình nền chuyên gửi email OTP qua SMTP, tách việc gửi mail ra khỏi luồng request đăng ký.
 
-**Tìm chuyến** (`GET /api/trips?originId=..&destinationId=..&departureDate=..`):
-client → `edge-lb` → gateway (rate limit theo IP) → `backend-read` → `redis-app` (trúng cache thì trả luôn) →
-PostgreSQL (projection SQL, có index, một trang 20 dòng).
+### Dự phòng và Giám sát (tùy chọn)
+- **`postgres-standby`, `pg-failover-watcher`** (`deploy/postgres-ha/`): Bản sao nóng của PostgreSQL và tiến trình theo dõi, tự động promote standby lên làm primary nếu primary gặp sự cố (dùng trong stack HA).
+- **Prometheus, Grafana** (`deploy/observability/`): Thu thập metrics, hiển thị dashboard và cảnh báo SLO.
 
-**Đặt vé** (`POST /api/bookings`):
-client → `edge-lb` → gateway (kiểm JWT, rate limit 5 lần/10 s mỗi user) → `backend` → xếp hàng theo chuyến
-(admission) → một transaction: ghi khóa idempotency, `UPDATE trips ... RETURNING price` trừ ghế, `INSERT` booking
-→ commit → xóa cache của chuyến sau commit.
+## 4. Phân tách mạng Docker
 
-**Đăng ký** (`POST /api/auth/register`):
-backend ghi user và một dòng `outbox_events` (OTP đã mã hóa) trong cùng transaction rồi trả `201`. Relay đọc
-outbox, publish sang RabbitMQ có xác nhận; `worker` nhận và gửi SMTP. SMTP chết không làm request lỗi.
+`compose.yaml` chia hệ thống thành 4 mạng riêng để cô lập traffic theo từng lớp:
+
+1. **`edge`**: Từ client vào `edge-lb`.
+2. **`gw`**: Từ `edge-lb` vào `gateway` / `gateway-2`.
+3. **`app`**: Từ gateway vào `backend` / `backend-read`.
+4. **`data`**: Từ backend vào PostgreSQL, Redis và RabbitMQ.
+
+Chỉ `edge-lb` publish cổng ra máy host; các dịch vụ bên trong không thể truy cập trực tiếp từ ngoài.
+
+Hai gateway được gán IP nội bộ cố định (`172.28.10.10` và `172.28.10.11`). Backend cấu hình `TRUSTED_PROXY_REGEX` để **chỉ tin header `X-Forwarded-For` gửi từ 2 địa chỉ này**. Nhờ đó, rate limit vẫn tính đúng theo IP thật của từng client mà không bị giả mạo header.
+
+> Khi dùng `compose.dev.yaml` để phát triển, cổng của PostgreSQL, Mailpit và backend sẽ được mở lại trên loopback (`localhost`) để tiện thao tác, đổi lại sẽ không còn sự cô lập mạng như trên.
+
+## 5. Đường đi của một số request chính
+
+### Tìm chuyến (`GET /api/trips?originId=..&destinationId=..&departureDate=..`)
+1. Client gửi request qua `edge-lb` đến `gateway`.
+2. Gateway áp rate limit theo IP rồi chuyển sang `backend-read`.
+3. `backend-read` kiểm tra `redis-app`; nếu có sẵn cache thì trả về ngay.
+4. Nếu chưa có cache, truy vấn PostgreSQL bằng projection SQL (chỉ lấy các cột cần thiết, có index và phân trang 20 dòng/trang), lưu cache rồi trả về client.
+
+### Đặt vé (`POST /api/bookings`)
+1. Client gửi request qua `edge-lb` đến `gateway`.
+2. Gateway kiểm tra JWT và áp rate limit (5 lần / 10 giây mỗi user), sau đó chuyển sang `backend`.
+3. Request đi qua lớp admission (xếp hàng theo từng chuyến để tránh hàng trăm request cùng tranh một hàng trong DB làm cạn connection pool).
+4. Trong một transaction duy nhất:
+   - Ghi khóa idempotency vào `booking_idempotency` (nếu có header `Idempotency-Key`).
+   - Trừ ghế bằng một câu `UPDATE trips ... RETURNING price`.
+   - Chèn bản ghi mới vào `bookings`.
+5. Sau khi commit thành công, xóa/vô hiệu hóa cache của chuyến xe tương ứng trên `redis-app`.
+
+### Đăng ký tài khoản (`POST /api/auth/register`)
+1. Backend tạo user mới và ghi kèm một dòng sự kiện (chứa OTP đã mã hóa) vào bảng `outbox_events` trong **cùng một transaction**, sau đó trả ngay `201 Created` cho client.
+2. Tiến trình relay trong `backend` định kỳ đọc các dòng đang chờ ở `outbox_events` và publish sang RabbitMQ (có publisher confirm).
+3. `worker` nhận message từ RabbitMQ và gửi email OTP qua SMTP. Nếu SMTP đang chết, request đăng ký vẫn thành công và email sẽ được gửi bù khi SMTP hoạt động lại.
 
 ## 6. Cấu hình khuyến nghị khi chạy trên một máy
 
-Lần đo ngày 13/12/2026 ([`results/performance.md`](results/performance.md) mục 0) cho thấy trên một máy, gộp
-thành một gateway và một nhóm backend cho mọi route (`current-pooled`) tốt hơn tách hai gateway và hai nhóm
-backend: CPU của nhóm này không cho nhóm kia mượn được khi tách cứng.
+Kết quả đo hiệu năng ngày 13/12/2026 ([`results/performance.md`](results/performance.md), mục 0) cho thấy: khi chạy toàn bộ hệ thống trên **một máy duy nhất**, gộp về **1 gateway và 1 nhóm backend chung** (`current-pooled`) cho hiệu năng tốt hơn so với tách 2 gateway và 2 nhóm backend. Lý do là khi tách cứng, CPU cấp cho nhóm này lúc rảnh không thể nhường sang cho nhóm kia đang tải cao.
+
+Lệnh chạy theo cấu hình gộp trên một máy:
 
 ```bash
 GATEWAY_2_REPLICAS=0 BACKEND_READ_REPLICAS=0 BACKEND_READ_URIS= docker compose up -d --build
 ```
 
-Bố cục mặc định của `compose.yaml` (hai gateway, hai nhóm) vẫn giữ để thể hiện khả năng chịu lỗi từng tầng và
-phù hợp khi mỗi nhóm chạy trên máy riêng.
+Bố cục mặc định trong `compose.yaml` (2 gateway, 2 nhóm backend) vẫn được giữ lại để minh họa khả năng chịu lỗi từng tầng và làm nền sẵn cho trường hợp triển khai mỗi nhóm trên máy riêng.
