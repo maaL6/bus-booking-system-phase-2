@@ -1,8 +1,7 @@
 # Thay đổi hợp đồng API so với Pha 1
 
 Hợp đồng gốc: [`phase1/04-api-design.md`](phase1/04-api-design.md). Đặc tả hiện tại: [`openapi.json`](openapi.json)
-(test `OpenApiContractIntegrationTest` và test của gateway đọc file này). Chi tiết hành vi ở biên (route, rate
-limit, CORS, mã lỗi của gateway): [`api-gateway.md`](api-gateway.md).
+Chi tiết hành vi ở biên (route, rate limit, CORS, mã lỗi của gateway): [`api-gateway.md`](api-gateway.md).
 
 ## 1. Địa chỉ và xác thực
 
