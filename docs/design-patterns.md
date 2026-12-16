@@ -1,7 +1,7 @@
 # Design pattern đã áp dụng
 
-Cấu trúc bên trong backend giữ nguyên từ Pha 1: **Hexagonal / Ports & Adapters** (`business/port` khai báo cổng,
-`data/adapter` hiện thực). Các pattern dưới đây được cắm vào đúng chỗ của kiến trúc đó nên tầng nghiệp vụ gần như
+Cấu trúc core backend xử lý logic nghiệp vụ giữ nguyên từ Pha 1: **Hexagonal / Ports & Adapters** (`business/port` khai báo cổng,
+`data/adapter` hiện thực). Các pattern dưới đây được thêm vào đúng chỗ của kiến trúc cũ nên tầng nghiệp vụ gần như
 không phải đổi. Mỗi pattern sửa một điểm yếu cụ thể trong [`improvements.md`](improvements.md).
 
 ## 1. Biên và định tuyến
@@ -56,8 +56,8 @@ không phải đổi. Mỗi pattern sửa một điểm yếu cụ thể trong [
 
 ## 6. Cách chọn
 
-1. Mỗi pattern sửa một điểm yếu đã đo được ở bản Pha 1, không thêm pattern "cho đủ bộ".
-2. Ưu tiên pattern không thêm hạ tầng nặng: client-side load balancing thay service mesh, semaphore theo chuyến
+1. Mỗi pattern sửa một điểm yếu đã đo được ở bản Pha 1, chỉ được chấp thuận nếu giá trị mang lại đủ lớn so với đánh đổi (đánh giá bằng số liệu thực tế sau thay đổi).
+2. Ưu tiên pattern nhẹ không thêm hạ tầng nặng: client-side load balancing thay service mesh, semaphore theo chuyến
    thay hệ thống hàng đợi riêng, outbox trên chính PostgreSQL thay CDC/Debezium. Cả hệ thống vẫn vừa một bộ Compose.
 3. Giữ hay bỏ theo số đo: tách cứng nhóm đọc/ghi đã được đo và thua bố cục gộp có admission khi chạy trên một máy
    ([`improvements.md`](improvements.md) mục 6).
