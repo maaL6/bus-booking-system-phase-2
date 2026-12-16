@@ -1,8 +1,8 @@
 # Các cải tiến so với Pha 1
 
-Mỗi mục gồm: vấn đề của bản Pha 1 (commit init `cc0ac24`), thay đổi đã làm, lý do chọn cách đó và số liệu chứng
+Vấn đề của bản Pha 1 (commit init `cc0ac24`); cải tiến, lý do tương ứng và số liệu chứng
 minh. Số liệu hiệu năng lấy từ [`results/performance.md`](results/performance.md) (cùng ngân sách 4 CPU trên
-Docker), số liệu chịu lỗi từ [`results/availability.md`](results/availability.md) (Kaggle CPU, 4 vCPU).
+Docker), số liệu chịu lỗi từ [`results/availability.md`](results/availability.md) (Kaggle CPU, 4 vCPU), số liệu security được từ kết quả CI `aad79a277f9af711b674ab4c43d6742b5c28b27e`
 
 ## Tóm tắt
 
