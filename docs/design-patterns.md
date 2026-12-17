@@ -10,7 +10,7 @@ không phải đổi. Mỗi pattern sửa một điểm yếu cụ thể trong [
 |---|---|---|
 | **API Gateway** | `gateway/` (Spring Cloud Gateway) | Gom JWT, rate limit, CORS, giới hạn body, chặn path về một chỗ; request xấu bị chặn trước khi tốn CPU backend |
 | **Chain of Responsibility** (filter chain) | `RequireJwt`, `PathGuardFilter`, `MaxBodySize`, `RequireJson`, `EdgeRateLimit`… | Mỗi filter một việc, bật/tắt theo route trong `application.yaml`; thêm quy tắc không sửa code cũ |
-| **Reverse proxy + load balancer, active–passive với VIP** | HAProxy ×2 + keepalived (`deploy/edge-lb/`) | Một địa chỉ ra ngoài; HAProxy chết thì VIP chuyển sang bản dự phòng |
+| **Reverse proxy + load balancer** | HAProxy (`deploy/edge-lb/`), stack HA thêm `edge-lb-2` | Một cổng ra ngoài, chia tải cho 2 gateway; cấu hình keepalived/VIP có sẵn nhưng Compose chưa chạy |
 | **Client-side load balancing + health check** | `BackendRegistry`, `BackendLoadBalancerFilter` | Gateway tự biết replica nào sống, không cần service discovery riêng (Eureka, Consul) |
 
 ## 2. Đọc dữ liệu

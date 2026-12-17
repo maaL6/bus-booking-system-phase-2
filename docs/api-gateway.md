@@ -1,5 +1,7 @@
 # 9. API Gateway
 
+> Các tham chiếu "mục 6.x" chỉ tới [hướng dẫn chạy Phase 1](phase1/06-running-guide.md).
+
 
 ## 9.1. Vai trò
 
@@ -16,7 +18,7 @@ Gateway làm các việc ở biên:
 - **Phản hồi:** thêm header bảo mật, nén gzip JSON lớn, trả lỗi theo đúng dạng JSON của backend.
 - **Ghi nhận:** một dòng access log cho mỗi request.
 
-Gateway **không** giữ bí mật nào của backend (khóa bí mật JWT, mật khẩu database, SMTP; nó chỉ có khóa **công khai** để kiểm chữ ký, và mật khẩu của Redis riêng cho rate limit) và **không** quyết định phân quyền: backend vẫn kiểm token và kiểm tra quyền như cũ. Gateway cũng không retry request ghi, không có circuit breaker và không kiểm hình dạng dữ liệu của request. Nó chia request cho các replica backend còn sẵn sàng theo vòng tròn, theo **nhóm backend** của từng route (mục 9.14), và chỉ thử lại `GET` sang replica khác khi kết nối hỏng trước khi có phản hồi.
+Gateway **không** giữ bí mật nào của backend (khóa bí mật JWT, mật khẩu database, SMTP; nó chỉ có khóa **công khai** để kiểm chữ ký, và mật khẩu của Redis riêng cho rate limit) và **không** quyết định phân quyền: backend vẫn kiểm token và kiểm tra quyền như cũ. Gateway không retry request ghi và không kiểm hình dạng dữ liệu của request. Nó chia request cho các replica backend còn sẵn sàng theo vòng tròn, theo **nhóm backend** của từng route (mục 9.14), chỉ thử lại `GET` sang replica khác khi kết nối hỏng trước khi có phản hồi, và có **circuit breaker** cho từng replica (mục 9.14).
 
 ## 9.2. Bảng định tuyến
 
@@ -31,7 +33,7 @@ ID route là hợp đồng: các bước sau (kiểm JWT, rate limit) gắn filt
 | `auth-resend-verification` | `POST /api/auth/resend-verification` | 4 KB | có | — | 10 s |
 | `self-read` | `GET /api/auth/me`, `/api/users/me`, `/api/users/me/bookings` | 0 | — | có | 6 s |
 | `self-update` | `PUT /api/users/me` | 4 KB | có | có | 7 s |
-| `booking-create` | `POST /api/bookings` | 4 KB | có | có | 8 s |
+| `booking-create` | `POST /api/bookings` | 4 KB | có | có | 9 s |
 | `booking-read-cancel` | `GET`, `DELETE /api/bookings/{id}` | 0 | — | có | 8 s |
 | `admin` | `GET`, `POST`, `PUT`, `DELETE /api/admin/**` | 16 KB | có, với `POST`/`PUT` | có | 8 s |
 | `docs` (tùy chọn) | `GET /swagger-ui/**`, `/swagger-ui.html`, `/v3/api-docs`, `/v3/api-docs/**` | 0 | — | — | 5 s |
@@ -57,7 +59,7 @@ ID route là hợp đồng: các bước sau (kiểm JWT, rate limit) gắn filt
 
 Nếu backend đã gửi header rồi ngừng gửi body quá 30 s, phản hồi đã bắt đầu nên không thể trả lỗi JSON: gateway đóng cả kết nối tới backend lẫn kết nối tới client. Client thấy status và header của backend (thường là `200`), sau đó kết nối bị đóng trước khi nhận đủ số byte của `Content-Length` (hoặc trước chunk kết thúc), tức là phải coi phản hồi là hỏng. Gateway ghi một dòng access log WARN với `reason=UPSTREAM_TIMEOUT`.
 
-**Ngân sách timeout.** Khi quá tải, backend tự trả `503 SERVICE_BUSY` kèm `Retry-After: 1`; timeout phản hồi của mỗi route phải lớn hơn thời gian xấu nhất backend cần để trả lời route đó cộng 1 s, nếu không gateway cắt ngang và client nhận `504` thay vì `503`. Thời gian xấu nhất được tính theo mặc định của backend (`src/main/resources/application.properties`): mỗi lần lấy connection chờ tối đa `DB_POOL_TIMEOUT_MS` (1 s); một câu lệnh mỗi request chạy tối đa `DB_STATEMENT_TIMEOUT_MS` (2 s, chờ khóa dừng sớm hơn ở `DB_LOCK_TIMEOUT_MS` 1,5 s); các lệnh Redis cache (đọc/ghi principal và dữ liệu, invalidate sau commit) tối đa 0,9 s; đăng nhập và đăng ký thêm chờ bulkhead BCrypt 0,1 s và 1 s băm (ước lượng); đặt/hủy vé thêm cửa sổ retry deadlock `BOOKING_TRANSIENT_RETRY_MAX_ELAPSED_MS` (2 s). Số lần lấy connection tính cả lần JWT filter đọc user, xảy ra mỗi khi có Bearer token (kể cả trên route công khai).
+**Ngân sách timeout.** Khi quá tải, backend tự trả `503 SERVICE_BUSY` kèm `Retry-After: 1`; timeout phản hồi của mỗi route phải lớn hơn thời gian xấu nhất backend cần để trả lời route đó cộng 1 s, nếu không gateway cắt ngang và client nhận `504` thay vì `503`. Thời gian xấu nhất được tính theo mặc định của backend (`src/main/resources/application.properties`): mỗi lần lấy connection chờ tối đa `DB_POOL_TIMEOUT_MS` (1 s); một câu lệnh mỗi request chạy tối đa `DB_STATEMENT_TIMEOUT_MS` (2 s, chờ khóa dừng sớm hơn ở `DB_LOCK_TIMEOUT_MS` 1,5 s); các lệnh Redis cache (đọc/ghi principal và dữ liệu, invalidate sau commit) tối đa 0,9 s; đăng nhập và đăng ký thêm chờ bulkhead BCrypt 0,1 s và 1 s băm (ước lượng); đặt/hủy vé thêm cửa sổ retry deadlock `BOOKING_TRANSIENT_RETRY_MAX_ELAPSED_MS` (2 s); đặt vé thêm chờ hàng đợi theo chuyến `BOOKING_ADMISSION_ACQUIRE_TIMEOUT_MS` (0,5 s). Số lần lấy connection tính cả lần JWT filter đọc user, xảy ra mỗi khi có Bearer token (kể cả trên route công khai).
 
 | Route | Lần lấy connection | Thêm | Xấu nhất ở backend | Timeout |
 |---|---|---|---|---|
@@ -65,7 +67,8 @@ Nếu backend đã gửi header rồi ngừng gửi body quá 30 s, phản hồi
 | `self-update` | 3 | — | 5,9 s | 7 s |
 | `auth-login` | 2 | BCrypt | 6,0 s | 10 s |
 | `auth-register` | 4 | BCrypt | 8,0 s | 10 s |
-| `booking-create`, `booking-read-cancel` | 2 | cửa sổ retry | 6,9 s | 8 s |
+| `booking-create` | 2 | cửa sổ retry, hàng đợi theo chuyến | 7,4 s | 9 s |
+| `booking-read-cancel` | 2 | cửa sổ retry | 6,9 s | 8 s |
 | `admin` (đổi vai trò: 4 lần) | 4 | — | 6,9 s | 8 s |
 | `docs` | 1 | — | 3,9 s | 5 s |
 
@@ -275,7 +278,7 @@ Kèm `Content-Type: application/json` và `Cache-Control: no-store`.
   - Nếu kết nối client đã đóng (ví dụ client reset khi gateway đang gửi phản hồi), gateway không trả gì và ghi access log `status=499 reason=CLIENT_ABORT`. Ghi thất bại xuống client luôn làm kênh client đóng, nên cách kiểm này là chắc chắn.
   - Mọi lỗi khác là lỗi của gateway (`500`).
 - `message` cố định theo mã lỗi; body lỗi không bao giờ chứa địa chỉ backend, tên exception hay stack trace.
-- Phản hồi của backend, kể cả lỗi như `503 SERVICE_BUSY` kèm `Retry-After`, đi qua nguyên vẹn. Gateway không retry request nào.
+- Phản hồi của backend, kể cả lỗi như `503 SERVICE_BUSY` kèm `Retry-After`, đi qua nguyên vẹn và không bao giờ được retry; chỉ `GET` gặp lỗi kết nối trước khi có phản hồi mới được thử sang replica khác (mục 9.1).
 
 ## 9.8. Access log
 
@@ -300,6 +303,12 @@ WARN  ... AccessLogFilter : requestId=4c2a... method=POST path=/api/auth/login r
 | `BACKEND_URI` | `gateway.backend-uri` | `http://localhost:8085` | Địa chỉ nhóm backend mặc định; tên máy được phân giải thành một instance cho mỗi địa chỉ |
 | `BACKEND_READ_URIS` | `gateway.backend.read-uris` | rỗng | Nhóm backend đọc, phân tách bằng dấu phẩy, phục vụ route có `backend-pool: read`. Rỗng: một nhóm phục vụ mọi route (mục 9.14) |
 | `GATEWAY_PROXY_PROTOCOL` | `gateway.proxy-protocol` | `false` | `true`: cổng biên chỉ nhận kết nối mở đầu bằng header PROXY protocol (v1 hoặc v2) và lấy địa chỉ client từ đó. Chỉ bật khi gateway đứng sau load balancer TCP và không ai khác tới được cổng biên (mục 9.14) |
+| `BACKEND_REFRESH_INTERVAL` | `gateway.backend.refresh-interval` | `2s` | Chu kỳ phân giải DNS và kiểm readiness các replica (mục 9.14) |
+| `BACKEND_HEALTH_CHECK_ENABLED` / `_TIMEOUT` | `gateway.backend.health-check-*` | `true` / `1s` | Bật kiểm readiness; timeout mỗi lần kiểm |
+| `BACKEND_UNHEALTHY_COOLDOWN` | `gateway.backend.unhealthy-cooldown` | `5s` | Thời gian nghỉ của replica vừa lỗi kết nối |
+| `BACKEND_MAX_GET_ATTEMPTS` | `gateway.backend.max-get-attempts` | `3` | Số replica tối đa thử cho một `GET` |
+| `BACKEND_CIRCUIT_BREAKER_ENABLED` | `gateway.backend.circuit-breaker-enabled` | `true` | Bật circuit breaker theo replica |
+| `BACKEND_CIRCUIT_FAILURE_THRESHOLD` / `_OPEN_DURATION` | `gateway.backend.circuit-*` | `3` / `10s` | Số lỗi liên tiếp để mở breaker; thời gian mở |
 | `CORS_ALLOWED_ORIGINS` | `gateway.cors.allowed-origins` | rỗng | Origin chính xác được gọi `/api/**` từ trình duyệt, phân tách bằng dấu phẩy, không wildcard |
 | `GATEWAY_DOCS_ENABLED` | `gateway.docs-enabled` | `false` | Bật route `docs` (chỉ dùng ở dev) |
 | `JWT_PUBLIC_KEY` | `gateway.jwt.public-key` | **bắt buộc** | Khóa công khai RSA (Base64 một dòng, X.509 DER) để kiểm chữ ký access token (mục 9.5) |
@@ -330,13 +339,13 @@ Trên cổng biên, `/actuator/**` trả `404` như mọi đường dẫn không
 | `edge` | bridge thường | `edge-lb` | Phía công khai; cổng `8080` publish qua mạng này |
 | `gw` | `internal` | `edge-lb`, `gateway`, `gateway-2`, `redis-edge` | `edge-lb` chuyển kết nối tới hai gateway; gateway gọi Redis của rate limit (`redis-edge:6379`, có mật khẩu, không publish) |
 | `app` | `internal`, subnet `172.28.10.0/24` | `gateway` (địa chỉ cố định `172.28.10.10`), `gateway-2` (`172.28.10.11`), `backend`, `backend-read` | Gateway gọi hai nhóm backend (`BACKEND_URI=http://backend:8085`, `BACKEND_READ_URIS=http://backend-read:8085`) |
-| `data` | `internal` | `backend`, `backend-read`, `worker`, `postgres`, `redis-app`, `rabbitmq`, `mailpit` | Backend gọi PostgreSQL, cache, hàng đợi và SMTP |
+| `data` | `internal` | `backend`, `backend-read`, `migrate`, `worker`, `postgres`, `redis-app`, `rabbitmq`, `mailpit` | Backend gọi PostgreSQL, cache, hàng đợi và SMTP |
 
 - Gateway, backend, PostgreSQL và Mailpit không publish cổng nào; từ máy host và từ mạng `edge` đều không tới được chúng. Mạng `internal` cũng không có đường ra Internet.
 - `redis-edge` cũng không publish cổng, và vì chỉ ở mạng `gw` nên client ở mạng `edge`, backend, PostgreSQL, Mailpit đều không tới được nó (mục 9.6). Gateway vẫn không ở mạng `data`.
 - Backend chạy với `FORWARD_HEADERS_STRATEGY=native` và `TRUSTED_PROXY_REGEX=172\.28\.10\.1[01]`: Tomcat chỉ lấy địa chỉ client từ `X-Forwarded-For` khi kết nối tới từ đúng địa chỉ của một trong hai gateway. Mạng `app` chỉ tự cấp địa chỉ trong `172.28.10.128/25` (`ip_range`), nên không container nào khác nhận được địa chỉ của gateway. Vì gateway luôn ghi `X-Forwarded-For` bằng địa chỉ client mà `edge-lb` báo qua PROXY protocol, rate limit đăng nhập của backend đếm theo từng client chứ không gộp mọi request vào địa chỉ của gateway hay của load balancer, và client không đổi được khóa đếm bằng cách tự gửi `X-Forwarded-For`.
 - Khóa JWT: Compose cấp `JWT_PUBLIC_KEY` (bắt buộc, `docker compose` dừng ngay nếu thiếu) **chỉ** cho `gateway` và `JWT_PRIVATE_KEY` **chỉ** cho `backend`; cả hai nhận cùng `JWT_ISSUER` (mặc định `busbooking`). Hai khóa phải từ cùng một cặp (mục 9.5).
-- Backend nhận `SPRING_MAIL_HOST=mailpit` (profile `dev` cố định `spring.mail.host=localhost`, biến môi trường này ghi đè), nên email OTP tới Mailpit trong mạng `data`.
+- Backend nhận `SPRING_MAIL_HOST=mailpit` (profile `dev` cố định `spring.mail.host=localhost`, biến môi trường này ghi đè), nên email OTP tới Mailpit trong mạng `data`. Compose bật `AUTH_VERIFICATION_ASYNC_OUTBOX=true`: backend chỉ ghi outbox, `worker` (cũng nhận `SPRING_MAIL_HOST=mailpit`) mới gửi email.
 - Container gateway chạy UID `10001`, `read_only: true` với `tmpfs` tại `/tmp` (`size=64m,mode=1777,noexec,nosuid`; JVM và Netty chỉ ghi file tạm ở đó). Healthcheck lấy từ `HEALTHCHECK` của image (cổng quản trị `8081`, không publish); gateway khởi động sau khi backend và `redis-edge` `healthy`.
 - `compose.dev.yaml` (chỉ dùng khi chỉ định rõ bằng `-f`) mở lại `5435`, `8026`, `8086` trên `127.0.0.1` cho phát triển local và bỏ sự cô lập này; xem mục 6.4.
 
@@ -463,7 +472,7 @@ Test `TlsProfileIntegrationTest` sinh keystore tạm bằng `keytool` của JDK 
 
 ## 9.13. Những gì chưa có
 
-Mọi hạng mục của đợt 2 đã có (danh sách trắng route, làm sạch request, CORS, kiểm JWT ở biên, cô lập mạng, rate limit trên Redis, profile TLS tùy chọn). Ngoài phạm vi đợt 2 (chưa làm): retry và circuit breaker ở gateway; `kid`/JWKS và xoay khóa; refresh token; header HMAC chống đi vòng; giới hạn route `admin` theo mạng; kiểm hình dạng body ở biên; Gateway Aggregation; rate limit tầng L2 (theo tài khoản, cần Redis của ứng dụng) và L3 (throttle toàn cục); giới hạn số request đồng thời; danh sách IP chặn.
+Mọi hạng mục của đợt 2 đã có (danh sách trắng route, làm sạch request, CORS, kiểm JWT ở biên, cô lập mạng, rate limit trên Redis, profile TLS tùy chọn). Ngoài phạm vi đợt 2 (chưa làm): `kid`/JWKS và xoay khóa; refresh token; header HMAC chống đi vòng; giới hạn route `admin` theo mạng; kiểm hình dạng body ở biên; Gateway Aggregation; rate limit tầng L2 (theo tài khoản, cần Redis của ứng dụng) và L3 (throttle toàn cục); giới hạn số request đồng thời; danh sách IP chặn.
 
 **Giới hạn đã biết** (hành vi hiện tại, kèm hướng xử lý dự kiến):
 
@@ -472,7 +481,7 @@ Mọi hạng mục của đợt 2 đã có (danh sách trắng route, làm sạc
 - **Body phản hồi sai định dạng từ backend.** Backend gửi header hợp lệ rồi body sai khung (ví dụ chunk sai) bị báo `500 INTERNAL_ERROR` thay vì `502 UPSTREAM_ERROR`. Dự kiến: đánh dấu cả lỗi đọc body phản hồi là lỗi upstream.
 - **Client reset giữa body.** Trong một khoảng race hẹp, client reset khi đang gửi body có thể được ghi access log là `UPSTREAM_ERROR` thay vì `CLIENT_ABORT`. Dự kiến: phân loại theo trạng thái kênh client tại thời điểm lỗi.
 - **Khóa `ip` cần địa chỉ client thật** (mục 9.6). Sau một load balancer TCP nói PROXY protocol (như `edge-lb`, mục 9.14) gateway lấy được địa chỉ đó. Sau một proxy HTTP chỉ gửi `X-Forwarded-For` thì chưa: mọi client chung một bucket. Dự kiến: đọc địa chỉ client từ header của proxy tin cậy.
-- **`edge-lb` là một instance.** Nó loại bỏ điểm lỗi đơn ở tầng gateway nhưng chính nó vẫn là một điểm lỗi đơn trên một máy; trên hạ tầng thật vai trò này thuộc về load balancer của nền tảng (hoặc hai HAProxy với một địa chỉ ảo).
+- **`edge-lb` chưa có địa chỉ ảo.** Stack HA (`compose.ha.yaml`) thêm `edge-lb-2` ở cổng riêng `127.0.0.1:8082`, nhưng chưa có VIP chung: file `deploy/edge-lb/keepalived-*.conf` có sẵn nhưng Compose chưa chạy keepalived, nên client phải tự đổi sang cổng dự phòng. Trên hạ tầng thật vai trò này thuộc về load balancer của nền tảng (hoặc hai HAProxy với keepalived/VIP).
 - **Khóa IPv6 khác nhau giữa hai lớp limiter.** Khi Redis lỗi (fail-open), chỉ còn limiter của backend cho 4 endpoint auth; limiter này khóa IPv6 theo **cả địa chỉ**, trong khi gateway khóa theo **/64**, nên trong lúc Redis lỗi một client IPv6 đổi địa chỉ trong /64 của mình sẽ né được lớp backend. Dự kiến: thống nhất khóa /64 ở backend.
 
 ## 9.14. Load balancer biên và hai nhóm backend
@@ -503,9 +512,14 @@ Chạy một gateway: `GATEWAY_2_REPLICAS=0` (khi đó `edge-lb` coi `gateway-2`
 | mặc định | `backend` | mọi route còn lại: đăng ký, đăng nhập, tài khoản, đặt và hủy vé, quản trị |
 
 - Mỗi nhóm có danh sách instance, trạng thái sức khỏe và vòng tròn riêng (`BackendPools`, `BackendRegistry`). Failover `GET` chỉ diễn ra **trong** một nhóm.
+- **Health check và circuit breaker** (mỗi replica một trạng thái riêng):
+  - Mỗi 2 s gateway phân giải lại DNS và gọi `/actuator/health/readiness` của từng replica (timeout 1 s); replica chưa sẵn sàng bị bỏ qua.
+  - Lỗi kết nối: replica bị nghỉ 5 s; nếu là `GET` thì thử replica khác, tối đa 3 lần.
+  - Lỗi kết nối hoặc timeout 3 lần liên tiếp: breaker **mở** 10 s, replica không nhận request. Hết 10 s cho đúng 1 request thử (**nửa mở**); thành công thì **đóng** lại.
+  - Mọi replica của nhóm đều đang mở breaker: trả `503 UPSTREAM_UNAVAILABLE` ngay, không chờ timeout.
 - **Không mượn nhóm kia.** Khi cả nhóm đọc hỏng, route catalog trả `503 UPSTREAM_UNAVAILABLE` còn đặt vé vẫn chạy; khi nhóm mặc định hỏng thì ngược lại. Đây là chủ ý: nếu cho mượn, một đợt tìm kiếm làm sập nhóm đọc sẽ tràn sang và kéo theo đặt vé.
 - Hai nhóm tách CPU, thread và pool kết nối database của nhau. Chúng **vẫn dùng chung** PostgreSQL, `redis-app` và hai gateway.
 - Chạy một nhóm cho mọi route: `BACKEND_READ_URIS=` (rỗng) cùng `BACKEND_READ_REPLICAS=0`.
-- `backend-read` khởi động sau `backend`, service áp dụng migration Flyway.
+- Migration Flyway do job `migrate` chạy; `backend` và `backend-read` khởi động song song sau khi job này xong.
 
 `scripts/smoke/compose-availability.sh` kiểm các hành vi này trên stack thật: dừng một replica của từng nhóm (10/10 request vẫn `200`), dừng cả nhóm đọc (catalog `503` trong 4 s, `/api/auth/me` vẫn `200`), dừng cả nhóm mặc định (ngược lại), dừng lần lượt từng gateway (15/15 request vẫn `200`, gateway khởi động lại quay về vòng), và dừng cả hai gateway.

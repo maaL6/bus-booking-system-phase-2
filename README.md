@@ -53,7 +53,7 @@ flowchart LR
 | Lớp | Techstack |
 |---|---|
 | Backend | Java 21, Spring Boot, Spring Data JPA, Flyway (V1–V20) |
-| Biên | HAProxy + keepalived, Spring Cloud Gateway |
+| Biên | HAProxy, Spring Cloud Gateway |
 | Dữ liệu | PostgreSQL (primary + standby), Redis |
 | Bất đồng bộ | RabbitMQ, transactional outbox, worker |
 | Bảo mật | Spring Security, JWT RS256, BCrypt, OTP qua email |
@@ -70,7 +70,7 @@ flowchart LR
 | Tìm chuyến dồn dập kéo sập cả đặt vé | Hàng đợi đặt vé theo chuyến, timeout DB trả `503` | Từ chối sớm thay vì để mọi request treo chờ DB | Sập | **p95 22 ms, 0 % lỗi** |
 | Gửi lại request đặt vé tạo booking trùng | `Idempotency-Key` | Client thử lại an toàn khi mạng lỗi | Booking trùng | **Chỉ một booking** |
 | Backend là SPOF: restart là rớt request | 2 replica, chờ trước khi tắt, `GET` failover ở gateway | Deploy không gián đoạn | 43,85 % thành công | **100 %** |
-| Điểm vào là SPOF: chết là mất kết nối | HAProxy + 2 gateway (+ keepalived ở stack HA) | Bỏ SPOF ở biên | 66,11 % thành công | **100 %** |
+| Điểm vào là SPOF: chết là mất kết nối | HAProxy + 2 gateway (+ `edge-lb-2` ở stack HA) | Bỏ SPOF ở biên | 66,11 % thành công | **100 %** |
 | PostgreSQL là SPOF: DB chết là sập toàn bộ | Standby + tự promote | Bỏ SPOF ở tầng dữ liệu | Sập | **100 %**, promote 1,5 s |
 | Gửi email OTP trong request: máy chủ email chết là không đăng ký được | Outbox + RabbitMQ + worker | Tách email khỏi request, không mất thư | `503` | **`201`**, OTP gửi bù |
 | Backend lộ trực tiếp, JWT HS256 dùng chung secret, rate limit trong RAM | API Gateway, JWT RS256, rate limit trên Redis, ZAP + Semgrep trong CI | Chặn ở biên; gateway kiểm được nhưng không ký được token; giới hạn đúng khi nhiều replica | Request xấu tới thẳng backend | **Chặn ở biên** |
@@ -192,7 +192,7 @@ Chạy backend trực tiếp bằng Maven: [Running Guide Phase 1](docs/phase1/0
 ├── compose*.yaml     # stack chính và các overlay: ha, observability, backup, tls, dev
 ├── src/              # backend Spring Boot
 ├── gateway/          # API gateway (Spring Cloud Gateway)
-├── deploy/           # edge-lb (HAProxy, keepalived), postgres-ha, rabbitmq-ha, observability
+├── deploy/           # edge-lb (HAProxy), postgres-ha, rabbitmq-ha, observability
 ├── scripts/
 │   ├── ops/          # backup/restore PostgreSQL, sinh chứng chỉ TLS dev
 │   ├── smoke/        # smoke test và kiểm thử chịu lỗi trên Compose
