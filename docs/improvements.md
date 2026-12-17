@@ -104,8 +104,8 @@ lần, idempotency và admission (mục 7).
 ### 3.2. Gateway và load balancer biên
 
 - **Vấn đề.** Một gateway: restart là rớt 34 % kết nối (A2: 66,11 %).
-- **Thay đổi.** Hai gateway sau HAProxy (`leastconn`, `redispatch`, health check). Stack HA thêm `edge-lb-2` và
-  keepalived giữ chung một VIP.
+- **Thay đổi.** Hai gateway sau HAProxy (`leastconn`, `redispatch`, health check). Stack HA thêm `edge-lb-2` ở cổng
+  dự phòng `8082` (cấu hình keepalived/VIP có sẵn nhưng Compose chưa chạy).
 - **Kết quả.** A2: 100 %, 0 lỗi kết nối.
 
 ### 3.3. Outbox cho email OTP

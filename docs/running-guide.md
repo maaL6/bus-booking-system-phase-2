@@ -75,7 +75,7 @@ Overlay không tự nạp; phải ghi đủ các file `-f` trong **mọi** lện
 |---|---|---|
 | Phát triển | `docker compose -f compose.yaml -f compose.dev.yaml up -d --build` | Mở PostgreSQL `127.0.0.1:5435`, Mailpit UI `127.0.0.1:8026`, backend `127.0.0.1:8086` (Swagger tại `/swagger-ui/index.html`). Bỏ sự cô lập mạng, chỉ dùng trên máy cá nhân |
 | HTTPS | `export GATEWAY_TLS_KEYSTORE_PASSWORD=...`, `scripts/ops/generate-dev-cert.sh --container-readable`, rồi `docker compose -f compose.yaml -f compose.tls.yaml up -d --build` | `edge-lb` mở `8443` thay cho `8080`, gateway kết thúc TLS (`curl -k https://localhost:8443/api/trips`) |
-| HA | `docker compose -f compose.yaml -f compose.ha.yaml up -d --build` | PostgreSQL standby + tự failover, tách đọc/ghi, RabbitMQ 3 node với quorum queue, `edge-lb-2` + keepalived |
+| HA | `docker compose -f compose.yaml -f compose.ha.yaml up -d --build` | PostgreSQL standby + tự failover, tách đọc/ghi, RabbitMQ 3 node với quorum queue, `edge-lb-2` (cổng `8082`) |
 | Observability | `docker compose -f compose.yaml -f compose.observability.yaml up -d` | Prometheus `:9090`, Grafana `:3000` (`GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD`, mặc định `admin`), exporter cho PostgreSQL và Redis, cảnh báo SLO |
 | Backup | `docker compose -f compose.yaml -f compose.backup.yaml up -d` | Sidecar backup mỗi `BACKUP_INTERVAL_SECONDS` |
 

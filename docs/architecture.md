@@ -71,7 +71,7 @@ Ngoài bộ mặc định trong `compose.yaml`, các tính năng vận hành đ�
 
 | Overlay | Chức năng |
 |---|---|
-| `compose.ha.yaml` | Bật dự phòng: thêm `edge-lb-2` + keepalived (VIP), `postgres-standby` + `pg-failover-watcher`, và RabbitMQ 3 node |
+| `compose.ha.yaml` | Bật dự phòng: thêm `edge-lb-2` (cổng dự phòng, chưa có VIP), `postgres-standby` + `pg-failover-watcher`, và RabbitMQ 3 node |
 | `compose.tls.yaml` | Bật HTTPS (`:8443`) ở tầng gateway |
 | `compose.observability.yaml` | Bật Prometheus và Grafana để theo dõi metrics và cảnh báo SLO |
 | `compose.backup.yaml` | Chạy sidecar backup PostgreSQL định kỳ |
