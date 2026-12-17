@@ -93,7 +93,6 @@ Từ đây trở xuống là **lần 1**.
 | Tải thấp 20 người dùng (S0), p95 | 11,8 ms | 8,8 ms | Nhanh hơn 25 %; riêng chi tiết chuyến chậm đi (1,6 → 8,6 ms) |
 | Đặt vé tới bão hòa (S2), năng lực với p95 < 500 ms | 2.400 req/s | 800 req/s | **Kém hơn 3 lần** |
 | Tranh 210 ghế, 500 người dùng (S3) | bán đúng 210, 0 lỗi | bán đúng 210, 12–79 request lỗi sau 5 lần thử lại | Đúng như nhau; bản hiện tại để lọt lỗi ra client |
-| Lệch bộ đếm ghế sau 12 lần đo có ghi | 0 | 0 | Toàn vẹn ghế giữ nguyên |
 
 Ba điều rút ra:
 
